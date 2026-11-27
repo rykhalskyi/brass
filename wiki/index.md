@@ -9,5 +9,7 @@
 
 ## Research
 - [research/agent-interface-and-single-agent-workflow](pages/research/agent-interface-and-single-agent-workflow.md) — Derived agent interface, single-agent orchestrator graph, hybrid sticky routing, and open decisions.
+- [research/agent-registration](pages/research/agent-registration.md) — How agents are added — manifest-first cards applied through one validated registry, with CLI/API/UI as surfaces and an MVP→UI roadmap.
+- [research/brassctl-cli](pages/research/brassctl-cli.md) — brassctl CLI design — thin client over the Admin API with an offline validate mode, command surface and GitOps relationship.
 - [research/langfuse-evals](pages/research/langfuse-evals.md) — How to use Langfuse evaluations to test Brass Section agents — trace evals, dataset experiments, metrics per agent aspect.
 - [research/self-tuning-skills](pages/research/self-tuning-skills.md) — Self-tuning skills — registry of versioned skills plus an offline evaluate-and-rewrite tuner loop gated by Langfuse evals.

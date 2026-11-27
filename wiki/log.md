@@ -3,3 +3,4 @@
 ## [2026-11-27] update | Added architecture diagrams page (structural, interaction sequence, hybrid routing)
 ## [2026-11-27] research | Added Langfuse evals guide (trace evals, dataset experiments, metric matrix, CI gate)
 ## [2026-11-27] research | Added self-tuning skills research (runtime vs tuning loop, tuner roles, prior art, guardrails)
+## [2026-11-27] research | Added agent registration and brassctl CLI pages

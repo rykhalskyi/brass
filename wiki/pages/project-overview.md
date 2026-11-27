@@ -19,6 +19,8 @@ Full design (source of truth): [`../../docs/brass-section.md`](../../docs/brass-
 Diagrams: [`architecture-diagrams.md`](architecture-diagrams.md).
 Agent testing: [`research/langfuse-evals.md`](research/langfuse-evals.md).
 Self-tuning skills: [`research/self-tuning-skills.md`](research/self-tuning-skills.md).
+Agent onboarding: [`research/agent-registration.md`](research/agent-registration.md).
+CLI: [`research/brassctl-cli.md`](research/brassctl-cli.md).
 
 ## Tech stack
 
