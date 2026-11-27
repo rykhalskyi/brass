@@ -5,6 +5,9 @@
 ## Overview
 - [project-overview](pages/project-overview.md) — What Brass Section is, its stack, architecture and repo layout.
 - [build-deploy](pages/build-deploy.md) — Planned build, test, lint, run and deploy commands (application not yet scaffolded).
+- [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 
 ## Research
 - [research/agent-interface-and-single-agent-workflow](pages/research/agent-interface-and-single-agent-workflow.md) — Derived agent interface, single-agent orchestrator graph, hybrid sticky routing, and open decisions.
+- [research/langfuse-evals](pages/research/langfuse-evals.md) — How to use Langfuse evaluations to test Brass Section agents — trace evals, dataset experiments, metrics per agent aspect.
+- [research/self-tuning-skills](pages/research/self-tuning-skills.md) — Self-tuning skills — registry of versioned skills plus an offline evaluate-and-rewrite tuner loop gated by Langfuse evals.

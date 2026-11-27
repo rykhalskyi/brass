@@ -6,3 +6,5 @@ Append-only decision record. The "why" lives here; the full change history lives
 - [2026-11-27] D-02 — MVP routes to a single agent; multi-agent workflows are additive — because it ships value early while keeping the graph/state seams multi-agent-ready
 - [2026-11-27] D-03 — Routing is hybrid rules to embeddings to LLM classifier with sticky per-conversation selection and hysteresis — because it minimizes classifier cost/latency and avoids flapping
 - [2026-11-27] D-04 — Every agent requires a YAML card in the Agent Registry — because registration is the source of truth and keeps routing/factory data-driven
+- [2026-11-27] D-05 — Agent evals: code evals for routing/tools/citations, LLM-judges for answer quality, dataset experiments for prompt/model regression — because deterministic checks are cheaper and stabler, judges reserved for fuzzy quality
+- [2026-11-27] D-06 — Self-tuning skills: versioned skill registry cards + offline tuner (analyze→propose→validate→promote) gated by Langfuse evals — because tuning must stay out of the request path and never self-deploy

@@ -16,6 +16,9 @@ Central principle: **agents specialize, resources are shared, orchestration stay
 centralized.**
 
 Full design (source of truth): [`../../docs/brass-section.md`](../../docs/brass-section.md).
+Diagrams: [`architecture-diagrams.md`](architecture-diagrams.md).
+Agent testing: [`research/langfuse-evals.md`](research/langfuse-evals.md).
+Self-tuning skills: [`research/self-tuning-skills.md`](research/self-tuning-skills.md).
 
 ## Tech stack
 
