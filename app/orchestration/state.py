@@ -1,0 +1,22 @@
+from operator import add
+from typing import Annotated, Any, TypedDict
+
+
+class OrchestratorState(TypedDict, total=False):
+    """Shared graph state (§8.1).
+
+    `agent_results` is an additive list so multi-agent workflows are additive
+    later without a schema migration (D-02).
+    """
+
+    request_id: str
+    conversation_id: str
+    messages: list[dict[str, Any]]
+    user: dict[str, Any]
+    route: dict[str, Any] | None
+    agent_id: str | None
+    agent_results: Annotated[list[dict[str, Any]], add]
+    citations: list[dict[str, Any]]
+    tool_calls: list[dict[str, Any]]
+    status: str
+    final: str | None

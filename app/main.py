@@ -1,0 +1,28 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from .agents.factory import AgentFactory
+from .agents.registry import AgentRegistry
+from .api import chat, health, models
+from .config import get_settings
+from .orchestration.graph import build_graph
+from .services.litellm import make_client
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    registry = AgentRegistry.load(settings.agents_dir)
+    client = make_client()
+    app.state.registry = registry
+    app.state.factory = AgentFactory(client)
+    app.state.graph = build_graph(registry, app.state.factory)
+    yield
+    await client.close()
+
+
+app = FastAPI(title="Brass Section", version="0.1.0", lifespan=lifespan)
+app.include_router(health.router)
+app.include_router(models.router)
+app.include_router(chat.router)

@@ -1,0 +1,41 @@
+"""LangGraph request lifecycle (single-agent MVP, §8.1).
+
+START -> route -> run_agent -> END. Compiled once with an in-memory checkpointer
+for local dev; swap to the PostgreSQL checkpointer in M3.
+"""
+
+from typing import Any
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+
+from ..agents.factory import AgentFactory
+from ..agents.registry import AgentRegistry
+from .router import select_agent
+from .state import OrchestratorState
+
+
+def build_graph(registry: AgentRegistry, factory: AgentFactory):
+    async def route_node(state: OrchestratorState) -> dict[str, Any]:
+        card, decision = select_agent(
+            state.get("messages", []),
+            registry,
+            explicit_agent_id=state.get("agent_id"),
+        )
+        return {"route": decision, "agent_id": card.id if card else None}
+
+    async def run_agent_node(state: OrchestratorState) -> dict[str, Any]:
+        agent_id = state.get("agent_id")
+        card = registry.get(agent_id) if agent_id else None
+        if card is None:
+            return {"status": "no_agent", "final": "No agent available."}
+        result = await factory.build(card).run(state.get("messages", []))
+        return {"agent_results": [result], "final": result["output"], "status": result["status"]}
+
+    graph = StateGraph(OrchestratorState)
+    graph.add_node("route", route_node)
+    graph.add_node("run_agent", run_agent_node)
+    graph.add_edge(START, "route")
+    graph.add_edge("route", "run_agent")
+    graph.add_edge("run_agent", END)
+    return graph.compile(checkpointer=MemorySaver())

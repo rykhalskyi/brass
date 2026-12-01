@@ -1,0 +1,30 @@
+id: general_assistant
+kind: generic
+name: General Assistant
+description: General questions and fallback.
+enabled: true
+
+activation:
+  description: General chat and fallback for unclear or out-of-domain requests.
+  keywords: []
+  intent_categories:
+    - general
+  priority: 10
+
+prompt:
+  provider: langfuse
+  name: general-assistant
+  label: production
+
+model:
+  provider: litellm
+  name: llama3.2-3b-cpp
+
+resources:
+  mcp: []
+  rag: []
+
+execution:
+  max_iterations: 5
+  timeout_seconds: 120
+  allow_delegation: false
