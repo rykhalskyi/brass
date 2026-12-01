@@ -21,6 +21,7 @@ Agent testing: [`research/langfuse-evals.md`](research/langfuse-evals.md).
 Self-tuning skills: [`research/self-tuning-skills.md`](research/self-tuning-skills.md).
 Agent onboarding: [`research/agent-registration.md`](research/agent-registration.md).
 CLI: [`research/brassctl-cli.md`](research/brassctl-cli.md).
+Serverless agents: [`research/serverless-agents.md`](research/serverless-agents.md).
 
 ## Tech stack
 

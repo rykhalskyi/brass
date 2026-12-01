@@ -7,9 +7,14 @@
 - [build-deploy](pages/build-deploy.md) — Planned build, test, lint, run and deploy commands (application not yet scaffolded).
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 
+## Plans
+- [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.
+
 ## Research
 - [research/agent-interface-and-single-agent-workflow](pages/research/agent-interface-and-single-agent-workflow.md) — Derived agent interface, single-agent orchestrator graph, hybrid sticky routing, and open decisions.
 - [research/agent-registration](pages/research/agent-registration.md) — How agents are added — manifest-first cards applied through one validated registry, with CLI/API/UI as surfaces and an MVP→UI roadmap.
 - [research/brassctl-cli](pages/research/brassctl-cli.md) — brassctl CLI design — thin client over the Admin API with an offline validate mode, command surface and GitOps relationship.
 - [research/langfuse-evals](pages/research/langfuse-evals.md) — How to use Langfuse evaluations to test Brass Section agents — trace evals, dataset experiments, metrics per agent aspect.
 - [research/self-tuning-skills](pages/research/self-tuning-skills.md) — Self-tuning skills — registry of versioned skills plus an offline evaluate-and-rewrite tuner loop gated by Langfuse evals.
+- [research/serverless-agents](pages/research/serverless-agents.md) — Serverless container agents — Harbor + Knative/OpenFaaS on a Cilium cluster, sandboxing, gotchas, and the recommended phased plan.
+- [research/workflow-abstraction](pages/research/workflow-abstraction.md) — Workflow as the single routable abstraction (agents auto-lifted into single-node workflows), two-gate selection, and Langfuse prompts/tracing from Phase 1.
