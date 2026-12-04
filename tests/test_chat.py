@@ -1,0 +1,86 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def _completion_response(content: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+        usage=None,
+    )
+
+
+def _fake_client(create):
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=create)
+    client.close = AsyncMock()
+    return client
+
+
+def test_chat_completion_non_stream():
+    async def create(**kwargs):
+        return _completion_response("hello from brass")
+
+    with (
+        patch("app.main.make_client", return_value=_fake_client(create)),
+        patch("app.agents.generic.resolve_prompt", return_value="test prompt"),
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={"messages": [{"role": "user", "content": "hi"}]},
+            )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["object"] == "chat.completion"
+    assert body["choices"][0]["message"]["content"] == "hello from brass"
+    assert body["choices"][0]["finish_reason"] == "stop"
+    assert body["brass"]["route"]["agent_id"] == "general_assistant"
+
+
+def test_chat_completion_streams_sse_chunks():
+    chunks = [
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {"content": token}}],
+        }
+        for token in ("hello", " ", "world")
+    ]
+
+    async def create(**kwargs):
+        async def stream():
+            for chunk in chunks:
+                yield SimpleNamespace(model_dump=lambda chunk=chunk: chunk)
+
+        return stream()
+
+    with (
+        patch("app.main.make_client", return_value=_fake_client(create)),
+        patch("app.agents.generic.resolve_prompt", return_value="test prompt"),
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.text.endswith("data: [DONE]\n\n")
+
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    assert all(frame["object"] == "chat.completion.chunk" for frame in frames)
+    assert "".join(frame["choices"][0]["delta"]["content"] for frame in frames) == "hello world"
