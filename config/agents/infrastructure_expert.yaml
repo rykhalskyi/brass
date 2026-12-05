@@ -27,7 +27,7 @@ activation:
 
 prompt:
   provider: langfuse
-  name: infrastructure-expert
+  name: infrastructure-expert-prompt
   label: production
 
 model:
