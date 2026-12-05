@@ -8,8 +8,17 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from ..services.tracing import request_trace
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _chunk_text(chunk: dict[str, Any]) -> str:
+    choices = chunk.get("choices") or []
+    if not choices:
+        return ""
+    return (choices[0].get("delta") or {}).get("content") or ""
 
 
 class ChatRequest(BaseModel):
@@ -43,29 +52,42 @@ async def chat_completions(body: ChatRequest, request: Request):
     config = {"configurable": {"thread_id": conversation_id}}
 
     if body.stream:
-        stream = request.app.state.graph.astream(state, config=config, stream_mode="custom")
-        try:
-            first = await anext(stream)
-        except StopAsyncIteration:
-            first = None
-        except Exception:
-            logger.exception("streaming completion failed before first chunk")
-            return JSONResponse(status_code=502, content={"error": "upstream failure"})
 
         async def event_stream():
-            try:
-                if first is not None:
-                    yield f"data: {json.dumps(first)}\n\n"
-                async for chunk in stream:
-                    yield f"data: {json.dumps(chunk)}\n\n"
-            except Exception:
-                logger.exception("streaming completion failed")
-                yield ": error\n\n"
+            parts: list[str] = []
+            with request_trace(
+                "chat.completion",
+                session_id=conversation_id,
+                input=body.messages,
+                tags=["brass", "stream:true"],
+            ) as trace:
+                try:
+                    async for chunk in request.app.state.graph.astream(
+                        state, config=config, stream_mode="custom"
+                    ):
+                        content = _chunk_text(chunk)
+                        if content:
+                            parts.append(content)
+                        yield f"data: {json.dumps(chunk)}\n\n"
+                except Exception:
+                    logger.exception("streaming completion failed")
+                    yield ": error\n\n"
+                trace.update(output="".join(parts))
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
 
-    result = await request.app.state.graph.ainvoke(state, config=config)
+    with request_trace(
+        "chat.completion",
+        session_id=conversation_id,
+        input=body.messages,
+        tags=["brass", "stream:false"],
+    ) as trace:
+        result = await request.app.state.graph.ainvoke(state, config=config)
+        trace.update(
+            output=result.get("final"),
+            metadata={"agent_id": result.get("agent_id"), "route": result.get("route")},
+        )
 
     card = registry.get(result.get("agent_id")) if result.get("agent_id") else None
     if card is None:

@@ -119,7 +119,7 @@ def test_stream_midstream_error_ends_cleanly():
     assert response.text.endswith("data: [DONE]\n\n")
 
 
-def test_stream_upstream_failure_before_first_chunk_returns_502():
+def test_stream_upstream_failure_ends_cleanly():
     async def create(**kwargs):
         raise RuntimeError("boom")
 
@@ -136,5 +136,6 @@ def test_stream_upstream_failure_before_first_chunk_returns_502():
                 },
             )
 
-    assert response.status_code == 502
-    assert response.json() == {"error": "upstream failure"}
+    assert response.status_code == 200
+    assert ": error" in response.text
+    assert response.text.endswith("data: [DONE]\n\n")
