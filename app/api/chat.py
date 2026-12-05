@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.types import Send
 
 from ..services.tracing import request_trace
 
@@ -19,6 +20,60 @@ def _chunk_text(chunk: dict[str, Any]) -> str:
     if not choices:
         return ""
     return (choices[0].get("delta") or {}).get("content") or ""
+
+
+class _ChatStream(StreamingResponse):
+    """SSE response that can still return 502 before the first frame.
+
+    Starlette sends the response start before iterating the body, so prefetch
+    the first frame here first. Keeping the prefetch inside ``stream_response``
+    also keeps any request-trace context in a single contextvar scope.
+    """
+
+    async def stream_response(self, send: Send) -> None:
+        iterator = self.body_iterator.__aiter__()
+        try:
+            first = await anext(iterator)
+        except StopAsyncIteration:
+            first = None
+        except Exception:
+            logger.exception("streaming completion failed before first chunk")
+            body = json.dumps({"error": "upstream failure"}).encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 502,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return
+
+        await send(
+            {
+                "type": "http.response.start",
+                "status": self.status_code,
+                "headers": self.raw_headers,
+            }
+        )
+        try:
+            if first is not None:
+                await self._send_chunk(send, first)
+            async for chunk in iterator:
+                await self._send_chunk(send, chunk)
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if aclose is not None:
+                await aclose()
+
+    async def _send_chunk(self, send: Send, chunk: Any) -> None:
+        if not isinstance(chunk, bytes | memoryview):
+            chunk = chunk.encode(self.charset)
+        await send({"type": "http.response.body", "body": chunk, "more_body": True})
 
 
 class ChatRequest(BaseModel):
@@ -55,6 +110,7 @@ async def chat_completions(body: ChatRequest, request: Request):
 
         async def event_stream():
             parts: list[str] = []
+            started = False
             with request_trace(
                 "chat.completion",
                 session_id=conversation_id,
@@ -68,14 +124,21 @@ async def chat_completions(body: ChatRequest, request: Request):
                         content = _chunk_text(chunk)
                         if content:
                             parts.append(content)
+                        started = True
                         yield f"data: {json.dumps(chunk)}\n\n"
-                except Exception:
+                except Exception as exc:
+                    # Before the first frame we can still fail the HTTP request;
+                    # after that headers are sent, so surface the error in-band.
+                    if not started:
+                        raise
                     logger.exception("streaming completion failed")
+                    trace.update(level="ERROR", status_message=str(exc))
                     yield ": error\n\n"
-                trace.update(output="".join(parts))
+                finally:
+                    trace.update(output="".join(parts))
             yield "data: [DONE]\n\n"
 
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
+        return _ChatStream(event_stream(), media_type="text/event-stream")
 
     with request_trace(
         "chat.completion",

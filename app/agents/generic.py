@@ -82,6 +82,7 @@ class GenericAgent:
                     model=self._model(),
                     messages=chat_messages,
                     stream=True,
+                    stream_options={"include_usage": True},
                 ),
             )
             async for chunk in stream:

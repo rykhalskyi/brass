@@ -1,9 +1,12 @@
+import contextvars
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+import app.services.tracing as tracing
 from app.main import app
 
 
@@ -53,7 +56,11 @@ def test_chat_completion_streams_sse_chunks():
         for token in ("hello", " ", "world")
     ]
 
+    captured: dict = {}
+
     async def create(**kwargs):
+        captured.update(kwargs)
+
         async def stream():
             for chunk in chunks:
                 yield SimpleNamespace(model_dump=lambda chunk=chunk: chunk)
@@ -84,6 +91,7 @@ def test_chat_completion_streams_sse_chunks():
     ]
     assert all(frame["object"] == "chat.completion.chunk" for frame in frames)
     assert "".join(frame["choices"][0]["delta"]["content"] for frame in frames) == "hello world"
+    assert captured["stream_options"] == {"include_usage": True}
 
 
 def test_stream_midstream_error_ends_cleanly():
@@ -119,7 +127,7 @@ def test_stream_midstream_error_ends_cleanly():
     assert response.text.endswith("data: [DONE]\n\n")
 
 
-def test_stream_upstream_failure_ends_cleanly():
+def test_stream_upstream_failure_before_first_chunk_returns_502():
     async def create(**kwargs):
         raise RuntimeError("boom")
 
@@ -136,6 +144,59 @@ def test_stream_upstream_failure_ends_cleanly():
                 },
             )
 
+    assert response.status_code == 502
+    assert response.json() == {"error": "upstream failure"}
+
+
+def test_stream_with_tracing_enabled_keeps_context_in_one_scope():
+    var: contextvars.ContextVar[str | None] = contextvars.ContextVar("trace", default=None)
+
+    class _Observation:
+        def update(self, **kwargs):
+            pass
+
+    class _Client:
+        @contextmanager
+        def start_as_current_observation(self, **kwargs):
+            token = var.set(kwargs["name"])
+            try:
+                yield _Observation()
+            finally:
+                var.reset(token)
+
+    @contextmanager
+    def fake_propagate_attributes(**kwargs):
+        yield
+
+    chunks = [
+        {
+            "id": "chatcmpl-test",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {"content": "hi"}}],
+        }
+    ]
+
+    async def create(**kwargs):
+        async def stream():
+            for chunk in chunks:
+                yield SimpleNamespace(model_dump=lambda chunk=chunk: chunk)
+
+        return stream()
+
+    with (
+        patch("app.main.make_client", return_value=_fake_client(create)),
+        patch("app.agents.generic.resolve_prompt", return_value="test prompt"),
+        patch.object(tracing, "get_tracing_client", return_value=_Client()),
+        patch.object(tracing, "propagate_attributes", fake_propagate_attributes),
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
     assert response.status_code == 200
-    assert ": error" in response.text
     assert response.text.endswith("data: [DONE]\n\n")

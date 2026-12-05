@@ -1,4 +1,11 @@
-"""Langfuse tracing helpers (no-op when Langfuse is not configured)."""
+"""Langfuse tracing helpers (no-op when Langfuse is not configured).
+
+NOTE (deviation from D-12): D-12 calls for request tracing "via a callback".
+This module instead instruments the graph nodes and agent calls explicitly with
+context managers. That is a Phase-1 shortcut to stay independent of LangGraph
+internals and provider callbacks; it must be revisited and a follow-up decision
+recorded (e.g. a LangGraph/LangChain callback handler) before Phase 2.
+"""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
