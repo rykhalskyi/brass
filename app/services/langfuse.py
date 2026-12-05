@@ -8,20 +8,16 @@ from pathlib import Path
 
 from ..agents.registry import AgentCard
 from ..config import get_settings
+from .tracing import get_tracing_client
 
 
 def _from_langfuse(card: AgentCard) -> str | None:
-    settings = get_settings()
-    if card.prompt.provider != "langfuse" or not settings.langfuse_enabled:
+    if card.prompt.provider != "langfuse":
+        return None
+    client = get_tracing_client()
+    if client is None:
         return None
     try:
-        from langfuse import Langfuse
-
-        client = Langfuse(
-            public_key=settings.langfuse_public_key,
-            secret_key=settings.langfuse_secret_key,
-            host=settings.langfuse_base_url,
-        )
         name = card.prompt.name or card.id
         prompt = client.get_prompt(name, label=card.prompt.label)
         text = getattr(prompt, "prompt", prompt)

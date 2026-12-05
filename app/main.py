@@ -9,6 +9,7 @@ from .config import get_settings
 from .orchestration.graph import build_graph
 from .persistence.checkpoints import make_checkpointer
 from .services.litellm import make_client
+from .services.tracing import shutdown_tracing
 
 
 @asynccontextmanager
@@ -24,6 +25,7 @@ async def lifespan(app: FastAPI):
             yield
         finally:
             await client.close()
+            shutdown_tracing()
 
 
 app = FastAPI(title="Brass Section", version="0.1.0", lifespan=lifespan)

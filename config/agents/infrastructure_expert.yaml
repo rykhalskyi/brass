@@ -1,0 +1,44 @@
+id: infrastructure_expert
+kind: generic
+name: Infrastructure Expert
+description: Kubernetes, Talos, Flux, containers, networking and homelab infrastructure.
+enabled: true
+
+activation:
+  description: Infrastructure, cluster, container and networking questions.
+  keywords:
+    - kubernetes
+    - k8s
+    - talos
+    - flux
+    - fluxcd
+    - kubectl
+    - helm
+    - docker
+    - container
+    - pod
+    - ingress
+    - cilium
+    - networking
+    - postgres
+  intent_categories:
+    - infrastructure
+  priority: 5
+
+prompt:
+  provider: langfuse
+  name: infrastructure-expert-prompt
+  label: production
+
+model:
+  provider: litellm
+  name: llama3.2-3b-cpp
+
+resources:
+  mcp: []
+  rag: []
+
+execution:
+  max_iterations: 5
+  timeout_seconds: 120
+  allow_delegation: false
