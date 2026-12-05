@@ -6,6 +6,7 @@ for local dev; swap to the PostgreSQL checkpointer in M3.
 
 from typing import Any
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
@@ -16,7 +17,11 @@ from .router import select_agent
 from .state import OrchestratorState
 
 
-def build_graph(registry: AgentRegistry, factory: AgentFactory):
+def build_graph(
+    registry: AgentRegistry,
+    factory: AgentFactory,
+    checkpointer: BaseCheckpointSaver | None = None,
+):
     async def route_node(state: OrchestratorState) -> dict[str, Any]:
         card, decision = select_agent(
             state.get("messages", []),
@@ -61,4 +66,4 @@ def build_graph(registry: AgentRegistry, factory: AgentFactory):
     graph.add_edge(START, "route")
     graph.add_edge("route", "run_agent")
     graph.add_edge("run_agent", END)
-    return graph.compile(checkpointer=MemorySaver())
+    return graph.compile(checkpointer=checkpointer or MemorySaver())

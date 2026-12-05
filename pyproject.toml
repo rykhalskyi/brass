@@ -12,6 +12,8 @@ dependencies = [
     "pyyaml>=6.0",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary]>=3.3.9",
 ]
 
 [project.optional-dependencies]
