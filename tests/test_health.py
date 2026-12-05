@@ -17,3 +17,4 @@ def test_models_lists_agents():
     assert response.status_code == 200
     ids = [m["id"] for m in response.json()["data"]]
     assert "general_assistant" in ids
+    assert "infrastructure_expert" in ids
