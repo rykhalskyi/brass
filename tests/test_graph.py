@@ -15,6 +15,14 @@ class FakeAgent:
             "usage": {"completion_tokens": 1},
         }
 
+    async def astream_chunks(self, messages):
+        for token in ("fake", " reply"):
+            yield {
+                "id": "chatcmpl-fake",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"content": token}}],
+            }
+
 
 class FakeFactory:
     def build(self, card: AgentCard) -> FakeAgent:
@@ -58,3 +66,30 @@ async def test_graph_falls_back_to_priority_agent():
     assert result["route"]["reason"] == "priority_fallback"
     assert result["agent_id"] == "general_assistant"
     assert result["final"] == "fake reply"
+
+
+async def test_graph_streams_custom_chunks_and_persists_state():
+    registry = AgentRegistry.load(get_settings().agents_dir)
+    graph = build_graph(registry, FakeFactory())
+    config = {"configurable": {"thread_id": "conv-3"}}
+
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-3",
+                "conversation_id": "conv-3",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hello there"}],
+            },
+            config=config,
+            stream_mode="custom",
+        )
+    ]
+
+    assert "".join(c["choices"][0]["delta"]["content"] for c in chunks) == "fake reply"
+
+    state = await graph.aget_state(config)
+    assert state.values["final"] == "fake reply"
+    assert state.values["route"]["reason"] == "priority_fallback"
+    assert state.values["agent_results"][-1]["usage"] == {}

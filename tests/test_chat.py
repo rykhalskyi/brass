@@ -84,3 +84,57 @@ def test_chat_completion_streams_sse_chunks():
     ]
     assert all(frame["object"] == "chat.completion.chunk" for frame in frames)
     assert "".join(frame["choices"][0]["delta"]["content"] for frame in frames) == "hello world"
+
+
+def test_stream_midstream_error_ends_cleanly():
+    first = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {"content": "hello"}}],
+    }
+
+    async def create(**kwargs):
+        async def stream():
+            yield SimpleNamespace(model_dump=lambda: first)
+            raise RuntimeError("boom")
+
+        return stream()
+
+    with (
+        patch("app.main.make_client", return_value=_fake_client(create)),
+        patch("app.agents.generic.resolve_prompt", return_value="test prompt"),
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
+    assert response.status_code == 200
+    assert "hello" in response.text
+    assert ": error" in response.text
+    assert response.text.endswith("data: [DONE]\n\n")
+
+
+def test_stream_upstream_failure_before_first_chunk_returns_502():
+    async def create(**kwargs):
+        raise RuntimeError("boom")
+
+    with (
+        patch("app.main.make_client", return_value=_fake_client(create)),
+        patch("app.agents.generic.resolve_prompt", return_value="test prompt"),
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": True,
+                },
+            )
+
+    assert response.status_code == 502
+    assert response.json() == {"error": "upstream failure"}

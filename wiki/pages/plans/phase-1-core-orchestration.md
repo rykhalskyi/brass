@@ -72,6 +72,8 @@ returns SSE frames with the envelope from decision #2.
 ### M3 — Orchestration graph
 - `orchestration/state.py`: `OrchestratorState` (§8.1 — `agent_results` is `Annotated[list, add]`).
 - `orchestration/graph.py`: nodes above; `compile(checkpointer=pg_checkpointer)` once.
+  `run_agent_node` forwards `agent.astream_chunks` via `get_stream_writer()` when
+  `state.stream`, so streaming is a transport mode of the same lifecycle (D-16).
 - `persistence/checkpoints.py`: `AsyncPostgresSaver` (psycopg) wired to the CNPG DSN.
 
 Acceptance: a request traverses all nodes (log/event per node); a second call resumes

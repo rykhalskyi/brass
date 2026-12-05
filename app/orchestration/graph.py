@@ -7,6 +7,7 @@ for local dev; swap to the PostgreSQL checkpointer in M3.
 from typing import Any
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
 from ..agents.factory import AgentFactory
@@ -29,7 +30,29 @@ def build_graph(registry: AgentRegistry, factory: AgentFactory):
         card = registry.get(agent_id) if agent_id else None
         if card is None:
             return {"status": "no_agent", "final": "No agent available."}
-        result = await factory.build(card).run(state.get("messages", []))
+
+        agent = factory.build(card)
+        messages = state.get("messages", [])
+        if state.get("stream"):
+            writer = get_stream_writer()
+            parts: list[str] = []
+            usage: dict[str, Any] = {}
+            async for chunk in agent.astream_chunks(messages):
+                writer(chunk)
+                choices = chunk.get("choices") or []
+                content = (choices[0].get("delta") or {}).get("content") if choices else None
+                if content:
+                    parts.append(content)
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+            result = {
+                "agent_id": card.id,
+                "output": "".join(parts),
+                "status": "ok",
+                "usage": usage,
+            }
+        else:
+            result = await agent.run(messages)
         return {"agent_results": [result], "final": result["output"], "status": result["status"]}
 
     graph = StateGraph(OrchestratorState)
