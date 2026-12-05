@@ -7,6 +7,7 @@ from .agents.registry import AgentRegistry
 from .api import chat, health, models
 from .config import get_settings
 from .orchestration.graph import build_graph
+from .persistence.checkpoints import make_checkpointer
 from .services.litellm import make_client
 
 
@@ -17,9 +18,12 @@ async def lifespan(app: FastAPI):
     client = make_client()
     app.state.registry = registry
     app.state.factory = AgentFactory(client)
-    app.state.graph = build_graph(registry, app.state.factory)
-    yield
-    await client.close()
+    async with make_checkpointer() as checkpointer:
+        app.state.graph = build_graph(registry, app.state.factory, checkpointer)
+        try:
+            yield
+        finally:
+            await client.close()
 
 
 app = FastAPI(title="Brass Section", version="0.1.0", lifespan=lifespan)

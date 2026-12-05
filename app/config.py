@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     litellm_base_url: str = "http://localhost:4000/v1"
     litellm_api_key: str = "sk-litellm"
 
+    # Persistence (PostgreSQL via CloudNativePG). When unset, the graph uses
+    # an in-memory checkpointer so local dev and tests need no database.
+    database_url: str | None = None
+
     langfuse_base_url: str | None = None
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
