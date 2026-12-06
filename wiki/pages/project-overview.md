@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
 type: overview
-status: proposed
+status: in-progress
 summary: What Brass Section is, its stack, architecture and repo layout.
 ---
 
@@ -15,7 +15,7 @@ streaming one unified response back.
 Central principle: **agents specialize, resources are shared, orchestration stays
 centralized.**
 
-Full design (source of truth): [`../../docs/brass-section.md`](../../docs/brass-section.md).
+Full design (source of truth): [`architecture.md`](architecture.md).
 Diagrams: [`architecture-diagrams.md`](architecture-diagrams.md).
 Agent testing: [`research/langfuse-evals.md`](research/langfuse-evals.md).
 Self-tuning skills: [`research/self-tuning-skills.md`](research/self-tuning-skills.md).
@@ -35,7 +35,7 @@ Serverless agents: [`research/serverless-agents.md`](research/serverless-agents.
 | Knowledge | Shared custom RAG API |
 | Persistence | PostgreSQL (Redis optional) |
 | Chat integration | OpenAI-compatible API + SSE, consumed by Open WebUI |
-| Vector routing | pgvector over agent cards |
+| Vector routing | pgvector over workflow specs (agents auto-lifted) |
 
 ## Architecture at a glance
 
@@ -62,9 +62,12 @@ separately per request.
 - **Agent interface** — one `Agent` protocol (`run`/`astream`) for config- and
   code-authored agents. See [`research/agent-interface-and-single-agent-workflow.md`](research/agent-interface-and-single-agent-workflow.md).
 - **Registries** — Agent, MCP, RAG, (optional) Model. Registration ≠ assignment ≠ authorization.
+- **Workflow is the routable unit** — every agent card auto-lifts into a single-node
+  `agent:<id>` workflow (D-10), so multi-agent is purely additive.
 - **Hybrid routing** — rule pre-filter → embedding similarity → LLM classifier →
   fallback, with sticky per-conversation selection.
-- **MVP scope** — router + single agent; multi-agent workflows are additive later.
+- **MVP scope** — router + single agent-derived workflow; multi-agent workflows are
+  additive later.
 
 ## Repo layout (target)
 
@@ -72,11 +75,14 @@ separately per request.
 brass/
 ├── app/            # FastAPI app: api, orchestration, agents, registries, services, security, persistence
 ├── config/         # agents, registries, workflows (YAML)
-├── docs/           # architecture documents
-├── wiki/           # this knowledge base
+├── docs/           # legacy pointer to the wiki architecture page
+├── wiki/           # this knowledge base (architecture source of truth)
 ├── scripts/        # wiki tooling
 ├── tests/
 └── pyproject.toml, Dockerfile, docker-compose.yml
 ```
 
-Only `docs/`, `wiki/` and `scripts/` exist so far; application code is not started.
+Phase 1 (walking skeleton) is implemented in `app/`: the FastAPI app, YAML agent
+registry with auto-lift, keyword/priority routing, `GenericAgent`, SSE streaming,
+Langfuse tracing and PostgreSQL checkpointing. The full architecture is
+[`architecture.md`](architecture.md).

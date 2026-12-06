@@ -77,4 +77,4 @@ Both converge on the same registry; the router re-embeds the card either way.
 - Scriptable and local-homelab friendly; UI can come later over the same API.
 
 See also: [`agent-registration.md`](agent-registration.md),
-[`../../../docs/brass-section.md`](../../../docs/brass-section.md) §10, §14.
+[`../architecture.md`](../architecture.md) §10, §14.

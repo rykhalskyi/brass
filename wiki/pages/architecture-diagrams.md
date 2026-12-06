@@ -7,7 +7,7 @@ summary: Mermaid diagrams — structural architecture, request interaction seque
 
 # Architecture Diagrams
 
-Visual companion to [`../../docs/brass-section.md`](../../docs/brass-section.md) and
+Visual companion to [`architecture.md`](architecture.md) and
 [`project-overview.md`](project-overview.md). Three views: **structure** (what the
 parts are), **interaction** (how a request flows), and **routing** (how the agent is
 chosen and kept).

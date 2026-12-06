@@ -108,4 +108,4 @@ versions between rounds. "Learning" lives in the registry's version history, not
 mid-conversation adaptation.
 
 See also: [`../architecture-diagrams.md`](../architecture-diagrams.md),
-[`../../../docs/brass-section.md`](../../../docs/brass-section.md) §3.2–3.3.
+[`../architecture.md`](../architecture.md) §3.2–3.3.

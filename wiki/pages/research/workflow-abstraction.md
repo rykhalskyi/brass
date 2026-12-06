@@ -10,7 +10,7 @@ summary: Workflow as the single routable abstraction (agents auto-lifted into si
 Design follow-up to
 [`agent-interface-and-single-agent-workflow.md`](agent-interface-and-single-agent-workflow.md)
 and the Phase 1 roadmap in
-[`../../../docs/brass-section.md`](../../../docs/brass-section.md) (§8.1, §15).
+[`../architecture.md`](../architecture.md) (§8.1, §15).
 Resolves the "agents vs. workflows at routing time" ambiguity by making workflows the
 only routable unit, with agents lifted into single-node workflows automatically.
 
@@ -72,7 +72,7 @@ execution: { max_steps: 8, timeout_seconds: 300 }
 ```
 
 Keep the vocabulary closed so the config stays an adapter to LangGraph, not a competing
-DSL (see [`../../../docs/brass-section.md`](../../../docs/brass-section.md) §4.1 on never
+DSL (see [`../architecture.md`](../architecture.md) §4.1 on never
 generating executable code from definitions). Complex behaviour goes to a `kind: python`
 node/plugin.
 
@@ -92,7 +92,7 @@ simple question never wins a multi-agent workflow.
 ## Langfuse prompts (provisioning)
 
 - Agent cards declare `prompt: { provider: langfuse, name, label }` (see
-  [`../../../docs/brass-section.md`](../../../docs/brass-section.md) §4.2).
+  [`../architecture.md`](../architecture.md) §4.2).
 - `resolve_dependencies` calls `get_prompt(name, label)`, pins the returned **version** into
   state/context, and hands the compiled prompt to the agent via `ResourceBundle.prompts`.
 - Cache with a TTL and fall back to a local markdown copy if Langfuse is down; record which

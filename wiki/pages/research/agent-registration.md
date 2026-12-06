@@ -99,4 +99,4 @@ The router needs zero changes to pick up a new agent — it reads the newly embe
 
 See also: [`brassctl-cli.md`](brassctl-cli.md),
 [`../architecture-diagrams.md`](../architecture-diagrams.md),
-[`../../../docs/brass-section.md`](../../../docs/brass-section.md) §3.2, §6.1, §14.
+[`../architecture.md`](../architecture.md) §3.2, §6.1, §14.

@@ -4,8 +4,9 @@
 
 ## Overview
 - [project-overview](pages/project-overview.md) — What Brass Section is, its stack, architecture and repo layout.
-- [build-deploy](pages/build-deploy.md) — Planned build, test, lint, run and deploy commands (application not yet scaffolded).
+- [build-deploy](pages/build-deploy.md) — Build, test, lint, run and deploy commands for the scaffolded application.
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
+- [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 
 ## Plans
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.

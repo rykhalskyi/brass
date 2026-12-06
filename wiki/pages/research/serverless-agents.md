@@ -155,4 +155,4 @@ stateless, model-free, streaming-capable, sandboxed by Cilium, and imaged via Ha
 
 See also: [`agent-registration.md`](agent-registration.md),
 [`../architecture-diagrams.md`](../architecture-diagrams.md),
-[`../../../docs/brass-section.md`](../../../docs/brass-section.md) §6.2, §11, §13.
+[`../architecture.md`](../architecture.md) §6.2, §11, §13.

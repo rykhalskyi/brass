@@ -7,3 +7,4 @@
 ## [2026-11-27] research | Added serverless container agents page (Harbor + Knative/OpenFaaS + Cilium, sandbox, phased plan)
 ## [2026-12-01] research | Added workflow-abstraction research (auto-lift, closed node set, two-gate selection, Langfuse prompts+tracing in Phase 1) and decisions D-10..D-12
 ## [2026-12-01] plan | Added Phase 1 core orchestration implementation plan (scaffold, deploy, first agent, tests)
+## [2026-12-06] update | Consolidated docs/brass-section.md into wiki/pages/architecture.md; reconciled with decisions D-10..D-16

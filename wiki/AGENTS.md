@@ -6,7 +6,7 @@ Project knowledge base. Full conventions: `SCHEMA.md`.
 - **log.md** / **decisions.md** — append-only via `npm run wiki log` / `npm run wiki decision`.
 - **pages/** — `project-overview`, `build-deploy`, and work items under
   `tickets/`, `specs/`, `plans/`, `research/`, `epics/`.
-- Architecture source of truth: [`../docs/brass-section.md`](../docs/brass-section.md).
+- Architecture source of truth: [`pages/architecture.md`](pages/architecture.md).
 
 Rules: git is the history (no "Updates" sections); one page per work item;
 decisions are one-liners referenced as `D-nn`; minimal frontmatter

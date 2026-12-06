@@ -8,7 +8,7 @@ summary: Derived agent interface, single-agent orchestrator graph, hybrid sticky
 # Agent Interface & Single-Agent Orchestration
 
 Findings from analyzing the architecture baseline (see
-[`../../../docs/brass-section.md`](../../../docs/brass-section.md), now with §4.3 and
+[`../architecture.md`](../architecture.md), now with §4.3 and
 §8.1 integrated). The document's load-bearing contracts were underspecified; this
 page pins the two that the MVP depends on, and lists what remains undecided.
 

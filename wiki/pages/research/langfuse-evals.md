@@ -114,5 +114,5 @@ for item in lf.get_dataset("routing-cases").items:
 - **Sample** online evals to control cost; run the full dataset only in CI.
 
 See also: [`../architecture-diagrams.md`](../architecture-diagrams.md) (interaction
-trace path) and [`../../../docs/brass-section.md`](../../../docs/brass-section.md)
+trace path) and [`../architecture.md`](../architecture.md)
 §3.5 / §7 / §12.

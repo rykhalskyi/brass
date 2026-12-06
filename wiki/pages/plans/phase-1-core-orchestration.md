@@ -10,7 +10,7 @@ summary: Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first gener
 Goal: Open WebUI → Brass Section → one agent → streamed answer, end to end, traced in
 Langfuse and persisted in PostgreSQL.
 
-Source of truth: [`../../../docs/brass-section.md`](../../../docs/brass-section.md) (§8.1 graph,
+Source of truth: [`../architecture.md`](../architecture.md) (§8.1 graph,
 §9 layout, §10 API, §15 roadmap). Research: [`../research/agent-interface-and-single-agent-workflow.md`](../research/agent-interface-and-single-agent-workflow.md),
 [`../research/workflow-abstraction.md`](../research/workflow-abstraction.md).
 

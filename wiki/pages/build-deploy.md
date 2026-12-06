@@ -1,14 +1,11 @@
 ---
 created: 2026-11-27
 type: build-deploy
-status: proposed
-summary: Planned build, test, lint, run and deploy commands (application not yet scaffolded).
+status: in-progress
+summary: Build, test, lint, run and deploy commands for the scaffolded application.
 ---
 
 # Build & Deploy
-
-> The application code has not been created yet. Commands below are the intended
-> target conventions; update this page once `pyproject.toml` exists.
 
 ## Wiki
 
@@ -19,7 +16,7 @@ npm run wiki decision "<decision> — because <reason>"
 npm run wiki lint
 ```
 
-## Application (planned)
+## Application
 
 ```
 uv sync                              # install deps (pyproject.toml)
@@ -30,7 +27,7 @@ uv run ruff format .                 # format
 uv run mypy app                      # types
 ```
 
-## Services (planned)
+## Services
 
 Required backing services: PostgreSQL (with pgvector), LiteLLM, the custom RAG API,
 MCP servers, Langfuse.
