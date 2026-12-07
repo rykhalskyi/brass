@@ -14,6 +14,9 @@ Source of truth: [`../architecture.md`](../architecture.md) (§8.1 graph,
 §9 layout, §10 API, §15 roadmap). Research: [`../research/agent-interface-and-single-agent-workflow.md`](../research/agent-interface-and-single-agent-workflow.md),
 [`../research/workflow-abstraction.md`](../research/workflow-abstraction.md).
 
+Detailed plans for the two current blockers: [llama.cpp embedding deployment](llamacpp-embedding-deployment.md)
+(M0 prerequisite) and [hybrid sticky routing](hybrid-sticky-routing.md) (M5).
+
 ## Scope
 
 In:
