@@ -1,9 +1,16 @@
 ---
 created: 2026-12-07
 type: plan
-status: proposed
+status: in-progress
 summary: Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.
 ---
+
+> **Implementation (2026-12-08):** the ready-to-apply manifests now live in the
+> homelab repo at `infra/clusters/talos/apps/llamacpp/embed-{pvc,deployment,service}.yaml`
+> (local-path PVC, node-three, bge-m3 `ggml-org/bge-m3-Q8_0-GGUF` @
+> `9eba04c`, `--embeddings --pooling cls`), plus the `embedding-default` alias in
+> `litellm/configmap.yaml`. The operational runbook (install, usage, verify) is
+> the homelab wiki page `docs/wiki/pages/llamacpp-talos.md`.
 
 # llama.cpp embedding endpoint (deployment plan)
 
@@ -29,7 +36,9 @@ A dedicated 1-replica Deployment for the embedding model is small (bge-m3 Q8 is
 
 - **Primary:** `BAAI/bge-m3`, GGUF Q8_0 → **1024-dim**, **CLS pooling**, no query/
   document prefixes. Strong multilingual retrieval and good separation of
-  short, similar descriptions.
+  short, similar descriptions. Pinned build: `ggml-org/bge-m3-Q8_0-GGUF` @
+  `9eba04c5d75ba5a1595e45de734d36bef4e5cb98`, file `bge-m3-q8_0.gguf`
+  (634,553,760 bytes).
 - **Fallback:** `nomic-embed-text-v1.5` GGUF (official) → **768-dim**, mean
   pooling, requires `search_query:` / `search_document:` prefixes. Use only if
   bge-m3 GGUF provenance is unacceptable; it changes the pgvector dimension.
@@ -70,8 +79,9 @@ init container.
 #
 # bge-m3 = 1024-dim, CLS pooling, no prefixes. Kept separate from the chat
 # router because --models-max 1 would evict the chat model and --pooling is
-# per-process. Scheduled off node-three where possible (that node runs chat
-# llama.cpp + the Omarchy VM); remove nodeSelector to let the scheduler choose.
+# per-process. Runs on node-three with the other llama.cpp servers (least loaded,
+# most RAM; node-one is near its CPU-request ceiling); the embedder is tiny
+# (<=2 GiB), so CPU contention with the chat router is negligible.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -90,13 +100,9 @@ spec:
     metadata:
       labels:
         app: llamacpp-embed
-      annotations:
-        homelab/llamacpp-embed-version: "1"
     spec:
-      # Optional: pin to a less-loaded node. Verify free RAM first, then keep
-      # or drop this block.
       nodeSelector:
-        kubernetes.io/hostname: node-one
+        kubernetes.io/hostname: node-three
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -125,10 +131,10 @@ spec:
                   -o "$out.part" "$url"
                 mv "$out.part" "$out"
               }
-              # PIN the exact HF repo + commit (never `main`) and record the
-              # sha256 alongside this file, matching the chat deployment style.
-              fetch bge-m3-Q8_0.gguf \
-                "https://huggingface.co/<owner>/<bge-m3-gguf-repo>/resolve/<commit-sha>/bge-m3-Q8_0.gguf"
+              # Pinned HF repo + commit (never `main`). File: 634553760 bytes,
+              # lfs sha256 aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173.
+              fetch bge-m3-q8_0.gguf \
+                "https://huggingface.co/ggml-org/bge-m3-Q8_0-GGUF/resolve/9eba04c5d75ba5a1595e45de734d36bef4e5cb98/bge-m3-q8_0.gguf"
           volumeMounts:
             - name: models
               mountPath: /models
@@ -145,7 +151,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - -m
-            - /models/bge-m3-Q8_0.gguf
+            - /models/bge-m3-q8_0.gguf
             - --embeddings
             - --pooling
             - cls

@@ -9,3 +9,4 @@
 ## [2026-12-01] plan | Added Phase 1 core orchestration implementation plan (scaffold, deploy, first agent, tests)
 ## [2026-12-06] update | Consolidated docs/brass-section.md into wiki/pages/architecture.md; reconciled with decisions D-10..D-16
 ## [2026-12-07] plan | Added ready-to-implement plans: llama.cpp embedding deployment and hybrid sticky routing (M5)
+## [2026-12-08] update | Document llama.cpp aux models: embedding-default usage (in-cluster + LAN) and Laya/Kev decision models via /v1/systemone; mark embedding plan in-progress
