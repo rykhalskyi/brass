@@ -8,6 +8,7 @@ from .agents.factory import AgentFactory
 from .agents.registry import AgentRegistry
 from .api import chat, health, models
 from .config import get_settings
+from .logging import install_access_log_filters
 from .orchestration.graph import build_graph
 from .orchestration.index import InMemoryIndex, index_registry
 from .orchestration.router import Router
@@ -17,6 +18,9 @@ from .services.litellm import make_client
 from .services.tracing import shutdown_tracing
 
 logger = logging.getLogger(__name__)
+
+# Skip access-log lines for /health probe traffic (still answers the probes).
+install_access_log_filters()
 
 
 @asynccontextmanager
