@@ -1,5 +1,11 @@
 FROM python:3.12-slim
 
+ARG BRASS_VERSION=0.0.0
+ARG BRASS_REVISION=unknown
+LABEL org.opencontainers.image.title="Brass Section" \
+      org.opencontainers.image.version="${BRASS_VERSION}" \
+      org.opencontainers.image.revision="${BRASS_REVISION}"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 

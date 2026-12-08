@@ -4,9 +4,9 @@ name: Build image
 # "Build image" -> "Run workflow" (optionally with an extra tag). Nothing is
 # built automatically on push, so deploys stay deliberate.
 #
-# Pushes ghcr.io/rykhalskyi/brass:sha-<commit> (and :latest, plus an optional
-# extra tag) and prints the digest to pin in the homelab repo
-# (apps/brass/deployment.yaml).
+# Pushes ghcr.io/rykhalskyi/brass:sha-<commit> (plus :latest, the project
+# version from pyproject.toml, and an optional extra tag) and prints the digest
+# to pin in the homelab repo (apps/brass/deployment.yaml).
 
 on:
   workflow_dispatch:
@@ -31,6 +31,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Read version
+        id: version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GHCR
@@ -44,6 +50,7 @@ jobs:
         id: tags
         env:
           EXTRA_TAG: ${{ github.event.inputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
           set -euo pipefail
@@ -51,6 +58,7 @@ jobs:
             echo "tags<<EOF"
             echo "${IMAGE}:sha-${GITHUB_SHA}"
             echo "${IMAGE}:latest"
+            echo "${IMAGE}:${VERSION}"
             if [ -n "${EXTRA_TAG:-}" ]; then
               echo "${IMAGE}:${EXTRA_TAG}"
             fi
@@ -64,11 +72,15 @@ jobs:
           context: .
           push: true
           tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            BRASS_VERSION=${{ steps.version.outputs.version }}
+            BRASS_REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Show what was built
         run: |
+          echo "Version: ${{ steps.version.outputs.version }}"
           echo "Commit:  ${{ github.sha }}"
           echo "Digest:  ${{ steps.build.outputs.digest }}"
           echo "Pin this digest in homelab apps/brass/deployment.yaml."
