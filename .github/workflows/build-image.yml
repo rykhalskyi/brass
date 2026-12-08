@@ -5,8 +5,12 @@ name: Build image
 # built automatically on push, so deploys stay deliberate.
 #
 # Pushes ghcr.io/rykhalskyi/brass:sha-<commit> (plus :latest, the project
-# version from pyproject.toml, and an optional extra tag) and prints the digest
-# to pin in the homelab repo (apps/brass/deployment.yaml).
+# version from pyproject.toml, and an optional extra tag) and prints the digest.
+# On success it also notifies the homelab repo, whose
+# `update-brass-image-pin.yml` workflow opens the PR that pins
+# apps/brass/deployment.yaml to the new sha-<commit>@sha256:<digest> (same
+# pattern as pullini). Needs a HOMELAB_DISPATCH_TOKEN Actions secret (PAT with
+# Actions:write on rykhalskyi/homelab); without it the manual digest is printed.
 
 on:
   workflow_dispatch:
@@ -84,3 +88,20 @@ jobs:
           echo "Commit:  ${{ github.sha }}"
           echo "Digest:  ${{ steps.build.outputs.digest }}"
           echo "Pin this digest in homelab apps/brass/deployment.yaml."
+
+      # Tell the homelab repo to open the image-pin PR immediately. Needs a
+      # HOMELAB_DISPATCH_TOKEN Actions secret (PAT with Actions:write on
+      # rykhalskyi/homelab). Without it the pin stays manual using the digest above.
+      - name: Notify homelab to pin the image
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.HOMELAB_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "HOMELAB_DISPATCH_TOKEN not set; skipping pin notification."
+            exit 0
+          fi
+          gh api "repos/rykhalskyi/homelab/dispatches" \
+            --method POST \
+            -f event_type=brass-image \
+            -f client_payload[sha]="${{ github.sha }}"
