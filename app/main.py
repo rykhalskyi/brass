@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from . import __version__
 from .agents.factory import AgentFactory
 from .agents.registry import AgentRegistry
 from .api import chat, health, models
@@ -20,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
+    logger.info("Brass Section %s starting", __version__)
     settings = get_settings()
     registry = AgentRegistry.load(settings.agents_dir)
     client = make_client()
@@ -45,7 +48,7 @@ async def lifespan(app: FastAPI):
             shutdown_tracing()
 
 
-app = FastAPI(title="Brass Section", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Brass Section", version=__version__, lifespan=lifespan)
 app.include_router(health.router)
 app.include_router(models.router)
 app.include_router(chat.router)
