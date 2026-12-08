@@ -111,3 +111,22 @@ model. Answers come back as `answers.<id>.{choice|noul|score, probabilities,
 confidence}`. For ad-hoc use from a laptop, `kubectl -n llamacpp port-forward
 svc/llamacpp-laya 8080:8080` then curl `http://localhost:8080/v1/systemone`.
 Full install and usage reference: homelab `docs/wiki/pages/llamacpp-talos.md`.
+
+## Open WebUI integration
+
+Open WebUI is the frontend. Point it at Brass instead of LiteLLM:
+
+```
+OPENAI_API_BASE_URL=http://brass.brass.svc.cluster.local:8000/v1
+OPENAI_API_KEY=sk-litellm
+```
+
+Brass exposes each agent via `/v1/models`, so selecting a model forces that agent.
+
+**Required add-in (must be developed).** Open WebUI sends neither a conversation
+id nor user identity, so Brass mints a fresh thread per request. Answers and
+routing still work (Open WebUI resends the history), but Langfuse cannot group
+traces per conversation or attribute them to a user. Add an Open WebUI **Filter**
+(inject `conversation_id` from the chat metadata) or **Pipe** (forward
+`conversation_id` and `X-OpenWebUI-User-*`, D-13) before relying on Langfuse
+session/user tracing.

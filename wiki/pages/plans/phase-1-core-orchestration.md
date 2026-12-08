@@ -134,10 +134,16 @@ Acceptance: trace appears per request with prompt version, model, routing reason
 killing Langfuse still serves requests via cached/local prompt.
 
 ### M8 — Streaming + Open WebUI integration
-- Wire SSE end to end; propagate `conversation_id` consistently (§10 ownership note).
-- Point Open WebUI at Brass (see Deploy) and validate multi-turn.
+- Point Open WebUI at Brass (see Deploy) and validate streaming/multi-turn.
+- **Required add-in (Open WebUI Filter or Pipe).** Open WebUI sends neither a
+  conversation id nor user identity, so Brass mints a per-request thread and
+  cannot group or attribute traces. Develop and install a Filter (or Pipe) that
+  forwards a stable `conversation_id` and the user identity (`X-OpenWebUI-User-*`,
+  D-13) so Langfuse sessions ingest correctly. Without it Brass still answers,
+  but Langfuse traces are per-request with no session/user grouping.
 
-Acceptance: Open WebUI conversation works, streams tokens, preserves conversation across turns.
+Acceptance: Open WebUI conversation works, streams tokens, preserves conversation
+across turns; Langfuse shows one session per conversation with the user id.
 
 ### M9 — Deploy
 See Deploy section. Acceptance: Flux reconciles `apps/brass`, pod Ready, `/health` green
