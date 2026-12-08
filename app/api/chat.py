@@ -102,7 +102,7 @@ async def chat_completions(body: ChatRequest, request: Request):
         "conversation_id": conversation_id,
         "stream": body.stream,
         "messages": body.messages,
-        "agent_id": explicit,
+        "explicit_agent_id": explicit,
     }
     config = {"configurable": {"thread_id": conversation_id}}
 

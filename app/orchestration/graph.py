@@ -4,6 +4,7 @@ START -> route -> run_agent -> END. Compiled once with an in-memory checkpointer
 for local dev; swap to the PostgreSQL checkpointer in M3.
 """
 
+from dataclasses import asdict
 from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -14,7 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from ..agents.factory import AgentFactory
 from ..agents.registry import AgentRegistry
 from ..services.tracing import span
-from .router import select_agent
+from .router import Router, select_agent
 from .state import OrchestratorState
 
 
@@ -22,20 +23,32 @@ def build_graph(
     registry: AgentRegistry,
     factory: AgentFactory,
     checkpointer: BaseCheckpointSaver | None = None,
+    router: Router | None = None,
 ):
     async def route_node(state: OrchestratorState) -> dict[str, Any]:
         messages = state.get("messages", [])
+        explicit = state.get("explicit_agent_id")
         with span("route", input=messages) as route_span:
-            card, decision = select_agent(
-                messages,
-                registry,
-                explicit_agent_id=state.get("agent_id"),
-            )
+            if router is None:
+                card, route = select_agent(messages, registry, explicit_agent_id=explicit)
+                update: dict[str, Any] = {
+                    "route": route,
+                    "agent_id": card.id if card else None,
+                }
+            else:
+                routing, extra = await router.route(
+                    messages,
+                    explicit=explicit,
+                    sticky=state.get("agent_id"),
+                    prior_confidence=(state.get("route") or {}).get("confidence"),
+                    last_status=state.get("status"),
+                )
+                update = {"route": asdict(routing), "agent_id": routing.agent_id, **extra}
             route_span.update(
-                output=decision,
-                metadata={"agent_id": card.id if card else None, "reason": decision["reason"]},
+                output=update["route"],
+                metadata={"agent_id": update.get("agent_id")},
             )
-        return {"route": decision, "agent_id": card.id if card else None}
+        return update
 
     async def run_agent_node(state: OrchestratorState) -> dict[str, Any]:
         agent_id = state.get("agent_id")

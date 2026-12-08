@@ -10,3 +10,5 @@
 ## [2026-12-06] update | Consolidated docs/brass-section.md into wiki/pages/architecture.md; reconciled with decisions D-10..D-16
 ## [2026-12-07] plan | Added ready-to-implement plans: llama.cpp embedding deployment and hybrid sticky routing (M5)
 ## [2026-12-08] update | Document llama.cpp aux models: embedding-default usage (in-cluster + LAN) and Laya/Kev decision models via /v1/systemone; mark embedding plan in-progress
+## [2026-12-08] update | Split hybrid sticky routing (M5) into Phase A (rules + in-memory embedding nearest-card + simple stickiness) and eval-gated Phase B (pgvector + Kev/Laya classifier + drift/hysteresis); record D-19..D-22
+## [2026-12-08] implementation | Implemented routing Phase A: RoutingSettings, Embeddings service, in-memory card index, tiered Router (explicit/keyword/vector/fallback), explicit_agent_id seam + lifespan wiring, eval harness (Tier-0 baseline 19/26; semantic misses are Tier-1 work)
