@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir uv
+RUN pip install --no-cache-dir uv==0.13.10
 
 # Locked, main-deps-only install so the image is reproducible and needs no
 # network at runtime (uv.lock is committed).
