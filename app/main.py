@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -7,9 +8,14 @@ from .agents.registry import AgentRegistry
 from .api import chat, health, models
 from .config import get_settings
 from .orchestration.graph import build_graph
+from .orchestration.index import InMemoryIndex, index_registry
+from .orchestration.router import Router
 from .persistence.checkpoints import make_checkpointer
+from .services.embeddings import Embeddings
 from .services.litellm import make_client
 from .services.tracing import shutdown_tracing
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -19,8 +25,19 @@ async def lifespan(app: FastAPI):
     client = make_client()
     app.state.registry = registry
     app.state.factory = AgentFactory(client)
+
+    router: Router | None = None
+    if settings.routing.enabled:
+        try:
+            embeddings = Embeddings(client, settings.routing)
+            index = InMemoryIndex(embeddings)
+            await index_registry(registry, embeddings, index)
+            router = Router(registry, embeddings, index, settings.routing)
+        except Exception:
+            logger.exception("routing index unavailable; falling back to Tier 0")
+
     async with make_checkpointer() as checkpointer:
-        app.state.graph = build_graph(registry, app.state.factory, checkpointer)
+        app.state.graph = build_graph(registry, app.state.factory, checkpointer, router=router)
         try:
             yield
         finally:

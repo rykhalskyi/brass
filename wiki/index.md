@@ -9,7 +9,7 @@
 - [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 
 ## Plans
-- [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Implement Phase-1 hybrid sticky routing — routing knobs, LiteLLM embeddings, pgvector card index, tiered router, LLM classifier and checkpointed stickiness.
+- [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A is rules + in-memory embedding nearest-card + simple stickiness; Phase B adds pgvector, a Kev/Laya classifier and drift/hysteresis once the eval needs it.
 - [plans/llamacpp-embedding-deployment](pages/plans/llamacpp-embedding-deployment.md) — Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.
 

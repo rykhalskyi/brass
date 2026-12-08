@@ -38,7 +38,7 @@ async def test_graph_routes_explicit_agent():
             "request_id": "req-1",
             "conversation_id": "conv-1",
             "messages": [{"role": "user", "content": "hello"}],
-            "agent_id": "general_assistant",
+            "explicit_agent_id": "general_assistant",
         },
         config={"configurable": {"thread_id": "conv-1"}},
     )

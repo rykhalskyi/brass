@@ -1,9 +1,25 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+class RoutingSettings(BaseSettings):
+    """Phase-A routing knobs (D-20, D-22). Phase B adds the decision-policy knobs."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="ROUTING_", extra="ignore")
+
+    enabled: bool = False  # rollout gate; flip on once embedding-default is verified
+    embedding_model: str = "embedding-default"
+    embedding_dim: int = 1024
+    document_prefix: str = ""  # bge-m3 needs no prefix
+    query_prefix: str = ""
+
+    k: int = 3  # candidates to consider (top-1 accepted)
+    sim_threshold: float = 0.35  # Tier-1 accept / fallthrough
 
 
 class Settings(BaseSettings):
@@ -29,6 +45,8 @@ class Settings(BaseSettings):
 
     # Defaults
     default_model: str = "llama3.2-3b-cpp"
+
+    routing: RoutingSettings = Field(default_factory=RoutingSettings)
 
     @property
     def langfuse_enabled(self) -> bool:

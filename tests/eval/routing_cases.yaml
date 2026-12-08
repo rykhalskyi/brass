@@ -1,0 +1,133 @@
+# Phase-A routing eval cases. `expected` is an agent id from config/agents/.
+# `note` is documentation only; the eval scores `expected` vs the router decision.
+# Keyword-less infra cases exercise the in-memory embedding tier.
+
+- id: infra-keyword-kubernetes
+  prompt: How do I debug a crashing pod in Kubernetes?
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-flux
+  prompt: Flux keeps reconciling the same kustomization
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-cilium
+  prompt: Cilium network policy is blocking traffic between namespaces
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-kubectl
+  prompt: kubectl says the deployment is unavailable
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-talos
+  prompt: my Talos node won't join the cluster
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-docker
+  prompt: Docker build fails on the arm64 image
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-postgres
+  prompt: the postgres connection pool is exhausted
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-helm
+  prompt: helm chart values are not being applied
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-ingress
+  prompt: the ingress returns 502 for every request
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-container
+  prompt: my container keeps restarting with OOMKilled
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-semantic-schedule
+  prompt: the node will not schedule my workload no matter what I try
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+
+- id: infra-semantic-traffic
+  prompt: everything is running but traffic never reaches the service
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+
+- id: infra-semantic-controlplane
+  prompt: my cluster lost its control plane after a reboot
+  expected: infrastructure_expert
+  note: semantic
+
+- id: infra-semantic-certs
+  prompt: how do I rotate certificates on the worker nodes
+  expected: infrastructure_expert
+  note: semantic
+
+- id: general-joke
+  prompt: tell me a joke
+  expected: general_assistant
+  note: general
+
+- id: general-capital
+  prompt: what is the capital of France?
+  expected: general_assistant
+  note: general
+
+- id: general-summarize
+  prompt: summarize this article for me
+  expected: general_assistant
+  note: general
+
+- id: general-poem
+  prompt: write me a poem about autumn
+  expected: general_assistant
+  note: general
+
+- id: general-photosynthesis
+  prompt: explain photosynthesis to a child
+  expected: general_assistant
+  note: general
+
+- id: general-dinner
+  prompt: help me plan a birthday dinner
+  expected: general_assistant
+  note: general
+
+- id: general-translate
+  prompt: translate hello into Spanish
+  expected: general_assistant
+  note: general
+
+- id: general-book
+  prompt: recommend a good book to read
+  expected: general_assistant
+  note: general
+
+- id: general-sourdough
+  prompt: how do I bake sourdough bread?
+  expected: general_assistant
+  note: general
+
+- id: ambiguous-scale
+  prompt: how do I scale my service under load
+  expected: infrastructure_expert
+  note: ambiguous, infra-leaning
+
+- id: ambiguous-db-slow
+  prompt: the database is slow since this morning
+  expected: infrastructure_expert
+  note: ambiguous, infra-leaning
+
+- id: ambiguous-deploy
+  prompt: what is the best way to deploy this safely
+  expected: infrastructure_expert
+  note: ambiguous, infra-leaning

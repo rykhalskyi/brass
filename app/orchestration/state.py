@@ -15,6 +15,7 @@ class OrchestratorState(TypedDict, total=False):
     messages: list[dict[str, Any]]
     user: dict[str, Any]
     route: dict[str, Any] | None
+    explicit_agent_id: str | None
     agent_id: str | None
     agent_results: Annotated[list[dict[str, Any]], add]
     citations: list[dict[str, Any]]
