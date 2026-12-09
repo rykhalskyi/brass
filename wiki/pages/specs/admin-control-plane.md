@@ -130,6 +130,10 @@ This is the *scope* of operations (the content behind the auth gate):
 
 ## 9. Non-goals / timing
 
+- **Roadmap phase: Phase 6 — Production readiness** (§15: "Add authentication and
+  authorization" + "Add administrative management capabilities"). Request-time
+  *resource* authorization is Phase 4 ("Implement resource authorization"); this
+  spec covers the control-plane slice.
 - **Not part of Phase 1/2 core.** Admin is its own track, taken after the runtime
   is alive. This resolves the MVP-vs-Phase-6 wording in
   [`../research/agent-registration.md`](../research/agent-registration.md): its
