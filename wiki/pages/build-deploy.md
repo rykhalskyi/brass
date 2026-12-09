@@ -121,7 +121,12 @@ OPENAI_API_BASE_URL=http://brass.brass.svc.cluster.local:8000/v1
 OPENAI_API_KEY=sk-litellm
 ```
 
-Brass exposes each agent via `/v1/models`, so selecting a model forces that agent.
+`/v1/models` lists a single **`brass` gateway** model plus the agent-backed
+units. Selecting `brass` runs the router (automatic workflow/agent selection);
+selecting an agent id pins that agent (explicit selection). To keep the Open
+WebUI selector to one entry, restrict the Brass connection to the gateway via
+`OPENAI_API_CONFIGS` (per-connection `model_ids`), e.g. `{"1": {"model_ids":
+["brass"]}}` for the second (Brass) connection (D-24).
 
 **Required add-in (must be developed).** Open WebUI sends neither a conversation
 id nor user identity, so Brass mints a fresh thread per request. Answers and

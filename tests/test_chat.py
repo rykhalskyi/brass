@@ -46,6 +46,28 @@ def test_chat_completion_non_stream():
     assert body["brass"]["route"]["agent_id"] == "general_assistant"
 
 
+def test_chat_completion_routes_when_model_is_brass():
+    async def create(**kwargs):
+        return _completion_response("routed reply")
+
+    with (
+        patch("app.main.make_client", return_value=_fake_client(create)),
+        patch("app.agents.generic.resolve_prompt", return_value="test prompt"),
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "brass",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+
+    assert response.status_code == 200
+    # "brass" is not an agent id, so routing (not explicit selection) runs.
+    assert response.json()["brass"]["route"]["agent_id"] == "general_assistant"
+
+
 def test_chat_completion_streams_sse_chunks():
     chunks = [
         {
