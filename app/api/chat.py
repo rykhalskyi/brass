@@ -91,7 +91,8 @@ async def chat_completions(body: ChatRequest, request: Request):
         body.conversation_id or request.headers.get("X-Conversation-Id") or uuid.uuid4().hex
     )
 
-    # Selecting by model id forces that agent (explicit selection, §5.2).
+    # Selecting by model id forces that agent (explicit selection, §5.2); the
+    # `brass` gateway model is not an agent id, so it falls through to the router.
     explicit = body.model if body.model and registry.get(body.model) else None
 
     if not registry.all():
