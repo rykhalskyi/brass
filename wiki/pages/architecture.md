@@ -777,7 +777,7 @@ The initial API surface should include:
 
 The chat endpoint should support streaming responses using Server-Sent Events (SSE).
 
-Phase 1 implements `GET /health`, `GET /v1/models` and `POST /v1/chat/completions`; the `/api/*` administration endpoints are planned.
+Phase 1 implements `GET /health`, `GET /v1/models` and `POST /v1/chat/completions`; the `/api/*` administration endpoints are planned. See [`specs/admin-control-plane.md`](specs/admin-control-plane.md) for the admin plan (authn/authz → Admin API → brassctl → Web UI).
 
 Open WebUI can then connect to Brass Section as if it were an OpenAI-compatible model provider.
 
@@ -798,6 +798,8 @@ The platform should distinguish three levels:
 | User authorization    | Is this user allowed to perform this operation? |
 
 The agent's configuration is not an authorization mechanism by itself.
+
+See [`specs/admin-control-plane.md`](specs/admin-control-plane.md) for the two-layer authorization model (request-time user vs control-plane RBAC).
 
 Recommended controls:
 
@@ -906,7 +908,7 @@ A future administration interface could allow operators to:
 
 The interface should edit validated configuration records, not upload arbitrary executable Python code.
 
-Manifests (YAML cards) are the source of truth; `brassctl`, the Admin API and a future UI are surfaces over the same validated registry (D-07). See [`research/agent-registration.md`](research/agent-registration.md) and [`research/brassctl-cli.md`](research/brassctl-cli.md).
+Manifests (YAML cards) are the source of truth; `brassctl`, the Admin API and a future UI are surfaces over the same validated registry (D-07). See [`research/agent-registration.md`](research/agent-registration.md) and [`research/brassctl-cli.md`](research/brassctl-cli.md). The ordered admin plan lives in [`specs/admin-control-plane.md`](specs/admin-control-plane.md).
 
 ### **Developer extensions**
 
@@ -970,7 +972,7 @@ A phased implementation keeps the initial platform manageable and delivers usabl
    - Add authentication and authorization.
    - Implement structured logging and monitoring.
    - Add execution limits and failure handling.
-   - Add administrative management capabilities.
+   - Add administrative management capabilities (admin track: see [`specs/admin-control-plane.md`](specs/admin-control-plane.md)).
    - Prepare for horizontal scaling.
 
 # **16. Architectural decisions**

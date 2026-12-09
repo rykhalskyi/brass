@@ -11,6 +11,11 @@ summary: How agents are added — manifest-first cards applied through one valid
 same registry.** Adding an agent is an *apply a validated card* operation — never
 "upload code into the running process" (see §14).
 
+> Admin/management sequencing and auth live in
+> [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md)
+> (authn/authz → Admin API → brassctl → Web UI). "MVP" below means the first
+> surface in that track, not platform Phase 1.
+
 ## What "adding" means depends on the kind
 
 | Kind | What you actually add | Deploy needed? |

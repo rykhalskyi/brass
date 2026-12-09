@@ -8,6 +8,9 @@
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 - [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 
+## Specs
+- [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
+
 ## Plans
 - [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A is rules + in-memory embedding nearest-card + simple stickiness; Phase B adds pgvector, a Kev/Laya classifier and drift/hysteresis once the eval needs it.
 - [plans/llamacpp-embedding-deployment](pages/plans/llamacpp-embedding-deployment.md) — Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.

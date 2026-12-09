@@ -55,7 +55,8 @@ In:
 Out (Phase 4+):
 - Live MCP client / tool discovery / tool execution; RAG retrieval via MCP.
 - Code or tool-composition skills; skill tuning/evaluation loop.
-- Admin API write path, file watcher, model registry, DB-backed registries.
+- Admin API write path, file watcher, model registry, DB-backed registries (see
+  [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md)).
 
 ## Design
 

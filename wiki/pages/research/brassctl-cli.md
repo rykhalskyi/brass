@@ -10,6 +10,10 @@ summary: brassctl CLI design — thin client over the Admin API with an offline 
 A thin operator CLI over the Brass **Admin API**, so there is one authoritative write
 path (the registry behind the API) and many surfaces (CLI, UI, CI, curl).
 
+> Part of the ordered admin track — see
+> [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md)
+> (authn/authz → Admin API → brassctl → Web UI).
+
 **Name:** `brassctl` (kubectl/argocd convention), shipped with `brass` as a short
 alias/symlink.
 
