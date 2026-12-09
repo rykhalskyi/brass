@@ -39,8 +39,8 @@ Supersedes parts of the baseline (see D-25, D-26):
 | Agent Runtime | **Partial** | graph `run_agent` + `GenericAgent.run/astream_chunks`; SSE in `app/api/chat.py`; **no** `runtime.py`, no `max_iterations`/`timeout_seconds` enforcement, no §12 lifecycle events |
 | Config validation | **Partial** | per-card pydantic; `resources` is an untyped `dict[str, Any]`; no cross-reference checks |
 | Dependency resolution (`resolve_dependencies`, `ResourceBundle`) | **Not done** | absent |
-| MCP Registry | **Not done** | `app/registries/` empty; `config/registries/` empty |
-| Skill Registry | **Not done** (new) | — |
+| MCP Registry | **Done (loader)** | `app/registries/mcp_registry.py`, `config/registries/mcp.yaml`; live client is Phase 4 |
+| Skill Registry | **Done (loader)** | `app/registries/skill_registry.py`, `config/registries/skills.yaml`, `config/skills/k8s-triage.md` |
 | RAG Registry | **Dropped** | superseded by MCP (D-25) |
 
 ## Scope
@@ -119,14 +119,14 @@ skills:
 
 ## Milestones
 
-- **P2-M1 — Registries package + config.** Create `config/registries/`, a shared
+- **P2-M1 — Registries package + config. _(done)_** Create `config/registries/`, a shared
   load/validate helper; keep `config/registries/` empty-safe (service starts with
   no MCP/skills).
   *Acceptance:* app boots with empty registries; lint/types/tests green.
-- **P2-M2 — MCP Registry.** `app/registries/mcp_registry.py` + `mcp.yaml` (example
+- **P2-M2 — MCP Registry. _(done)_** `app/registries/mcp_registry.py` + `mcp.yaml` (example
   servers). Duplicate/invalid entries fail closed.
   *Acceptance:* unit tests for load, enabled-only, duplicate/transport errors.
-- **P2-M3 — Skill Registry.** `skill_registry.py` + `skills.yaml` + at least one
+- **P2-M3 — Skill Registry. _(done)_** `skill_registry.py` + `skills.yaml` + at least one
   `config/skills/*.md`. Missing file → error.
   *Acceptance:* unit tests for load, missing-file failure, enabled filter.
 - **P2-M4 — Typed resources + reference validation.** `Resources` model; agent

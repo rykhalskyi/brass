@@ -40,8 +40,11 @@ class Settings(BaseSettings):
     langfuse_secret_key: str | None = None
 
     # Paths
+    config_dir: Path = BASE_DIR / "config"
     agents_dir: Path = BASE_DIR / "config" / "agents"
     prompts_dir: Path = BASE_DIR / "config" / "prompts"
+    registries_dir: Path = BASE_DIR / "config" / "registries"
+    skills_dir: Path = BASE_DIR / "config" / "skills"
 
     # Defaults
     default_model: str = "llama3.2-3b-cpp"

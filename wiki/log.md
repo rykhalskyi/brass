@@ -17,3 +17,4 @@
 ## [2026-12-09] ticket | Captured Phase-A routing eval follow-ups (ticket-1-routing-eval-hardening): card activation, label reconciliation, eval growth, Phase B gate; deferred until system is live
 ## [2026-12-09] plan | Added phase-2-registries plan (MCP + Skill registries, typed resources, dependency resolution; RAG via MCP) with a done/partial/todo audit
 ## [2026-12-09] spec | Central admin/management spec (specs/admin-control-plane.md): order authn/authz -> Admin API -> brassctl -> Web UI; D-27/D-28; linked from architecture, research, phase-2
+## [2026-12-09] implementation | Phase 2 M1-M3: MCP registry loader (config/registries/mcp.yaml) and Skill registry loader (skills.yaml + config/skills/*.md), with tests (49 passed)
