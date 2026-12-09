@@ -266,7 +266,10 @@ Commands: `uv run pytest -q && uv run ruff check . && uv run ruff format --check
 - [ ] In-memory Tier 1 selects a specialist above `SIM_THRESHOLD`.
 - [ ] Sticky agent persists across turns; explicit/keyword/vector can override.
 - [ ] Embedding outage → Tier-0 fallback, service stays up.
-- [ ] Routing eval run and accuracy logged (Phase B trigger).
+- [x] Routing eval run and accuracy logged (Phase B trigger).
+  - 2026-12-09, live `embedding-default`: **23/26 (88%)**, tier0=15/tier1=11 (baseline 19/26).
+    `SIM_THRESHOLD=0.35` best; 0.40→81%, 0.45→73%. Residual misses are card-activation
+    quality, not thresholdable.
 - [ ] Lint, types and tests green.
 
 ---

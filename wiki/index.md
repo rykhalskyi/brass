@@ -13,6 +13,9 @@
 - [plans/llamacpp-embedding-deployment](pages/plans/llamacpp-embedding-deployment.md) — Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.
 
+## Tickets
+- [tickets/ticket-1-routing-eval-hardening](pages/tickets/ticket-1-routing-eval-hardening.md) — Follow-ups from the 2026-12-09 Phase-A routing eval — enrich card activation and grow the eval set, then re-assess Phase B; deferred until Brass runs end to end.
+
 ## Research
 - [research/agent-interface-and-single-agent-workflow](pages/research/agent-interface-and-single-agent-workflow.md) — Derived agent interface, single-agent orchestrator graph, hybrid sticky routing, and open decisions.
 - [research/agent-registration](pages/research/agent-registration.md) — How agents are added — manifest-first cards applied through one validated registry, with CLI/API/UI as surfaces and an MVP→UI roadmap.
