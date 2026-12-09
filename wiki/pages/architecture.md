@@ -1049,9 +1049,11 @@ Related wiki pages:
 - [`project-overview.md`](project-overview.md) — condensed overview and repo layout.
 - [`architecture-diagrams.md`](architecture-diagrams.md) — structural, sequence and routing diagrams.
 - [`plans/phase-1-core-orchestration.md`](plans/phase-1-core-orchestration.md) — Phase 1 build plan.
+- [`plans/phase-2-registries.md`](plans/phase-2-registries.md) — Phase 2 registries plan (MCP + Skill, RAG via MCP).
 - [`research/workflow-abstraction.md`](research/workflow-abstraction.md) — workflow-as-routable (D-10, D-11).
 - [`research/agent-interface-and-single-agent-workflow.md`](research/agent-interface-and-single-agent-workflow.md) — agent protocol and single-agent graph.
 - [`research/agent-registration.md`](research/agent-registration.md) and [`research/brassctl-cli.md`](research/brassctl-cli.md) — adding and operating agents.
+- [`specs/admin-control-plane.md`](specs/admin-control-plane.md) — admin/management plan (authn/authz → Admin API → brassctl → Web UI).
 - [`research/langfuse-evals.md`](research/langfuse-evals.md) and [`research/self-tuning-skills.md`](research/self-tuning-skills.md) — testing and tuning.
 - [`research/serverless-agents.md`](research/serverless-agents.md) — container agents.
 
