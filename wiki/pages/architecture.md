@@ -99,9 +99,9 @@ Langfuse prompt management
 
 Model gateway and inference routing
 
-**Custom RAG API**
+**Custom RAG API (via MCP)**
 
-Knowledge retrieval and search
+Knowledge retrieval, exposed to Brass as MCP tools
 
 **MCP Servers**
 
@@ -128,8 +128,8 @@ The initial deployment uses the following components:
 | LangGraph        | Agent execution and workflow coordination |
 | LiteLLM          | Model gateway and inference API           |
 | llama.cpp        | Local LLM inference                       |
-| Custom RAG API   | Document retrieval and knowledge access   |
-| MCP servers      | External tools and integrations           |
+| Custom RAG API   | Retrieval backend, accessed via MCP       |
+| MCP servers      | External tools and retrieval (RAG)        |
 | Langfuse         | Prompt management and execution tracing   |
 | PostgreSQL       | Persistent application and workflow state |
 | Redis (optional) | Caching and distributed coordination      |
@@ -160,7 +160,7 @@ An agent definition specifies:
 - Its Langfuse prompt reference.
 - Its LiteLLM model alias.
 - Its permitted MCP tools.
-- Its accessible RAG collections.
+- Its accessible retrieval tools (MCP servers).
 - Its execution limits and delegation policy.
 - Its permitted skills.
 
@@ -168,7 +168,7 @@ This makes it possible to introduce new specialist agents without redesigning th
 
 ### **3.3 Shared resources, controlled access**
 
-MCP servers, RAG collections, skill library, and models are registered centrally.
+MCP servers (tools and retrieval), skills, and models are registered centrally.
 
 Agents reference resources by logical identifiers instead of maintaining their own integration configurations.
 
@@ -276,9 +276,10 @@ resources:
     - kubernetes
     - infrastructure
 
-  rag:
-    - infrastructure_docs
-    - deployment_docs
+  skills:
+    - k8s-triage
+
+  # RAG is served via MCP (D-25): reference retrieval servers under `mcp`.
 
 execution:
   max_iterations: 5
@@ -461,9 +462,16 @@ Brass Section discovers the available tools and exposes only the tools authorize
 
 Credentials should be stored in a secrets manager or protected environment configuration, never directly in agent YAML.
 
-## **6.3 RAG Registry**
+Retrieval (RAG) is provided by MCP servers exposing search/fetch tools (D-25); there is no separate RAG registry.
 
-The RAG Registry manages the available knowledge collections.
+## **6.3 RAG (served via MCP) — superseded**
+
+> **D-25:** RAG is served through MCP. There is **no separate RAG Registry**;
+> retrieval servers are MCP servers exposing search/fetch tools, and agents
+> reference them via `resources.mcp`. The historical RAG-Registry sketch below is
+> kept only for context.
+
+The former RAG Registry managed the available knowledge collections.
 
 It maps logical collection names to the actual backend configuration.
 
@@ -717,13 +725,12 @@ brass-section/
 │   │
 │   ├── registries/
 │   │   ├── mcp_registry.py
-│   │   ├── rag_registry.py
+│   │   ├── skill_registry.py
 │   │   └── model_registry.py
 │   │
 │   ├── services/
 │   │   ├── litellm.py
 │   │   ├── langfuse.py
-│   │   ├── rag.py
 │   │   ├── mcp.py
 │   │   └── conversation.py
 │   │
@@ -750,7 +757,7 @@ brass-section/
 
 This structure keeps the application modular without introducing unnecessary service boundaries.
 
-Current Phase 1 layout matches this skeleton for `app/` and `config/agents`, with prompt fallbacks under `config/prompts/`. `workflows.py`, `runtime.py`, the live MCP/RAG registry clients, and the security modules are still stubs.
+Current Phase 1 layout matches this skeleton for `app/` and `config/agents`, with prompt fallbacks under `config/prompts/`. `workflows.py`, `runtime.py`, the live MCP registry/client, and the security modules are still stubs.
 
 As the platform grows, individual components can be extracted into separate services if scaling, security, or deployment requirements justify it.
 
@@ -805,7 +812,7 @@ Recommended controls:
 - Audit tool execution and administrative changes.
 - Do not expose internal chain-of-thought to users.
 
-MCP servers and the RAG API should also enforce their own access policies. This provides defense in depth.
+MCP servers (including retrieval) should also enforce their own access policies. This provides defense in depth.
 
 # **12. Observability and operational visibility**
 
@@ -837,7 +844,7 @@ For each execution, the platform should be able to identify:
 - Which agent handled the request.
 - Which prompt version was used.
 - Which model was selected.
-- Which RAG collections were queried.
+- Which retrieval sources/tools were queried.
 - Which tools were invoked.
 - How long each stage took.
 - How many tokens were consumed.
@@ -861,7 +868,7 @@ Persistent state
 
 **Existing services**
 
-LiteLLM, RAG, MCP, Langfuse
+LiteLLM, MCP (tools + RAG), Langfuse
 
 This is sufficient for the initial development and testing phase.
 
@@ -892,7 +899,7 @@ A future administration interface could allow operators to:
 - Create and edit agents.
 - Assign prompts from Langfuse.
 - Select LiteLLM model aliases.
-- Assign MCP servers and RAG collections.
+- Assign MCP servers (tools and retrieval) and skills.
 - Configure execution policies.
 - Enable and disable agents.
 - Test and inspect agent behavior.
@@ -922,7 +929,7 @@ Possible future workflows include:
 
 ### **Additional integrations**
 
-The registry model makes it possible to add new MCP servers, RAG collections, and model providers without redesigning existing agents.
+The registry model makes it possible to add new MCP servers, skills, and model providers without redesigning existing agents.
 
 # **15. Recommended implementation roadmap**
 
@@ -941,7 +948,7 @@ A phased implementation keeps the initial platform manageable and delivers usabl
 2. **Phase 2 — Registries and agent factory**
    - Implement YAML-based Agent Registry.
    - Implement MCP Registry.
-   - Implement RAG Registry.
+   - Implement Skill Registry.
    - Build the Agent Factory and Runtime.
    - Add configuration validation and dependency resolution.
 3. **Phase 3 — Intelligent routing**
@@ -951,7 +958,7 @@ A phased implementation keeps the initial platform manageable and delivers usabl
    - Support multi-agent workflows.
    - Add explicit agent selection.
 4. **Phase 4 — Knowledge and tools**
-   - Integrate the custom RAG API.
+   - Integrate RAG via MCP (D-25).
    - Integrate MCP clients.
    - Implement resource authorization.
    - Add source attribution and tool execution auditing.
@@ -986,7 +993,7 @@ The following decisions form the initial technical direction of the project.
 | Inference            | Existing llama.cpp infrastructure                 |
 | Prompt management    | Langfuse (Phase 1, D-12)                          |
 | Tool integrations    | MCP                                               |
-| Knowledge retrieval  | Shared custom RAG API                             |
+| Knowledge retrieval  | MCP servers (RAG via MCP, D-25)                   |
 | Resource management  | Centralized registries                            |
 | Persistence          | PostgreSQL                                        |
 | Caching              | Redis, optional                                   |
@@ -1054,4 +1061,4 @@ External references:
 - [LiteLLM — Proxy and model gateway](https://docs.litellm.ai/?utm_source=chatgpt.com)
 - [Open WebUI — Documentation](https://docs.openwebui.com/?utm_source=chatgpt.com)
 
-**My recommendation:** Treat this page as the consolidated architectural baseline for Brass Section. Keep the first release deliberately small: FastAPI, LangGraph, LiteLLM integration, YAML registries, Langfuse prompts, one RAG connection, and two or three agents. The architecture already provides a path to the more ambitious platform without requiring that complexity on day one.
+**My recommendation:** Treat this page as the consolidated architectural baseline for Brass Section. Keep the first release deliberately small: FastAPI, LangGraph, LiteLLM integration, YAML registries, Langfuse prompts, one retrieval (MCP) connection, and two or three agents. The architecture already provides a path to the more ambitious platform without requiring that complexity on day one.

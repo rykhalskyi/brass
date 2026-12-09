@@ -12,6 +12,7 @@
 - [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A is rules + in-memory embedding nearest-card + simple stickiness; Phase B adds pgvector, a Kev/Laya classifier and drift/hysteresis once the eval needs it.
 - [plans/llamacpp-embedding-deployment](pages/plans/llamacpp-embedding-deployment.md) — Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.
+- [plans/phase-2-registries](pages/plans/phase-2-registries.md) — Phase 2 — MCP (tools + RAG) and Skill registries, typed resources, reference validation and dependency resolution; registry-only, live tool/RAG calls deferred to Phase 4.
 
 ## Tickets
 - [tickets/ticket-1-routing-eval-hardening](pages/tickets/ticket-1-routing-eval-hardening.md) — Follow-ups from the 2026-12-09 Phase-A routing eval — enrich card activation and grow the eval set, then re-assess Phase B; deferred until Brass runs end to end.

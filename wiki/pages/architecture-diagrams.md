@@ -27,15 +27,14 @@ flowchart TB
         WF --> FAC["Agent Factory / Runtime"]
         FAC --> REG
         FAC --> MCPREG["MCP Registry"]
-        FAC --> RAGREG["RAG Registry"]
         FAC --> PROMPT["Prompt Integration"]
         FAC --> STATE[("PostgreSQL<br/>state + checkpoints")]
     end
 
     FAC --> LLM["LiteLLM Gateway"]
     LLM --> CP["llama.cpp / models"]
-    FAC --> MCP["MCP Servers"]
-    FAC --> RAG["RAG API"]
+    FAC --> MCP["MCP Servers (tools + retrieval)"]
+    MCP --> RAG["RAG API"]
     PROMPT --> LF["Langfuse<br/>prompts + tracing"]
 ```
 

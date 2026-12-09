@@ -29,8 +29,8 @@ uv run mypy app                      # types
 
 ## Services
 
-Required backing services: PostgreSQL (with pgvector), LiteLLM, the custom RAG API,
-MCP servers, Langfuse.
+Required backing services: PostgreSQL (with pgvector), LiteLLM, MCP servers (tools
+and RAG), Langfuse.
 
 ```
 docker compose up -d                 # local stack

@@ -32,7 +32,7 @@ Serverless agents: [`research/serverless-agents.md`](research/serverless-agents.
 | Model gateway | LiteLLM → llama.cpp |
 | Prompts / tracing | Langfuse |
 | Tools | MCP servers |
-| Knowledge | Shared custom RAG API |
+| Knowledge | MCP retrieval servers (RAG via MCP) |
 | Persistence | PostgreSQL (Redis optional) |
 | Chat integration | OpenAI-compatible API + SSE, consumed by Open WebUI |
 | Vector routing | pgvector over workflow specs (agents auto-lifted) |
@@ -61,7 +61,7 @@ separately per request.
   the only source of truth. No agent ids hardcoded in the kernel.
 - **Agent interface** — one `Agent` protocol (`run`/`astream`) for config- and
   code-authored agents. See [`research/agent-interface-and-single-agent-workflow.md`](research/agent-interface-and-single-agent-workflow.md).
-- **Registries** — Agent, MCP, RAG, (optional) Model. Registration ≠ assignment ≠ authorization.
+- **Registries** — Agent, MCP (tools + RAG), Skill, (optional) Model. Registration ≠ assignment ≠ authorization.
 - **Workflow is the routable unit** — every agent card auto-lifts into a single-node
   `agent:<id>` workflow (D-10), so multi-agent is purely additive.
 - **Hybrid routing** — rule pre-filter → embedding similarity → LLM classifier →
