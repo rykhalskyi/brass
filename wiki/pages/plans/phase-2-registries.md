@@ -37,10 +37,10 @@ Supersedes parts of the baseline (see D-25, D-26):
 | Agent auto-lift (`agent:<id>`) | **Done (view-only)** | `registry.py:_lift` returns a dict, not a compiled workflow |
 | Agent Factory | **Done (`generic` only)** | `app/agents/factory.py`; unknown `kind` raises |
 | Agent Runtime | **Partial** | graph `run_agent` + `GenericAgent.run/astream_chunks`; SSE in `app/api/chat.py`; **no** `runtime.py`, no `max_iterations`/`timeout_seconds` enforcement, no §12 lifecycle events |
-| Config validation | **Partial** | per-card pydantic; `resources` is an untyped `dict[str, Any]`; no cross-reference checks |
-| Dependency resolution (`resolve_dependencies`, `ResourceBundle`) | **Not done** | absent |
-| MCP Registry | **Not done** | `app/registries/` empty; `config/registries/` empty |
-| Skill Registry | **Not done** (new) | — |
+| Config validation | **Done** | `Resources(mcp, skills)` typed; reference validation fail-closed at `AgentRegistry.load` |
+| Dependency resolution (`resolve_dependencies`, `ResourceBundle`) | **Done** | `app/agents/resolver.py`; wired into `run_agent` (`resolve_dependencies` span) |
+| MCP Registry | **Done (loader)** | `app/registries/mcp_registry.py`, `config/registries/mcp.yaml`; live client is Phase 4 |
+| Skill Registry | **Done (loader)** | `app/registries/skill_registry.py`, `config/registries/skills.yaml`, `config/skills/k8s-triage.md` |
 | RAG Registry | **Dropped** | superseded by MCP (D-25) |
 
 ## Scope
@@ -119,20 +119,20 @@ skills:
 
 ## Milestones
 
-- **P2-M1 — Registries package + config.** Create `config/registries/`, a shared
+- **P2-M1 — Registries package + config. _(done)_** Create `config/registries/`, a shared
   load/validate helper; keep `config/registries/` empty-safe (service starts with
   no MCP/skills).
   *Acceptance:* app boots with empty registries; lint/types/tests green.
-- **P2-M2 — MCP Registry.** `app/registries/mcp_registry.py` + `mcp.yaml` (example
+- **P2-M2 — MCP Registry. _(done)_** `app/registries/mcp_registry.py` + `mcp.yaml` (example
   servers). Duplicate/invalid entries fail closed.
   *Acceptance:* unit tests for load, enabled-only, duplicate/transport errors.
-- **P2-M3 — Skill Registry.** `skill_registry.py` + `skills.yaml` + at least one
+- **P2-M3 — Skill Registry. _(done)_** `skill_registry.py` + `skills.yaml` + at least one
   `config/skills/*.md`. Missing file → error.
   *Acceptance:* unit tests for load, missing-file failure, enabled filter.
-- **P2-M4 — Typed resources + reference validation.** `Resources` model; agent
+- **P2-M4 — Typed resources + reference validation. _(done)_** `Resources` model; agent
   load resolves `resources.mcp`/`resources.skills`; unknown/disabled → fail.
   *Acceptance:* card referencing unknown MCP/skill fails; valid card resolves.
-- **P2-M5 — `resolve_dependencies` + `ResourceBundle`.** Protocol/stub bundle;
+- **P2-M5 — `resolve_dependencies` + `ResourceBundle`. _(done)_** Protocol/stub bundle;
   wire into the graph's `resolve_dependencies` node (between route and run_agent)
   or into `run_agent` for now.
   *Acceptance:* a request produces a resolved bundle (prompt/model/skills/mcp)
@@ -161,9 +161,9 @@ skills:
 
 ## Definition of done
 
-- [ ] MCP Registry and Skill Registry load/validate YAML and fail closed.
-- [ ] Agent cards use typed `resources` (mcp/skills); references validated at load.
-- [ ] `resolve_dependencies` returns a `ResourceBundle` (no live clients).
+- [x] MCP Registry and Skill Registry load/validate YAML and fail closed.
+- [x] Agent cards use typed `resources` (mcp/skills); references validated at load.
+- [x] `resolve_dependencies` returns a `ResourceBundle` (no live clients).
 - [ ] Runtime enforces timeout/iteration cap with clean errors.
 - [ ] Architecture §6.3/registry list/roadmap reconciled to D-25/D-26.
 - [ ] Lint, types, tests green.

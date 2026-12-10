@@ -1,0 +1,19 @@
+# MCP server registry (Phase 2, D-25). Metadata only: live connections, tool
+# discovery and execution are Phase 4. RAG servers are just MCP servers exposing
+# search/fetch tools, so there is no separate RAG registry.
+#
+# Credentials are referenced (auth.secret_ref), never stored here.
+servers:
+  kubernetes:
+    name: Kubernetes MCP
+    description: Cluster tooling (pods, deployments, nodes).
+    transport: streamable-http
+    endpoint: http://kubernetes-mcp:8000/mcp
+    enabled: false # flip on once the server is deployed
+
+  knowledge:
+    name: Knowledge (RAG over MCP)
+    description: Retrieval tools (search/fetch) over the knowledge base.
+    transport: streamable-http
+    endpoint: http://rag-mcp:8000/mcp
+    enabled: false # flip on once the retrieval server is deployed

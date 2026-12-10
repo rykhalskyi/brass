@@ -7,13 +7,14 @@ from openai import AsyncOpenAI
 
 from .generic import GenericAgent
 from .registry import AgentCard
+from .resolver import ResourceBundle
 
 
 class AgentFactory:
     def __init__(self, client: AsyncOpenAI) -> None:
         self._client = client
 
-    def build(self, card: AgentCard):
+    def build(self, card: AgentCard, bundle: ResourceBundle | None = None):
         if card.kind == "generic":
-            return GenericAgent(card, self._client)
+            return GenericAgent(card, self._client, bundle)
         raise ValueError(f"unsupported agent kind: {card.kind!r}")

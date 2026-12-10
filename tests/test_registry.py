@@ -1,6 +1,9 @@
-from app.agents.registry import AgentRegistry
+import pytest
+
+from app.agents.registry import AgentCard, AgentRegistry
 from app.config import get_settings
 from app.orchestration.router import select_agent
+from app.registries.skill_registry import SkillRegistry
 
 
 def test_registry_loads_general_assistant():
@@ -53,3 +56,41 @@ def test_router_falls_back_to_priority_agent():
     assert card is not None
     assert card.id == "general_assistant"
     assert decision["reason"] == "priority_fallback"
+
+
+def test_resources_are_typed_and_rag_is_ignored():
+    card = AgentCard.model_validate(
+        {
+            "id": "a",
+            "name": "A",
+            "resources": {"mcp": ["kubernetes"], "skills": ["k8s-triage"], "rag": ["legacy"]},
+        }
+    )
+    assert card.resources.mcp == ["kubernetes"]
+    assert card.resources.skills == ["k8s-triage"]
+    assert not hasattr(card.resources, "rag")
+
+
+def test_load_fails_closed_on_unknown_skill(tmp_path):
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "a.yaml").write_text(
+        "id: a\nname: A\nresources:\n  skills: [missing]\n"
+    )
+    skills = SkillRegistry.load(tmp_path / "skills.yaml", tmp_path)
+    with pytest.raises(ValueError):
+        AgentRegistry.load(tmp_path / "agents", skill_registry=skills)
+
+
+def test_load_accepts_known_skill(tmp_path):
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "a.yaml").write_text(
+        "id: a\nname: A\nresources:\n  skills: [s]\n"
+    )
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "skills" / "s.md").write_text("Do X.")
+    (tmp_path / "skills.yaml").write_text("skills:\n  s:\n    name: S\n    file: skills/s.md\n")
+    skills = SkillRegistry.load(tmp_path / "skills.yaml", tmp_path)
+    registry = AgentRegistry.load(tmp_path / "agents", skill_registry=skills)
+    card = registry.get("a")
+    assert card is not None
+    assert card.resources.skills == ["s"]

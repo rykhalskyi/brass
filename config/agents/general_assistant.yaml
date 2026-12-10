@@ -22,7 +22,6 @@ model:
 
 resources:
   mcp: []
-  rag: []
 
 execution:
   max_iterations: 5

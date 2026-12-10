@@ -1,11 +1,14 @@
 from app.agents.registry import AgentCard, AgentRegistry
 from app.config import get_settings
 from app.orchestration.graph import build_graph
+from app.registries.mcp_registry import McpRegistry
+from app.registries.skill_registry import SkillRegistry
 
 
 class FakeAgent:
-    def __init__(self, card: AgentCard) -> None:
+    def __init__(self, card: AgentCard, bundle=None) -> None:
         self.card = card
+        self.bundle = bundle
 
     async def run(self, messages):
         return {
@@ -25,8 +28,19 @@ class FakeAgent:
 
 
 class FakeFactory:
-    def build(self, card: AgentCard) -> FakeAgent:
-        return FakeAgent(card)
+    def __init__(self) -> None:
+        self.last_bundle = None
+
+    def build(self, card: AgentCard, bundle=None) -> FakeAgent:
+        self.last_bundle = bundle
+        return FakeAgent(card, bundle)
+
+
+def _load_registries():
+    settings = get_settings()
+    mcp = McpRegistry.load(settings.registries_dir / "mcp.yaml")
+    skills = SkillRegistry.load(settings.registries_dir / "skills.yaml", settings.config_dir)
+    return mcp, skills
 
 
 async def test_graph_routes_explicit_agent():
@@ -93,3 +107,31 @@ async def test_graph_streams_custom_chunks_and_persists_state():
     assert state.values["final"] == "fake reply"
     assert state.values["route"]["reason"] == "priority_fallback"
     assert state.values["agent_results"][-1]["usage"] == {}
+
+
+async def test_graph_resolves_agent_resources_into_bundle():
+    settings = get_settings()
+    mcp, skills = _load_registries()
+    registry = AgentRegistry.load(
+        settings.agents_dir, mcp_registry=mcp, skill_registry=skills
+    )
+    factory = FakeFactory()
+    graph = build_graph(registry, factory, mcp_registry=mcp, skill_registry=skills)
+
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-4",
+            "conversation_id": "conv-4",
+            "messages": [{"role": "user", "content": "pod is crash-looping"}],
+            "explicit_agent_id": "infrastructure_expert",
+        },
+        config={"configurable": {"thread_id": "conv-4"}},
+    )
+
+    assert result["agent_id"] == "infrastructure_expert"
+    assert factory.last_bundle is not None
+    assert factory.last_bundle.agent_id == "infrastructure_expert"
+    assert [skill.id for skill in factory.last_bundle.skills] == ["k8s-triage"]
+    assert factory.last_bundle.mcp == []
+    assert factory.last_bundle.prompt
+    assert factory.last_bundle.model

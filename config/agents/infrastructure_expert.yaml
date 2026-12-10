@@ -36,7 +36,8 @@ model:
 
 resources:
   mcp: []
-  rag: []
+  skills:
+    - k8s-triage
 
 execution:
   max_iterations: 5

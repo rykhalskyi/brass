@@ -13,6 +13,8 @@ from .orchestration.graph import build_graph
 from .orchestration.index import InMemoryIndex, index_registry
 from .orchestration.router import Router
 from .persistence.checkpoints import make_checkpointer
+from .registries.mcp_registry import McpRegistry
+from .registries.skill_registry import SkillRegistry
 from .services.embeddings import Embeddings
 from .services.litellm import make_client
 from .services.tracing import shutdown_tracing
@@ -28,9 +30,19 @@ async def lifespan(app: FastAPI):
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
     logger.info("Brass Section %s starting", __version__)
     settings = get_settings()
-    registry = AgentRegistry.load(settings.agents_dir)
+    mcp_registry = McpRegistry.load(settings.registries_dir / "mcp.yaml")
+    skill_registry = SkillRegistry.load(
+        settings.registries_dir / "skills.yaml", settings.config_dir
+    )
+    registry = AgentRegistry.load(
+        settings.agents_dir,
+        mcp_registry=mcp_registry,
+        skill_registry=skill_registry,
+    )
     client = make_client()
     app.state.registry = registry
+    app.state.mcp_registry = mcp_registry
+    app.state.skill_registry = skill_registry
     app.state.factory = AgentFactory(client)
 
     router: Router | None = None
@@ -44,7 +56,14 @@ async def lifespan(app: FastAPI):
             logger.exception("routing index unavailable; falling back to Tier 0")
 
     async with make_checkpointer() as checkpointer:
-        app.state.graph = build_graph(registry, app.state.factory, checkpointer, router=router)
+        app.state.graph = build_graph(
+            registry,
+            app.state.factory,
+            checkpointer,
+            router=router,
+            mcp_registry=mcp_registry,
+            skill_registry=skill_registry,
+        )
         try:
             yield
         finally:
