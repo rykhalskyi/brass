@@ -523,6 +523,17 @@ LiteLLM already manages model providers and aliases, so Brass Section should gen
 
 A small internal configuration layer can still define default models for routing, execution, summarization, and fallback.
 
+## **6.5 Skill Registry**
+
+The Skill Registry (D-26) manages instruction skills: YAML metadata in
+`registries/skills.yaml` plus a markdown body per skill in `skills/*.md`. Agents
+reference skills by logical id via `resources.skills`; the registry validates the
+reference and loads the body at build time.
+
+MVP skills are instruction-only (no code or tool-composition). Skill injection
+semantics (all allowed vs. selected) are deferred; the registry and resolver
+expose skills as a list so selection can be added without a schema change.
+
 # **7. Langfuse prompt management**
 
 Prompt management should remain separate from agent configuration.

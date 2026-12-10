@@ -26,8 +26,8 @@ Supersedes parts of the baseline (see D-25, D-26):
   registry): YAML metadata + markdown bodies, agents reference `resources.skills`
   by id. MVP = instruction skills only.
 
-> Architecture §6.3, the registry list, and roadmap Phase 2/4 still need to be
-> reconciled to this plan; tracked as a follow-up edit.
+> Architecture §6.3 (superseded RAG), the registry list, and roadmap Phase 2/4 are
+> reconciled to this plan (D-25/D-26).
 
 ## Status audit (2026-12-09)
 
@@ -36,7 +36,7 @@ Supersedes parts of the baseline (see D-25, D-26):
 | YAML Agent Registry | **Done** | `app/agents/registry.py` (load, `AgentCard` pydantic, enabled filter, duplicate-id check, `_lift` → `routable()`); `tests/test_registry.py` |
 | Agent auto-lift (`agent:<id>`) | **Done (view-only)** | `registry.py:_lift` returns a dict, not a compiled workflow |
 | Agent Factory | **Done (`generic` only)** | `app/agents/factory.py`; unknown `kind` raises |
-| Agent Runtime | **Partial** | graph `run_agent` + `GenericAgent.run/astream_chunks`; SSE in `app/api/chat.py`; **no** `runtime.py`, no `max_iterations`/`timeout_seconds` enforcement, no §12 lifecycle events |
+| Agent Runtime | **Done** | `app/agents/runtime.py`: `execution.timeout_seconds` enforcement (clean `timeout` status), iteration-limit validation at load, §12 `agent_started`/`agent_completed`/`agent_failed` events (logs + Langfuse); SSE in `app/api/chat.py` |
 | Config validation | **Done** | `Resources(mcp, skills)` typed; reference validation fail-closed at `AgentRegistry.load` |
 | Dependency resolution (`resolve_dependencies`, `ResourceBundle`) | **Done** | `app/agents/resolver.py`; wired into `run_agent` (`resolve_dependencies` span) |
 | MCP Registry | **Done (loader)** | `app/registries/mcp_registry.py`, `config/registries/mcp.yaml`; live client is Phase 4 |
@@ -137,7 +137,7 @@ skills:
   or into `run_agent` for now.
   *Acceptance:* a request produces a resolved bundle (prompt/model/skills/mcp)
   with no live calls; traced span shows resolved ids.
-- **P2-M6 — Runtime hardening.** Enforce `execution.timeout_seconds` and cap
+- **P2-M6 — Runtime hardening. _(done)_** Enforce `execution.timeout_seconds` and cap
   streamed lifecycle; emit basic §12 lifecycle events around the agent run.
   *Acceptance:* timeout aborts with a clean error; events appear in Langfuse.
 
@@ -164,6 +164,6 @@ skills:
 - [x] MCP Registry and Skill Registry load/validate YAML and fail closed.
 - [x] Agent cards use typed `resources` (mcp/skills); references validated at load.
 - [x] `resolve_dependencies` returns a `ResourceBundle` (no live clients).
-- [ ] Runtime enforces timeout/iteration cap with clean errors.
-- [ ] Architecture §6.3/registry list/roadmap reconciled to D-25/D-26.
-- [ ] Lint, types, tests green.
+- [x] Runtime enforces timeout/iteration cap with clean errors.
+- [x] Architecture §6.3/registry list/roadmap reconciled to D-25/D-26.
+- [x] Lint, types, tests green.

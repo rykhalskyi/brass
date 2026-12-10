@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from ..agents.factory import AgentFactory
 from ..agents.registry import AgentRegistry
 from ..agents.resolver import resolve_dependencies
+from ..agents.runtime import run_agent
 from ..registries.mcp_registry import McpRegistry
 from ..registries.skill_registry import SkillRegistry
 from ..services.tracing import span
@@ -75,26 +76,8 @@ def build_graph(
 
             agent = factory.build(card, bundle)
             messages = state.get("messages", [])
-            if state.get("stream"):
-                writer = get_stream_writer()
-                parts: list[str] = []
-                usage: dict[str, Any] = {}
-                async for chunk in agent.astream_chunks(messages):
-                    writer(chunk)
-                    choices = chunk.get("choices") or []
-                    content = (choices[0].get("delta") or {}).get("content") if choices else None
-                    if content:
-                        parts.append(content)
-                    if chunk.get("usage"):
-                        usage = chunk["usage"]
-                result = {
-                    "agent_id": card.id,
-                    "output": "".join(parts),
-                    "status": "ok",
-                    "usage": usage,
-                }
-            else:
-                result = await agent.run(messages)
+            on_chunk = get_stream_writer() if state.get("stream") else None
+            result = await run_agent(card, agent, messages, on_chunk=on_chunk)
             agent_span.update(output=result["output"], metadata={"status": result["status"]})
             return {
                 "agent_results": [result],
