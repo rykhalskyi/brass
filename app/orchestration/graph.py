@@ -14,6 +14,9 @@ from langgraph.graph import END, START, StateGraph
 
 from ..agents.factory import AgentFactory
 from ..agents.registry import AgentRegistry
+from ..agents.resolver import resolve_dependencies
+from ..registries.mcp_registry import McpRegistry
+from ..registries.skill_registry import SkillRegistry
 from ..services.tracing import span
 from .router import Router, select_agent
 from .state import OrchestratorState
@@ -24,6 +27,8 @@ def build_graph(
     factory: AgentFactory,
     checkpointer: BaseCheckpointSaver | None = None,
     router: Router | None = None,
+    mcp_registry: McpRegistry | None = None,
+    skill_registry: SkillRegistry | None = None,
 ):
     async def route_node(state: OrchestratorState) -> dict[str, Any]:
         messages = state.get("messages", [])
@@ -59,7 +64,16 @@ def build_graph(
                 agent_span.update(output="No agent available.")
                 return {"status": "no_agent", "final": "No agent available."}
 
-            agent = factory.build(card)
+            with span("resolve_dependencies", metadata={"agent_id": agent_id}) as resolve_span:
+                bundle = resolve_dependencies(card, mcp_registry, skill_registry)
+                resolve_span.update(
+                    output={
+                        "mcp": [server.id for server in bundle.mcp],
+                        "skills": [skill.id for skill in bundle.skills],
+                    }
+                )
+
+            agent = factory.build(card, bundle)
             messages = state.get("messages", [])
             if state.get("stream"):
                 writer = get_stream_writer()

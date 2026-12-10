@@ -1,8 +1,12 @@
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+if TYPE_CHECKING:
+    from ..registries.mcp_registry import McpRegistry
+    from ..registries.skill_registry import SkillRegistry
 
 
 class Activation(BaseModel):
@@ -29,6 +33,18 @@ class Execution(BaseModel):
     allow_delegation: bool = False
 
 
+class Resources(BaseModel):
+    """Typed resource references (Phase 2, D-25/D-26).
+
+    `rag` was folded into MCP, so stale `rag:` keys are ignored for one release.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    mcp: list[str] = Field(default_factory=list)
+    skills: list[str] = Field(default_factory=list)
+
+
 class AgentCard(BaseModel):
     id: str
     kind: str = "generic"
@@ -38,7 +54,7 @@ class AgentCard(BaseModel):
     activation: Activation = Field(default_factory=Activation)
     prompt: PromptRef = Field(default_factory=PromptRef)
     model: ModelRef = Field(default_factory=ModelRef)
-    resources: dict[str, Any] = Field(default_factory=dict)
+    resources: Resources = Field(default_factory=Resources)
     execution: Execution = Field(default_factory=Execution)
 
 
@@ -50,7 +66,13 @@ class AgentRegistry:
         self._routable = [self._lift(card) for card in cards]
 
     @classmethod
-    def load(cls, directory: Path) -> "AgentRegistry":
+    def load(
+        cls,
+        directory: Path,
+        *,
+        mcp_registry: "McpRegistry | None" = None,
+        skill_registry: "SkillRegistry | None" = None,
+    ) -> "AgentRegistry":
         if not directory.exists():
             return cls([])
         cards: list[AgentCard] = []
@@ -61,7 +83,33 @@ class AgentRegistry:
         ids = [card.id for card in enabled]
         if len(ids) != len(set(ids)):
             raise ValueError(f"duplicate agent ids in {directory}")
+        if mcp_registry is not None or skill_registry is not None:
+            for card in enabled:
+                cls._validate_resources(card, mcp_registry, skill_registry)
         return cls(enabled)
+
+    @staticmethod
+    def _validate_resources(
+        card: AgentCard,
+        mcp_registry: "McpRegistry | None",
+        skill_registry: "SkillRegistry | None",
+    ) -> None:
+        # Fail closed: every referenced id must exist and be enabled (the
+        # registries are enabled-only, so presence is the check).
+        missing: list[str] = []
+        if mcp_registry is not None:
+            missing.extend(
+                f"mcp:{mid}" for mid in card.resources.mcp if mcp_registry.get(mid) is None
+            )
+        if skill_registry is not None:
+            missing.extend(
+                f"skills:{sid}"
+                for sid in card.resources.skills
+                if skill_registry.get(sid) is None
+            )
+        if missing:
+            refs = ", ".join(missing)
+            raise ValueError(f"agent {card.id!r} references unknown/disabled resources: {refs}")
 
     @staticmethod
     def _lift(card: AgentCard) -> dict[str, Any]:

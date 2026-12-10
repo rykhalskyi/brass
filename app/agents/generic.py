@@ -9,6 +9,7 @@ from ..config import get_settings
 from ..services.langfuse import resolve_prompt
 from ..services.tracing import generation, span
 from .registry import AgentCard
+from .resolver import ResourceBundle
 
 
 def _usage_details(usage: Any) -> dict[str, int] | None:
@@ -21,9 +22,18 @@ def _usage_details(usage: Any) -> dict[str, int] | None:
 
 
 class GenericAgent:
-    def __init__(self, card: AgentCard, client: AsyncOpenAI) -> None:
+    def __init__(
+        self,
+        card: AgentCard,
+        client: AsyncOpenAI,
+        bundle: ResourceBundle | None = None,
+    ) -> None:
         self.card = card
         self._client = client
+        self.bundle = bundle
+        if bundle is not None:
+            self._system_prompt = bundle.prompt
+            return
         with span(
             "prompt.resolve",
             metadata={
@@ -36,6 +46,8 @@ class GenericAgent:
             prompt_span.update(metadata={"length": len(self._system_prompt)})
 
     def _model(self) -> str:
+        if self.bundle is not None:
+            return self.bundle.model
         return self.card.model.name or get_settings().default_model
 
     def _chat_messages(self, messages: list[dict[str, Any]]) -> list[ChatCompletionMessageParam]:

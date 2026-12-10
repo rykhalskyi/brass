@@ -79,7 +79,42 @@ servers:
         McpRegistry.load(cfg)
 
 
-def test_shipped_registry_loads():
-    registry = McpRegistry.load(get_settings().registries_dir / "mcp.yaml")
-    # Shipped examples are disabled until the servers are deployed.
-    assert isinstance(registry.all(), list)
+def test_duplicate_server_id_fails(tmp_path: Path):
+    cfg = _write(
+        tmp_path / "mcp.yaml",
+        """
+servers:
+  a:
+    name: A
+    transport: stdio
+  a:
+    name: B
+    transport: stdio
+""",
+    )
+    with pytest.raises(ValueError):
+        McpRegistry.load(cfg)
+
+
+def test_inline_id_rejected(tmp_path: Path):
+    cfg = _write(
+        tmp_path / "mcp.yaml",
+        """
+servers:
+  a:
+    id: b
+    name: A
+    transport: stdio
+""",
+    )
+    with pytest.raises(ValueError):
+        McpRegistry.load(cfg)
+
+
+def test_shipped_registry_entries_load(tmp_path: Path):
+    # Shipped examples are disabled until the servers are deployed; flip them on
+    # to prove the entries are real and load with their declared ids.
+    src = get_settings().registries_dir / "mcp.yaml"
+    cfg = _write(tmp_path / "mcp.yaml", src.read_text().replace("enabled: false", "enabled: true"))
+    registry = McpRegistry.load(cfg)
+    assert {server.id for server in registry.all()} == {"kubernetes", "knowledge"}

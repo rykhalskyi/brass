@@ -7,8 +7,9 @@ them by id via ``resources.skills``. The body is loaded once at registry build.
 
 from pathlib import Path
 
-import yaml
 from pydantic import BaseModel
+
+from ._loader import entry_fields, load_mapping
 
 
 class Skill(BaseModel):
@@ -30,22 +31,21 @@ class SkillRegistry:
     @classmethod
     def load(cls, path: Path, base_dir: Path) -> "SkillRegistry":
         path = Path(path)
-        if not path.exists():
-            return cls([])
-        data = yaml.safe_load(path.read_text()) or {}
-        raw = data.get("skills") or {}
-        if not isinstance(raw, dict):
-            raise ValueError(f"{path}: 'skills' must be a mapping of id -> configuration")
+        raw = load_mapping(path, "skills")
+        base = Path(base_dir).resolve()
 
         skills: list[Skill] = []
         for skill_id, fields in raw.items():
-            if not isinstance(fields, dict):
-                raise ValueError(f"{path}: skill {skill_id!r} must be a mapping")
-            skill = Skill(id=str(skill_id), **fields)
-            body_path = Path(base_dir) / skill.file
+            sid = str(skill_id)
+            skill = Skill(id=sid, **entry_fields(path, "skill", sid, fields))
+            body_path = (base / skill.file).resolve()
+            if not body_path.is_relative_to(base):
+                raise ValueError(
+                    f"{path}: skill {sid!r} file {skill.file!r} escapes {base}"
+                )
             if not body_path.is_file():
                 raise ValueError(
-                    f"{path}: skill {skill_id!r} references missing file {skill.file!r}"
+                    f"{path}: skill {sid!r} references missing file {skill.file!r}"
                 )
             skill.body = body_path.read_text()
             skills.append(skill)

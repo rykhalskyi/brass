@@ -8,8 +8,9 @@ execution are Phase 4; this module only loads and validates the declaration.
 from pathlib import Path
 from typing import Literal
 
-import yaml
 from pydantic import BaseModel, Field
+
+from ._loader import entry_fields, load_mapping
 
 Transport = Literal["streamable-http", "sse", "stdio"]
 
@@ -23,6 +24,12 @@ class AuthRef(BaseModel):
 
 
 class McpServer(BaseModel):
+    """Declared MCP server metadata.
+
+    `stdio` is reserved/metadata-only for now: command/args needed to launch a
+    stdio server are added in Phase 4, together with the live client.
+    """
+
     id: str
     name: str
     description: str = ""
@@ -41,21 +48,15 @@ class McpRegistry:
     @classmethod
     def load(cls, path: Path) -> "McpRegistry":
         path = Path(path)
-        if not path.exists():
-            return cls([])
-        data = yaml.safe_load(path.read_text()) or {}
-        raw = data.get("servers") or {}
-        if not isinstance(raw, dict):
-            raise ValueError(f"{path}: 'servers' must be a mapping of id -> configuration")
+        raw = load_mapping(path, "servers")
 
         servers: list[McpServer] = []
         for server_id, fields in raw.items():
-            if not isinstance(fields, dict):
-                raise ValueError(f"{path}: server {server_id!r} must be a mapping")
-            server = McpServer(id=str(server_id), **fields)
+            sid = str(server_id)
+            server = McpServer(id=sid, **entry_fields(path, "server", sid, fields))
             if server.transport in _REMOTE_TRANSPORTS and not server.endpoint:
                 raise ValueError(
-                    f"{path}: server {server_id!r} uses {server.transport!r} "
+                    f"{path}: server {sid!r} uses {server.transport!r} "
                     "but has no endpoint"
                 )
             servers.append(server)
