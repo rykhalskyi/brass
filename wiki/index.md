@@ -16,6 +16,7 @@
 - [plans/llamacpp-embedding-deployment](pages/plans/llamacpp-embedding-deployment.md) — Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.
 - [plans/phase-2-registries](pages/plans/phase-2-registries.md) — Phase 2 — MCP (tools + RAG) and Skill registries, typed resources, reference validation and dependency resolution; registry-only, live tool/RAG calls deferred to Phase 4.
+- [plans/phase-3-intelligent-routing](pages/plans/phase-3-intelligent-routing.md) — Phase 3 — Intelligent routing. Umbrella plan for the whole roadmap phase: 3-A routing foundations (rules + in-memory embedding + stickiness, implemented), 3-B routing hardening (pgvector, Kev/Laya classifier, confidence/drift policy, calibration; eval-gated) and 3-C multi-agent workflows (feature-gated).
 
 ## Tickets
 - [tickets/ticket-1-routing-eval-hardening](pages/tickets/ticket-1-routing-eval-hardening.md) — Follow-ups from the 2026-12-09 Phase-A routing eval — enrich card activation and grow the eval set, then re-assess Phase B; deferred until Brass runs end to end.
