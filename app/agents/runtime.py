@@ -31,6 +31,15 @@ def emit_event(name: str, **fields: Any) -> None:
         pass
 
 
+def _terminal_chunk(card: AgentCard, finish_reason: str) -> dict[str, Any]:
+    """A terminal OpenAI chunk so a truncated stream is visible in-band (D-14)."""
+    return {
+        "id": f"chatcmpl-{card.id}",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+    }
+
+
 async def run_agent(
     card: AgentCard,
     agent: RuntimeAgent,
@@ -55,8 +64,9 @@ async def run_agent(
 
     parts: list[str] = []
     usage: dict[str, Any] = {}
+    deadline = asyncio.timeout(timeout)
     try:
-        async with asyncio.timeout(timeout):
+        async with deadline:
             if on_chunk is None:
                 result = await agent.run(messages)
             else:
@@ -75,9 +85,19 @@ async def run_agent(
                     "usage": usage,
                 }
     except TimeoutError:
+        # Distinguish our policy deadline from an upstream request timeout, which
+        # is also a TimeoutError but a different failure.
+        if not deadline.expired():
+            emit_event("agent_failed", agent_id=card.id, status="error")
+            raise
         output = "".join(parts) or f"Agent timed out after {timeout}s."
+        if on_chunk is not None:
+            on_chunk(_terminal_chunk(card, "length"))
         emit_event("agent_failed", agent_id=card.id, status="timeout", timeout_seconds=timeout)
         return {"agent_id": card.id, "output": output, "status": "timeout", "usage": usage}
+    except Exception:
+        emit_event("agent_failed", agent_id=card.id, status="error")
+        raise
 
     emit_event(
         "agent_completed",

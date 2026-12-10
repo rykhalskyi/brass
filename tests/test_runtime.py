@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from app.agents.registry import AgentCard
 from app.agents.runtime import run_agent
 
@@ -28,6 +30,24 @@ class SlowAgent:
     async def astream_chunks(self, messages):
         await asyncio.sleep(1)
         yield {"choices": []}
+
+
+class InnerTimeoutAgent:
+    async def run(self, messages):
+        raise TimeoutError("upstream request timed out")
+
+    async def astream_chunks(self, messages):
+        raise TimeoutError("upstream request timed out")
+        yield {}
+
+
+class BoomAgent:
+    async def run(self, messages):
+        raise RuntimeError("boom")
+
+    async def astream_chunks(self, messages):
+        raise RuntimeError("boom")
+        yield {}
 
 
 async def test_timeout_returns_clean_status():
@@ -64,11 +84,42 @@ async def test_streaming_forwards_chunks_and_collects_usage():
     assert result["usage"] == {"prompt_tokens": 2, "completion_tokens": 2}
 
 
-async def test_streaming_timeout_stops_cleanly():
+async def test_streaming_timeout_emits_terminal_chunk():
     card = AgentCard(id="a", name="A", execution={"timeout_seconds": 0})
     chunks: list[dict] = []
 
     result = await run_agent(card, SlowAgent(), [], on_chunk=chunks.append)
 
     assert result["status"] == "timeout"
-    assert chunks == []
+    assert len(chunks) == 1
+    assert chunks[0]["choices"][0]["finish_reason"] == "length"
+    assert chunks[0]["choices"][0]["delta"] == {}
+
+
+async def test_inner_timeout_is_not_misattributed_to_policy():
+    card = AgentCard(id="a", name="A")
+    events: list[tuple[str, str | None]] = []
+
+    with patch(
+        "app.agents.runtime.emit_event",
+        side_effect=lambda name, **fields: events.append((name, fields.get("status"))),
+    ):
+        with pytest.raises(TimeoutError):
+            await run_agent(card, InnerTimeoutAgent(), [])
+
+    assert events[-1] == ("agent_failed", "error")
+
+
+async def test_error_emits_agent_failed_and_reraises():
+    card = AgentCard(id="a", name="A")
+    events: list[tuple[str, str | None]] = []
+
+    with patch(
+        "app.agents.runtime.emit_event",
+        side_effect=lambda name, **fields: events.append((name, fields.get("status"))),
+    ):
+        with pytest.raises(RuntimeError):
+            await run_agent(card, BoomAgent(), [])
+
+    assert events[0] == ("agent_started", None)
+    assert events[-1] == ("agent_failed", "error")

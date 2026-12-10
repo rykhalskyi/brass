@@ -158,12 +158,14 @@ skills:
   metadata-only so it is not blocked, but Phase 4 must provide one.
 - Skill injection semantics (all-allowed vs selected) deferred; keep the resolver
   output a list so selection can be added without schema churn.
+- `max_iterations` is validated at load but not enforced yet: `GenericAgent` is
+  single-shot, so the cap becomes meaningful only when the tool loop lands.
 
 ## Definition of done
 
 - [x] MCP Registry and Skill Registry load/validate YAML and fail closed.
 - [x] Agent cards use typed `resources` (mcp/skills); references validated at load.
 - [x] `resolve_dependencies` returns a `ResourceBundle` (no live clients).
-- [x] Runtime enforces timeout/iteration cap with clean errors.
+- [x] Runtime enforces `execution.timeout_seconds` with clean, in-band errors; iteration limit validated at load (cap enforced once the tool loop exists).
 - [x] Architecture §6.3/registry list/roadmap reconciled to D-25/D-26.
 - [x] Lint, types, tests green.
