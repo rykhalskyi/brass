@@ -94,3 +94,9 @@ def test_load_accepts_known_skill(tmp_path):
     card = registry.get("a")
     assert card is not None
     assert card.resources.skills == ["s"]
+
+
+def test_load_rejects_invalid_execution_limits(tmp_path):
+    (tmp_path / "a.yaml").write_text("id: a\nname: A\nexecution:\n  timeout_seconds: 0\n")
+    with pytest.raises(ValueError):
+        AgentRegistry.load(tmp_path)

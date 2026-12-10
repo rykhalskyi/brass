@@ -97,15 +97,21 @@ class GenericAgent:
                     stream_options={"include_usage": True},
                 ),
             )
-            async for chunk in stream:
-                data = chunk.model_dump()
-                choices = data.get("choices") or []
-                content = (choices[0].get("delta") or {}).get("content") if choices else None
-                if content:
-                    parts.append(content)
-                if data.get("usage"):
-                    usage = data["usage"]
-                yield data
+            try:
+                async for chunk in stream:
+                    data = chunk.model_dump()
+                    choices = data.get("choices") or []
+                    content = (choices[0].get("delta") or {}).get("content") if choices else None
+                    if content:
+                        parts.append(content)
+                    if data.get("usage"):
+                        usage = data["usage"]
+                    yield data
+            finally:
+                # Tear down the upstream stream promptly on cancellation (timeout).
+                close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+                if close is not None:
+                    await close()
             generation_span.update(
                 output="".join(parts),
                 usage_details=(

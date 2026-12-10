@@ -135,6 +135,16 @@ async def chat_completions(body: ChatRequest, request: Request):
                     logger.exception("streaming completion failed")
                     trace.update(level="ERROR", status_message=str(exc))
                     yield ": error\n\n"
+                else:
+                    # A policy timeout ends the stream cleanly, so surface it on
+                    # the trace instead of letting it look like a normal finish.
+                    try:
+                        snapshot = await request.app.state.graph.aget_state(config)
+                    except Exception:
+                        logger.exception("failed to read final graph state")
+                    else:
+                        if (snapshot.values or {}).get("status") == "timeout":
+                            trace.update(level="ERROR", status_message="agent timed out")
                 finally:
                     trace.update(output="".join(parts))
             yield "data: [DONE]\n\n"
@@ -150,7 +160,11 @@ async def chat_completions(body: ChatRequest, request: Request):
         result = await request.app.state.graph.ainvoke(state, config=config)
         trace.update(
             output=result.get("final"),
-            metadata={"agent_id": result.get("agent_id"), "route": result.get("route")},
+            metadata={
+                "agent_id": result.get("agent_id"),
+                "route": result.get("route"),
+                "status": result.get("status"),
+            },
         )
 
     card = registry.get(result.get("agent_id")) if result.get("agent_id") else None

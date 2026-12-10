@@ -1,3 +1,5 @@
+import asyncio
+
 from app.agents.registry import AgentCard, AgentRegistry
 from app.config import get_settings
 from app.orchestration.graph import build_graph
@@ -25,6 +27,17 @@ class FakeAgent:
                 "object": "chat.completion.chunk",
                 "choices": [{"index": 0, "delta": {"content": token}}],
             }
+
+
+class SlowAgent(FakeAgent):
+    async def run(self, messages):
+        await asyncio.sleep(1)
+        return await super().run(messages)
+
+
+class SlowFactory:
+    def build(self, card: AgentCard, bundle=None) -> SlowAgent:
+        return SlowAgent(card, bundle)
 
 
 class FakeFactory:
@@ -135,3 +148,24 @@ async def test_graph_resolves_agent_resources_into_bundle():
     assert factory.last_bundle.mcp == []
     assert factory.last_bundle.prompt
     assert factory.last_bundle.model
+
+
+async def test_graph_times_out_cleanly():
+    registry = AgentRegistry.load(get_settings().agents_dir)
+    card = registry.get("general_assistant")
+    assert card is not None
+    card.execution.timeout_seconds = 0
+    graph = build_graph(registry, SlowFactory())
+
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-5",
+            "conversation_id": "conv-5",
+            "messages": [{"role": "user", "content": "hello"}],
+            "explicit_agent_id": "general_assistant",
+        },
+        config={"configurable": {"thread_id": "conv-5"}},
+    )
+
+    assert result["status"] == "timeout"
+    assert "timed out" in result["final"]

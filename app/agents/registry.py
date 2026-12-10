@@ -83,10 +83,23 @@ class AgentRegistry:
         ids = [card.id for card in enabled]
         if len(ids) != len(set(ids)):
             raise ValueError(f"duplicate agent ids in {directory}")
+        for card in enabled:
+            cls._validate_execution(card)
         if mcp_registry is not None or skill_registry is not None:
             for card in enabled:
                 cls._validate_resources(card, mcp_registry, skill_registry)
         return cls(enabled)
+
+    @staticmethod
+    def _validate_execution(card: AgentCard) -> None:
+        if card.execution.max_iterations < 1:
+            raise ValueError(
+                f"agent {card.id!r} has invalid max_iterations={card.execution.max_iterations}"
+            )
+        if card.execution.timeout_seconds <= 0:
+            raise ValueError(
+                f"agent {card.id!r} has invalid timeout_seconds={card.execution.timeout_seconds}"
+            )
 
     @staticmethod
     def _validate_resources(
