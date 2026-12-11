@@ -18,16 +18,23 @@ _REMOTE_TRANSPORTS = {"streamable-http", "sse"}
 
 
 class AuthRef(BaseModel):
-    """Reference to a secret; credentials are never stored in the registry."""
+    """Reference to a secret; credentials are never stored in the registry.
+
+    ``token_env`` names the env var (injected from the Secret) holding the token;
+    ``env_name`` is the child env var for a stdio server (defaults to the server's
+    own convention, e.g. ``PULLINI_TOKEN``).
+    """
 
     secret_ref: str | None = None
+    token_env: str | None = None
+    env_name: str | None = None
 
 
 class McpServer(BaseModel):
-    """Declared MCP server metadata.
+    """Declared MCP server metadata (live clients land in Phase 4).
 
-    `stdio` is reserved/metadata-only for now: command/args needed to launch a
-    stdio server are added in Phase 4, together with the live client.
+    Remote transports use ``endpoint``; ``stdio`` uses ``command``/``args`` and
+    inherits the Brass process environment plus any declared ``env``.
     """
 
     id: str
@@ -35,6 +42,9 @@ class McpServer(BaseModel):
     description: str = ""
     transport: Transport = "streamable-http"
     endpoint: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
     enabled: bool = True
     auth: AuthRef = Field(default_factory=AuthRef)
 
@@ -46,7 +56,7 @@ class McpRegistry:
         self._servers = {server.id: server for server in servers}
 
     @classmethod
-    def load(cls, path: Path) -> "McpRegistry":
+    def load(cls, path: Path, *, include_disabled: bool = False) -> "McpRegistry":
         path = Path(path)
         raw = load_mapping(path, "servers")
 
@@ -59,10 +69,15 @@ class McpRegistry:
                     f"{path}: server {sid!r} uses {server.transport!r} "
                     "but has no endpoint"
                 )
+            if server.transport == "stdio" and not server.command:
+                raise ValueError(
+                    f"{path}: server {sid!r} uses 'stdio' but has no command"
+                )
             servers.append(server)
 
-        enabled = [server for server in servers if server.enabled]
-        return cls(enabled)
+        if include_disabled:
+            return cls(servers)
+        return cls([server for server in servers if server.enabled])
 
     def get(self, server_id: str) -> McpServer | None:
         return self._servers.get(server_id)

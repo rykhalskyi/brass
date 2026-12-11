@@ -24,6 +24,7 @@ servers:
   b:
     name: B
     transport: stdio
+    command: b
     enabled: false
 """,
     )
@@ -51,7 +52,7 @@ servers:
         McpRegistry.load(cfg)
 
 
-def test_stdio_allows_no_endpoint(tmp_path: Path):
+def test_stdio_requires_command(tmp_path: Path):
     cfg = _write(
         tmp_path / "mcp.yaml",
         """
@@ -61,7 +62,27 @@ servers:
     transport: stdio
 """,
     )
-    assert McpRegistry.load(cfg).get("a") is not None
+    with pytest.raises(ValueError):
+        McpRegistry.load(cfg)
+
+
+def test_stdio_with_command_loads(tmp_path: Path):
+    cfg = _write(
+        tmp_path / "mcp.yaml",
+        """
+servers:
+  a:
+    name: A
+    transport: stdio
+    command: pullini-mcp
+    env:
+      PULLINI_URL: https://wiki.example.com
+""",
+    )
+    server = McpRegistry.load(cfg).get("a")
+    assert server is not None
+    assert server.command == "pullini-mcp"
+    assert server.env == {"PULLINI_URL": "https://wiki.example.com"}
 
 
 def test_invalid_transport_rejected(tmp_path: Path):
@@ -112,9 +133,10 @@ servers:
 
 
 def test_shipped_registry_entries_load(tmp_path: Path):
-    # Shipped examples are disabled until the servers are deployed; flip them on
-    # to prove the entries are real and load with their declared ids.
+    # Shipped servers are disabled until credentials are applied; flip them on to
+    # prove the entries are real and load with their declared ids.
     src = get_settings().registries_dir / "mcp.yaml"
     cfg = _write(tmp_path / "mcp.yaml", src.read_text().replace("enabled: false", "enabled: true"))
     registry = McpRegistry.load(cfg)
-    assert {server.id for server in registry.all()} == {"kubernetes", "knowledge"}
+    assert {server.id for server in registry.all()} == {"ragatool", "pullini"}
+    assert all(server.auth.secret_ref == "brass-mcp" for server in registry.all())

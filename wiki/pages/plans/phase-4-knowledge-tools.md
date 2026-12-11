@@ -31,13 +31,33 @@ resources, done).
 
 - **Model tool calling works:** `llama3.2-3b-cpp` via LiteLLM returns OpenAI
   `tool_calls` with `finish_reason: tool_calls`.
-- **A real MCP server exists:** `ragatool-backend` answers `/mcp` on ports
-  **8001/8002** (401 → auth required). `ragatool-backend` also has a `/health`
-  endpoint on 8000.
+- **Real MCP servers (2026-12-11):**
+  - **ragatool (RAG over HTTP):** in-cluster
+    `http://ragatool-backend.ragatool.svc.cluster.local:8002/mcp`
+    (8002 = streamable-http, 8001 = SSE, 8000 = REST). The LAN ingress
+    `https://ragatool.lan.otakeessen.com/mcp` is **not reachable from Brass
+    pods**. Auth is a ragatool API token (`ragt_...`) as
+    `Authorization: Bearer`.
+  - **pullini (artifact wiki):** a **local stdio MCP connector**, not a remote
+    endpoint. Run the `pullini-mcp` package with
+    `PULLINI_URL=https://wiki.otakeessen.com` and `PULLINI_TOKEN=<PAT>`; the PAT
+    (`pln_...`) is created at `https://wiki.otakeessen.com/settings/tokens/`.
+    Browsers hit the host through Cloudflare Access; the connector calls the REST
+    API with the PAT, so no `/mcp` endpoint exists on the host. In-cluster, call
+    the service directly (`http://pullini.pullini.svc.cluster.local`) with
+    `Host: wiki.otakeessen.com` + `X-Forwarded-Proto: https` (Django
+    `ALLOWED_HOSTS` / SSL redirect). The current connector has no extra-header
+    option, so either add one to `pullini-mcp` or front it with a header-rewriting
+    proxy.
+- **Secrets (local SOPS):** the `brass-mcp` Secret in namespace `brass`
+  (`infra/clusters/talos/apps/secrets/brass-mcp.sops.yaml`, gitignored, applied
+  out of band). Keys: `RAGATOOL_MCP_TOKEN`, `PULLINI_MCP_TOKEN` (mapped to the
+  connector's `PULLINI_TOKEN`). Never store values in `mcp.yaml`.
 - **Embeddings/classifier infra is live** (not required here but available).
 
-Open items: which ragatool port is canonical for MCP and how its auth token is
-supplied (secret ref; never stored in the registry).
+Open items: create/verify the correct tokens (`ragt_` for ragatool, `pln_` for
+pullini); install `pullini-mcp` in the image vs. `uvx`; confirm discovery on
+ragatool 8002 and the pullini stdio tool surface.
 
 ## Milestones
 
@@ -51,12 +71,16 @@ supplied (secret ref; never stored in the registry).
 
 ### 4.2 — MCP client + discovery
 
-- Add the `mcp` SDK dependency (streamable-http first; SSE/stdio later).
+- Add the `mcp` SDK dependency; clients for streamable-http and stdio (SSE later).
 - `app/services/mcp.py`: connect from `McpServer` metadata, list tools, validate
   the server id, timeouts and failure isolation.
-- Replace placeholder endpoints in `config/registries/mcp.yaml` with real ones;
-  keep `enabled: false` until verified.
-- Test against a local mock MCP server (no cluster dependency).
+- stdio: spawn `command`/`args`, inherit the process env plus declared `env`, and
+  inject `PULLINI_TOKEN` from the secret.
+- Remote: resolve `secret_ref` into
+  `Authorization: Bearer <RAGATOOL_MCP_TOKEN>`.
+- Keep both `enabled: false` until tokens are applied and discovery passes.
+- Test against a local mock HTTP MCP server and a fake stdio server (no cluster
+  dependency).
 
 ### 4.3 — Tool loop
 
@@ -69,8 +93,10 @@ supplied (secret ref; never stored in the registry).
 
 ### 4.4 — RAG via MCP + attribution
 
-- Register ragatool as a real MCP server and attach it to the relevant agents via
+- Attach ragatool (RAG) and pullini (artifacts) to the relevant agents via
   `resources.mcp` (D-25; no separate RAG registry).
+- Start read-only: ragatool `search`/`fetch`; pullini `list_artifacts` /
+  `get_artifact`.
 - Source attribution: carry document/source ids from search/fetch tool results
   into the response/traces.
 
