@@ -270,6 +270,10 @@ Commands: `uv run pytest -q && uv run ruff check . && uv run ruff format --check
   - 2026-12-09, live `embedding-default`: **23/26 (88%)**, tier0=15/tier1=11 (baseline 19/26).
     `SIM_THRESHOLD=0.35` best; 0.40→81%, 0.45→73%. Residual misses are card-activation
     quality, not thresholdable.
+  - 2026-12-11, Ticket 1 enlarged set (70 cases, 67 scored, 15 holdout, 6 multi-turn,
+    6 collision): **61/67 (91%)** with live embeddings — train 52/52, holdout 9/15;
+    Tier-0-only 57/67. Original residuals fixed; holdout misses are semantic infra
+    coverage and vector-over-sticky flapping (Phase B trigger).
 - [ ] Lint, types and tests green.
 
 ---

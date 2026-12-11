@@ -1,8 +1,8 @@
 ---
 created: 2026-12-09
 type: ticket
-status: proposed
-summary: Follow-ups from the 2026-12-09 Phase-A routing eval — enrich card activation and grow the eval set, then re-assess Phase B; deferred until Brass runs end to end.
+status: done
+summary: Executed 2026-12-11 — enriched general activation and hardened Tier-0 keywords (whole-word scoring, specialist tie-break, collision cases), ambiguous prompts unscored, eval grown to 70 cases (67 scored, 15 holdout, 6 multi-turn); embeddings 61/67 (train 52/52, holdout 9/15), Tier-0 baseline 57/67. Holdout misses (semantic infra + vector-over-sticky flapping) are Phase B evidence.
 ---
 
 # Ticket 1 — Routing eval hardening (post Phase-A)
@@ -57,5 +57,32 @@ go/no-go recorded as a decision.
 
 ## Outcome
 
-Pending — revisit once Brass is alive end to end (Open WebUI → Brass → agent,
-streaming, traced). Not a blocker for M8/M9.
+Executed 2026-12-11 on branch `feat/ticket-1-routing-eval-hardening`.
+
+- **Activation (step 1).** `general_assistant` now carries everyday-task keywords
+  and intent categories.
+- **Tier-0 keyword hardening (review follow-up).** Keyword scoring is now
+  whole-word (optional plural) instead of substring, so `pod` no longer matches
+  inside "podcast" and nested keywords are not double-counted (`write`/`rewrite`,
+  `story`/`history`). On a keyword tie the specialist beats the priority fallback,
+  because `priority` is the fallback rank, not keyword specificity
+  (`app/orchestration/router.py`). Added `talosctl` to the infra keywords.
+- **Labels (step 2).** The three ambiguous prompts are recorded but `unscored`
+  (D-29): with two agents a permissive label cannot fail, so they only assert a
+  registered agent is returned and no longer inflate accuracy.
+- **Eval set (step 3).** 26 → 70 cases (67 scored); 15 `split: holdout`, six
+  multi-turn stickiness/drift cases, six keyword-collision regressions.
+- **Re-run (step 4).** Requires the live embedder (Tier 1): **61/67 (91%)**
+  scored — **train 52/52 (100%)**, **holdout 9/15 (60%)**; tier0=53, tier1=14.
+  - Tier-0-only baseline (`--no-embeddings`): **57/67 (85%)** — train 46/52,
+    holdout 11/15. The headline number is manual, not CI-enforced; the unit test
+    only validates case schema/refs. Record both when quoting accuracy.
+  - All three original residuals are fixed; ambiguous prompts are unscored.
+  - Holdout misses are semantic infra coverage (`evicted`, expired certificate,
+    taints, Netflix) and two multi-turn cases where a Tier-1 vector hit overrides
+    the sticky agent (flapping).
+
+**Phase B go/no-go (D-30):** no pgvector yet (two cards). The holdout evidence
+now argues for the **Kev/Laya classifier + hysteresis/drift gate (B2/B3)** before
+further card tuning, but hold until Brass is confirmed live end to end (D-20).
+The conversation/sticky flapping is the strongest Phase B trigger so far.

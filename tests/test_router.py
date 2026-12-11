@@ -103,7 +103,7 @@ async def test_vector_below_threshold_falls_back():
     )
 
     decision, _ = await router.route(
-        _messages(("user", "tell me a joke")),
+        _messages(("user", "hello there")),
         explicit=None,
         sticky=None,
     )
@@ -116,7 +116,7 @@ async def test_sticky_kept_when_no_signal():
     router = Router(_registry(), None, None, _settings())
 
     decision, _ = await router.route(
-        _messages(("user", "tell me a joke")),
+        _messages(("user", "hello there")),
         explicit=None,
         sticky="infrastructure_expert",
     )
@@ -145,3 +145,38 @@ async def test_empty_registry_returns_no_agents():
 
     assert decision.agent_id is None
     assert decision.reason == "no_agents"
+
+
+async def test_keyword_tie_prefers_specialist_over_fallback():
+    router = Router(_registry(), None, None, _settings())
+
+    decision, _ = await router.route(
+        _messages(("user", "explain the pod crash")), explicit=None, sticky=None
+    )
+
+    assert decision.agent_id == "infrastructure_expert"
+    assert decision.reason == "keyword"
+
+
+async def test_keyword_matches_whole_words_not_substrings():
+    router = Router(_registry(), None, None, _settings())
+
+    # "pod" must not match inside "podcast".
+    decision, _ = await router.route(
+        _messages(("user", "what podcast should I listen to")), explicit=None, sticky=None
+    )
+
+    assert decision.agent_id == "general_assistant"
+    assert decision.reason == "keyword"
+
+
+async def test_nested_keywords_are_not_double_counted():
+    router = Router(_registry(), None, None, _settings())
+
+    # "rewrite" must not also count as "write"; infra "ingress" then wins the tie.
+    decision, _ = await router.route(
+        _messages(("user", "how do I rewrite the ingress config")), explicit=None, sticky=None
+    )
+
+    assert decision.agent_id == "infrastructure_expert"
+    assert decision.reason == "keyword"
