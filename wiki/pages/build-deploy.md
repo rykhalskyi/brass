@@ -128,10 +128,13 @@ WebUI selector to one entry, restrict the Brass connection to the gateway via
 `OPENAI_API_CONFIGS` (per-connection `model_ids`), e.g. `{"1": {"model_ids":
 ["brass"]}}` for the second (Brass) connection (D-24).
 
-**Required add-in (must be developed).** Open WebUI sends neither a conversation
-id nor user identity, so Brass mints a fresh thread per request. Answers and
-routing still work (Open WebUI resends the history), but Langfuse cannot group
-traces per conversation or attribute them to a user. Add an Open WebUI **Filter**
-(inject `conversation_id` from the chat metadata) or **Pipe** (forward
-`conversation_id` and `X-OpenWebUI-User-*`, D-13) before relying on Langfuse
-session/user tracing.
+**Conversation id add-in (installed).** Open WebUI sends no conversation id by
+default, so Brass would mint a fresh thread per request. The **Brass Conversation
+ID** Open WebUI Filter
+([`integrations/openwebui/brass_conversation_id.py`](../../integrations/openwebui/brass_conversation_id.py))
+injects `conversation_id` from the chat metadata into the request body, which
+Brass reads alongside the `X-Conversation-Id` header (`app/api/chat.py`). User
+identity is forwarded separately with `ENABLE_FORWARD_USER_INFO_HEADERS=true`
+(`X-OpenWebUI-User-*`, D-13). With the filter installed, Langfuse groups traces
+per conversation and attributes them to the user; without it Brass still answers,
+but traces are per-request with no session/user grouping.
