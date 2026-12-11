@@ -112,6 +112,29 @@ confidence}`. For ad-hoc use from a laptop, `kubectl -n llamacpp port-forward
 svc/llamacpp-laya 8080:8080` then curl `http://localhost:8080/v1/systemone`.
 Full install and usage reference: homelab `docs/wiki/pages/llamacpp-talos.md`.
 
+## MCP servers
+
+Declared in `config/registries/mcp.yaml`:
+
+- **ragatool** — in-cluster streamable-http
+  `http://ragatool-backend.ragatool.svc.cluster.local:8002/mcp` (8002 = MCP
+  HTTP, 8001 = SSE, 8000 = REST). Token: `RAGATOOL_MCP_TOKEN` (`ragt_...`).
+- **pullini** — local `pullini-mcp` stdio connector (optional `pullini` extra,
+  installed in the image) over the Pullini REST API. Token:
+  `PULLINI_MCP_TOKEN` (`pln_...`), injected into the child as `PULLINI_TOKEN`.
+
+Tokens live in the local SOPS Secret `brass-mcp` (namespace `brass`; homelab
+`apps/secrets/brass-mcp.sops.yaml`, never committed) and reach the app via the
+Deployment's `envFrom.secretRef.name: brass-mcp`.
+
+Discover tools from inside the cluster:
+
+```bash
+uv run --extra pullini python scripts/mcp_discover.py ragatool pullini
+```
+
+Keep servers `enabled: false` until discovery passes.
+
 ## Open WebUI integration
 
 Open WebUI is the frontend. Point it at Brass instead of LiteLLM:
