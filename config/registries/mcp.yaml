@@ -1,19 +1,37 @@
-# MCP server registry (Phase 2, D-25). Metadata only: live connections, tool
-# discovery and execution are Phase 4. RAG servers are just MCP servers exposing
-# search/fetch tools, so there is no separate RAG registry.
+# MCP server registry (Phase 2 metadata; live clients in Phase 4).
 #
-# Credentials are referenced (auth.secret_ref), never stored here.
+# Credentials are referenced (auth.secret_ref), never stored here. Tokens live in
+# the local SOPS Secret `brass-mcp` (namespace brass):
+#   RAGATOOL_MCP_TOKEN  — ragatool API token (prefix `ragt_`)
+#   PULLINI_MCP_TOKEN   — Pullini personal access token (prefix `pln_`); the
+#                         stdio connector reads it as PULLINI_TOKEN.
+#
+# Keep servers disabled until their credentials are applied and tool discovery
+# has been verified. RAG servers are just MCP servers exposing search/fetch tools,
+# so there is no separate RAG registry.
 servers:
-  kubernetes:
-    name: Kubernetes MCP
-    description: Cluster tooling (pods, deployments, nodes).
+  ragatool:
+    name: ragatool (RAG over MCP)
+    description: Retrieval (search/fetch) over the knowledge base.
     transport: streamable-http
-    endpoint: http://kubernetes-mcp:8000/mcp
-    enabled: false # flip on once the server is deployed
+    # In-cluster service: 8002 = MCP streamable-http (8001 is SSE, 8000 is REST).
+    endpoint: http://ragatool-backend.ragatool.svc.cluster.local:8002/mcp
+    enabled: false # flip on after RAGATOOL_MCP_TOKEN is set and discovery passes
+    auth:
+      secret_ref: brass-mcp
+      token_env: RAGATOOL_MCP_TOKEN
 
-  knowledge:
-    name: Knowledge (RAG over MCP)
-    description: Retrieval tools (search/fetch) over the knowledge base.
-    transport: streamable-http
-    endpoint: http://rag-mcp:8000/mcp
-    enabled: false # flip on once the retrieval server is deployed
+  pullini:
+    name: Pullini wiki (stdio MCP connector)
+    description: Local `pullini-mcp` connector over the Pullini artifact REST API.
+    transport: stdio
+    # Requires pullini-mcp in the image (or use `uvx` with args [pullini-mcp]).
+    command: pullini-mcp
+    args: []
+    env:
+      PULLINI_URL: https://wiki.otakeessen.com
+    enabled: false # flip on after PULLINI_MCP_TOKEN is set and discovery passes
+    auth:
+      secret_ref: brass-mcp
+      token_env: PULLINI_MCP_TOKEN
+      env_name: PULLINI_TOKEN
