@@ -135,12 +135,12 @@ killing Langfuse still serves requests via cached/local prompt.
 
 ### M8 — Streaming + Open WebUI integration
 - Point Open WebUI at Brass (see Deploy) and validate streaming/multi-turn.
-- **Required add-in (Open WebUI Filter or Pipe).** Open WebUI sends neither a
-  conversation id nor user identity, so Brass mints a per-request thread and
-  cannot group or attribute traces. Develop and install a Filter (or Pipe) that
-  forwards a stable `conversation_id` and the user identity (`X-OpenWebUI-User-*`,
-  D-13) so Langfuse sessions ingest correctly. Without it Brass still answers,
-  but Langfuse traces are per-request with no session/user grouping.
+- **Open WebUI add-in (installed).** The **Brass Conversation ID** Filter
+  ([`integrations/openwebui/brass_conversation_id.py`](../../../integrations/openwebui/brass_conversation_id.py))
+  injects a stable `conversation_id` from the chat metadata; user identity is
+  forwarded separately with `ENABLE_FORWARD_USER_INFO_HEADERS=true`
+  (`X-OpenWebUI-User-*`, D-13). Without it Brass still answers, but Langfuse
+  traces are per-request with no session/user grouping.
 
 Acceptance: Open WebUI conversation works, streams tokens, preserves conversation
 across turns; Langfuse shows one session per conversation with the user id.

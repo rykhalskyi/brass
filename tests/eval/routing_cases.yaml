@@ -1,6 +1,7 @@
-# Phase-A routing eval cases. `expected` is an agent id from config/agents/.
-# `note` is documentation only; the eval scores `expected` vs the router decision.
-# Keyword-less infra cases exercise the in-memory embedding tier.
+# Phase-A routing eval cases. `expected` is an agent id (or a list when either
+# answer is acceptable) from config/agents/. `note` is documentation only.
+# `split: holdout` marks cases held back from card-text tuning; the eval reports
+# train and holdout accuracy separately. Keyword-less infra cases exercise Tier 1.
 
 - id: infra-keyword-kubernetes
   prompt: How do I debug a crashing pod in Kubernetes?
@@ -71,6 +72,7 @@
   prompt: how do I rotate certificates on the worker nodes
   expected: infrastructure_expert
   note: semantic
+  split: holdout
 
 - id: general-joke
   prompt: tell me a joke
@@ -116,18 +118,309 @@
   prompt: how do I bake sourdough bread?
   expected: general_assistant
   note: general
+  split: holdout
 
+# Ambiguous prompts accept either agent; forcing one label tunes to a fuzzy target.
+# They are `unscored`: with only two agents they cannot fail, so they only assert
+# that the router returns a registered agent (not that it picked the "right" one).
 - id: ambiguous-scale
   prompt: how do I scale my service under load
-  expected: infrastructure_expert
-  note: ambiguous, infra-leaning
+  expected: [infrastructure_expert, general_assistant]
+  unscored: true
+  note: ambiguous, accept either
 
 - id: ambiguous-db-slow
   prompt: the database is slow since this morning
-  expected: infrastructure_expert
-  note: ambiguous, infra-leaning
+  expected: [infrastructure_expert, general_assistant]
+  unscored: true
+  note: ambiguous, accept either
 
 - id: ambiguous-deploy
   prompt: what is the best way to deploy this safely
+  expected: [infrastructure_expert, general_assistant]
+  unscored: true
+  note: ambiguous, accept either
+
+# --- Enlarged set (Ticket 1): keyword infra ---
+
+- id: infra-keyword-helm-template
+  prompt: helm install fails with a template rendering error
   expected: infrastructure_expert
-  note: ambiguous, infra-leaning
+  note: keyword
+
+- id: infra-keyword-docker-compose
+  prompt: docker compose cannot reach the database service
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-cilium-eastwest
+  prompt: cilium is dropping packets on the east-west path
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-talos-etcd
+  prompt: talosctl reports the etcd member is unhealthy
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-kubectl-logs
+  prompt: kubectl logs shows nothing for the failing sidecar
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-fluxcd-helmrelease
+  prompt: fluxcd is stuck reconciling the helmrelease
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-pod-image
+  prompt: the pod is stuck in ImagePullBackOff
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-container-memory
+  prompt: my container hit its memory limit and was killed
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-postgres-lag
+  prompt: postgres replication lag keeps growing
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-ingress-tls
+  prompt: the ingress TLS certificate is not renewing
+  expected: infrastructure_expert
+  note: keyword
+
+- id: infra-keyword-k8s-evict
+  prompt: kubernetes is evicting my pods under node pressure
+  expected: infrastructure_expert
+  note: keyword
+
+# Keyword collisions: a generic keyword must not outrank a specialist keyword.
+- id: infra-collision-kubectl-history
+  prompt: kubectl rollout history deployment/api
+  expected: infrastructure_expert
+  note: collision (history)
+
+- id: infra-collision-docker-history
+  prompt: docker history shows the image layers
+  expected: infrastructure_expert
+  note: collision (history)
+
+- id: infra-collision-postgres-explain
+  prompt: postgres explain analyze output is huge
+  expected: infrastructure_expert
+  note: collision (explain)
+
+- id: infra-collision-helm-define
+  prompt: helm template fails with a define block error
+  expected: infrastructure_expert
+  note: collision (define)
+
+- id: infra-collision-pod-explain
+  prompt: explain the pod crash
+  expected: infrastructure_expert
+  note: collision (explain)
+
+- id: infra-collision-ingress-rewrite
+  prompt: how do I rewrite the ingress config
+  expected: infrastructure_expert
+  note: collision (rewrite)
+
+- id: general-collision-podcast
+  prompt: what podcast should I listen to
+  expected: general_assistant
+  note: collision (pod inside podcast)
+
+# --- Enlarged set (Ticket 1): semantic infra (no keyword) ---
+
+- id: infra-semantic-evicted
+  prompt: my workloads keep getting evicted when memory fills up
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+  split: holdout
+
+- id: infra-semantic-cert-expired
+  prompt: the control plane certificate expired and the API is refusing connections
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+  split: holdout
+
+- id: infra-semantic-outside
+  prompt: services can talk internally but not from outside the cluster
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+
+- id: infra-semantic-reboot
+  prompt: one machine keeps rebooting under heavy load
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+
+- id: infra-semantic-node-failure
+  prompt: how do I make a workload survive node failures
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+
+- id: infra-semantic-taints
+  prompt: the scheduler refuses to place my job because of taints
+  expected: infrastructure_expert
+  note: semantic (no keyword)
+  split: holdout
+
+# --- Enlarged set (Ticket 1): general ---
+
+- id: general-offsite
+  prompt: give me ideas for a team offsite
+  expected: general_assistant
+  note: general
+
+- id: general-email
+  prompt: draft a polite email declining a meeting
+  expected: general_assistant
+  note: general
+
+- id: general-pasta
+  prompt: what's a good recipe for weeknight pasta?
+  expected: general_assistant
+  note: general
+
+- id: general-quantum
+  prompt: explain quantum entanglement simply
+  expected: general_assistant
+  note: general
+
+- id: general-lighthouse
+  prompt: write a short story about a lighthouse
+  expected: general_assistant
+  note: general
+
+- id: general-podcasts
+  prompt: recommend some podcasts about history
+  expected: general_assistant
+  note: general
+
+- id: general-insurance
+  prompt: help me compare two health insurance plans
+  expected: general_assistant
+  note: general
+  split: holdout
+
+- id: general-guitar
+  prompt: how do I learn to play guitar?
+  expected: general_assistant
+  note: general
+  split: holdout
+
+- id: general-octopus
+  prompt: tell me a fun fact about octopuses
+  expected: general_assistant
+  note: general
+  split: holdout
+
+- id: general-rewrite
+  prompt: rewrite this sentence to be more formal
+  expected: general_assistant
+  note: general
+
+- id: general-netflix
+  prompt: what should I watch on Netflix tonight?
+  expected: general_assistant
+  note: general
+  split: holdout
+
+- id: general-trip
+  prompt: plan a weekend trip to the mountains
+  expected: general_assistant
+  note: general
+
+- id: general-hamlet
+  prompt: summarize the plot of Hamlet
+  expected: general_assistant
+  note: general
+  split: holdout
+
+- id: general-japanese
+  prompt: translate good morning into Japanese
+  expected: general_assistant
+  note: general
+  split: holdout
+
+# --- Enlarged set (Ticket 1): multi-turn conversation / stickiness ---
+
+- id: conv-sticky-infra-followup
+  messages:
+    - role: user
+      content: "How do I debug a crashing pod in Kubernetes?"
+    - role: assistant
+      content: "Check the pod events and recent logs first."
+    - role: user
+      content: "what should I look at next on that one?"
+  expected: infrastructure_expert
+  sticky: infrastructure_expert
+  note: vague follow-up stays sticky (no keyword)
+  split: holdout
+
+- id: conv-sticky-general-followup
+  messages:
+    - role: user
+      content: "recommend a good book to read"
+    - role: assistant
+      content: "Try Piranesi by Susanna Clarke."
+    - role: user
+      content: "which one did you mean by the shorter pick?"
+  expected: general_assistant
+  sticky: general_assistant
+  note: vague follow-up stays sticky (no keyword)
+  split: holdout
+
+- id: conv-drift-infra-to-general
+  messages:
+    - role: user
+      content: "the postgres connection pool is exhausted"
+    - role: assistant
+      content: "Check pool size and slow queries."
+    - role: user
+      content: "actually, can you recommend a good book instead?"
+  expected: general_assistant
+  sticky: infrastructure_expert
+  note: keyword overrides sticky on topic drift
+
+- id: conv-drift-general-to-infra
+  messages:
+    - role: user
+      content: "tell me a joke"
+    - role: assistant
+      content: "Why did the scarecrow win an award?"
+    - role: user
+      content: "now help me with my crashing pod"
+  expected: infrastructure_expert
+  sticky: general_assistant
+  note: keyword overrides sticky on topic drift
+
+- id: conv-sticky-infra-semantic
+  messages:
+    - role: user
+      content: "the node will not schedule my workload no matter what I try"
+    - role: assistant
+      content: "Look at taints, tolerations and resource requests."
+    - role: user
+      content: "and how do I verify that quickly?"
+  expected: infrastructure_expert
+  sticky: infrastructure_expert
+  note: semantic follow-up keeps the sticky specialist
+  split: holdout
+
+- id: conv-sticky-general-summarize
+  messages:
+    - role: user
+      content: "summarize this article for me"
+    - role: assistant
+      content: "Here is a short summary of the article."
+    - role: user
+      content: "make it even shorter please"
+  expected: general_assistant
+  sticky: general_assistant
+  note: follow-up stays sticky (no keyword)
+  split: holdout

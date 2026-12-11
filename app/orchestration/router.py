@@ -8,6 +8,7 @@ nearest-card). The classifier, pgvector, drift and hysteresis are Phase B
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,7 +33,16 @@ def _latest_user_text(messages: list[dict[str, Any]]) -> str:
 
 
 def _keyword_score(card: AgentCard, text: str) -> int:
-    return sum(1 for kw in card.activation.keywords if kw.lower() in text)
+    """Count whole-word keyword hits (optional plural), not substring hits.
+
+    Substring matching double-counts nested keywords ("write" inside "rewrite",
+    "story" inside "history") and false-matches ("pod" inside "podcast").
+    """
+    score = 0
+    for keyword in card.activation.keywords:
+        if re.search(rf"\b{re.escape(keyword.lower())}(?:e?s)?\b", text):
+            score += 1
+    return score
 
 
 def _priority(card: AgentCard) -> int:
@@ -44,19 +54,28 @@ def select_rules(
     registry: AgentRegistry,
     explicit_agent_id: str | None = None,
 ) -> tuple[AgentCard | None, str | None, float]:
-    """Tier-0 rules: explicit id, then keywords on the latest user turn."""
+    """Tier-0 rules: explicit id, then keywords on the latest user turn.
+
+    ``priority`` is the fallback rank, not keyword specificity, so on a
+    keyword-score tie prefer a specialist over the fallback card. Otherwise a
+    generic keyword wins infra prompts like "explain the pod crash".
+    """
     if explicit_agent_id:
         card = registry.get(explicit_agent_id)
         if card is not None:
             return card, "explicit", 1.0
 
     text = _latest_user_text(messages)
+    cards = registry.all()
+    if not cards:
+        return None, None, 0.0
+    fallback_id = max(cards, key=_priority).id
     scored = sorted(
-        ((_keyword_score(card, text), card) for card in registry.all()),
-        key=lambda pair: (pair[0], _priority(pair[1])),
+        ((_keyword_score(card, text), card) for card in cards),
+        key=lambda pair: (pair[0], pair[1].id != fallback_id, _priority(pair[1])),
         reverse=True,
     )
-    if scored and scored[0][0] > 0:
+    if scored[0][0] > 0:
         return scored[0][1], "keyword", 0.6
     return None, None, 0.0
 

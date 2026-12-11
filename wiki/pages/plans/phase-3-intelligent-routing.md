@@ -55,7 +55,7 @@ Roadmap Phase 3 items and where they land:
 | Simple stickiness | **Implemented** | `Router.route(sticky=...)`, checkpointer; D-18 |
 | `RoutingSettings` subset (`enabled`, `embedding_model`, `embedding_dim`, `sim_threshold`, `k`) | **Done** | `app/config.py` |
 | Embeddings service over LiteLLM `/v1/embeddings` | **Done** | `app/services/embeddings.py`; D-17 |
-| Eval harness + labelled cases | **Done** | `scripts/routing_eval.py`, `tests/eval/routing_cases.yaml`; 23/26 (88%), 2026-12-09 |
+| Eval harness + labelled cases | **Done** | `scripts/routing_eval.py`, `tests/eval/routing_cases.yaml`; 70 cases (67 scored, 15 holdout, 6 multi-turn, 6 collision); 61/67 overall = train 52/52, holdout 9/15; Tier-0 57/67, 2026-12-11 |
 | pgvector Tier 1 | **Not started** | 3-B; hybrid plan Step B |
 | Kev/Laya classifier (LLM intent classification) | **Not started** | 3-B; D-19 |
 | Decision policy: `ABS_MIN`/`MARGIN`/`TTL_TURNS`/drift/sampling, hysteresis | **Not started** | 3-B; D-22 |

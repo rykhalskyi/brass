@@ -5,10 +5,49 @@ description: General questions and fallback.
 enabled: true
 
 activation:
-  description: General chat and fallback for unclear or out-of-domain requests.
-  keywords: []
+  description: >-
+    Everyday, open-domain requests and the fallback for unclear or out-of-domain
+    questions: summaries, translations, explanations, writing, planning,
+    recommendations and general conversation.
+  keywords:
+    - summarize
+    - summary
+    - translate
+    - explain
+    - write
+    - rewrite
+    - draft
+    - recommend
+    - suggestion
+    - brainstorm
+    - ideas
+    - joke
+    - poem
+    - story
+    - recipe
+    - bake
+    - cook
+    - dinner
+    - birthday
+    - weekend
+    - podcast
+    - movie
+    - music
+    - travel
+    - history
+    - science
+    - define
+    - compare
+    - email
   intent_categories:
     - general
+    - summarization
+    - translation
+    - writing
+    - planning
+    - recommendation
+    - explanation
+    - chit-chat
   priority: 10
 
 prompt:

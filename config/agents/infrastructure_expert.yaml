@@ -10,6 +10,7 @@ activation:
     - kubernetes
     - k8s
     - talos
+    - talosctl
     - flux
     - fluxcd
     - kubectl
