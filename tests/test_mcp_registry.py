@@ -85,6 +85,55 @@ servers:
     assert server.env == {"PULLINI_URL": "https://wiki.example.com"}
 
 
+def test_stdio_with_token_env_requires_env_name(tmp_path: Path):
+    cfg = _write(
+        tmp_path / "mcp.yaml",
+        """
+servers:
+  a:
+    name: A
+    transport: stdio
+    command: pullini-mcp
+    auth:
+      token_env: PULLINI_MCP_TOKEN
+""",
+    )
+    with pytest.raises(ValueError):
+        McpRegistry.load(cfg)
+
+
+def test_remote_rejects_command(tmp_path: Path):
+    cfg = _write(
+        tmp_path / "mcp.yaml",
+        """
+servers:
+  a:
+    name: A
+    transport: streamable-http
+    endpoint: http://a/mcp
+    command: nope
+""",
+    )
+    with pytest.raises(ValueError):
+        McpRegistry.load(cfg)
+
+
+def test_stdio_rejects_endpoint(tmp_path: Path):
+    cfg = _write(
+        tmp_path / "mcp.yaml",
+        """
+servers:
+  a:
+    name: A
+    transport: stdio
+    command: pullini-mcp
+    endpoint: http://a/mcp
+""",
+    )
+    with pytest.raises(ValueError):
+        McpRegistry.load(cfg)
+
+
 def test_invalid_transport_rejected(tmp_path: Path):
     cfg = _write(
         tmp_path / "mcp.yaml",

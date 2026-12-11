@@ -69,18 +69,21 @@ ragatool 8002 and the pullini stdio tool surface.
 - Test: `infrastructure_expert` with `k8s-triage` includes the body; agent without
   skills is unchanged.
 
-### 4.2 — MCP client + discovery
+### 4.2 — MCP client + discovery (implemented 2026-12-11)
 
-- Add the `mcp` SDK dependency; clients for streamable-http and stdio (SSE later).
-- `app/services/mcp.py`: connect from `McpServer` metadata, list tools, validate
-  the server id, timeouts and failure isolation.
-- stdio: spawn `command`/`args`, inherit the process env plus declared `env`, and
-  inject `PULLINI_TOKEN` from the secret.
-- Remote: resolve `secret_ref` into
-  `Authorization: Bearer <RAGATOOL_MCP_TOKEN>`.
-- Keep both `enabled: false` until tokens are applied and discovery passes.
-- Test against a local mock HTTP MCP server and a fake stdio server (no cluster
-  dependency).
+- `mcp` SDK `>=2,<3`; clients for streamable-http, SSE and stdio.
+- `app/services/mcp.py`: token resolution, `McpTool`, tool discovery with a 30s
+  timeout and SDK/transport failures normalised to `McpError`.
+- stdio: spawn `command`/`args`, pass declared `env`, inject the token under
+  `auth.env_name`; `pullini-mcp` is an optional `pullini` extra installed in the
+  image.
+- Remote: `Authorization: Bearer <token_env>`.
+- Registry validation: remote needs `endpoint` and rejects `command`; stdio needs
+  `command` and rejects `endpoint`; stdio with `token_env` needs `env_name`.
+- Discovery script `scripts/mcp_discover.py` (copied into the image); keep both
+  servers `enabled: false` until live discovery passes.
+- Tests: fake stdio server end-to-end, `_to_tools` schema mapping, SSE dispatch,
+  timeout and error wrapping.
 
 ### 4.3 — Tool loop
 

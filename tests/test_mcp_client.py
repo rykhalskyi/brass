@@ -1,7 +1,13 @@
+import asyncio
+import sys
+from pathlib import Path
+
 import pytest
+from mcp import types
 
 from app.registries.mcp_registry import AuthRef, McpServer
-from app.services.mcp import McpError, resolve_token, stdio_env
+from app.services import mcp as mcp_service
+from app.services.mcp import McpError, _to_tools, list_tools, resolve_token, stdio_env
 
 
 def _server(**overrides) -> McpServer:
@@ -41,3 +47,64 @@ def test_stdio_env_injects_token():
 def test_stdio_env_without_token_is_declared_env_only():
     server = _server(transport="stdio", command="x", env={"A": "b"})
     assert stdio_env(server, None) == {"A": "b"}
+
+
+def test_to_tools_reads_snake_case_input_schema():
+    result = types.ListToolsResult(
+        tools=[
+            types.Tool(
+                name="ping",
+                description="Return pong.",
+                input_schema={"type": "object", "properties": {}},
+            )
+        ]
+    )
+    [tool] = _to_tools(result)
+    assert tool.name == "ping"
+    assert tool.input_schema == {"type": "object", "properties": {}}
+
+
+async def test_list_tools_over_stdio_against_fake_server():
+    script = Path(__file__).with_name("fake_mcp_stdio_server.py")
+    server = _server(
+        transport="stdio",
+        command=sys.executable,
+        args=[str(script)],
+    )
+
+    tools = await list_tools(server)
+
+    assert [tool.name for tool in tools] == ["ping"]
+    assert isinstance(tools[0].input_schema, dict)
+
+
+async def test_list_tools_dispatches_sse(monkeypatch):
+    async def fake(server, token):
+        return []
+
+    monkeypatch.setattr(mcp_service, "_sse_list_tools", fake)
+    server = _server(transport="sse", endpoint="http://example/mcp")
+    assert await list_tools(server) == []
+
+
+async def test_list_tools_times_out(monkeypatch):
+    async def slow(server, token):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(mcp_service, "_http_list_tools", slow)
+    monkeypatch.setattr(mcp_service, "_DISCOVERY_TIMEOUT_SECONDS", 0.01)
+    server = _server(transport="streamable-http", endpoint="http://example/mcp")
+
+    with pytest.raises(McpError, match="timed out"):
+        await list_tools(server)
+
+
+async def test_list_tools_wraps_transport_errors(monkeypatch):
+    async def boom(server, token):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mcp_service, "_http_list_tools", boom)
+    server = _server(transport="streamable-http", endpoint="http://example/mcp")
+
+    with pytest.raises(McpError, match="boom"):
+        await list_tools(server)

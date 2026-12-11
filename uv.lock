@@ -135,7 +135,6 @@ dependencies = [
     { name = "mcp" },
     { name = "openai" },
     { name = "psycopg", extra = ["binary"] },
-    { name = "pullini-mcp" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyyaml" },
@@ -149,6 +148,9 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
+pullini = [
+    { name = "pullini-mcp" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -156,11 +158,11 @@ requires-dist = [
     { name = "langfuse", specifier = ">=3.0" },
     { name = "langgraph", specifier = ">=1.2" },
     { name = "langgraph-checkpoint-postgres", specifier = ">=3.2.1" },
-    { name = "mcp", specifier = ">=1.0" },
+    { name = "mcp", specifier = ">=2,<3" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
     { name = "openai", specifier = ">=1.40" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
-    { name = "pullini-mcp", specifier = ">=1.1.0" },
+    { name = "pullini-mcp", marker = "extra == 'pullini'", specifier = ">=1.1.0" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pydantic-settings", specifier = ">=2.3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
@@ -169,7 +171,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "pullini"]
 
 [[package]]
 name = "certifi"

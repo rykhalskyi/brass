@@ -14,8 +14,7 @@ dependencies = [
     "pydantic-settings>=2.3",
     "langgraph-checkpoint-postgres>=3.2.1",
     "psycopg[binary]>=3.3.9",
-    "mcp>=1.0",
-    "pullini-mcp>=1.1.0",
+    "mcp>=2,<3",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +24,8 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.10",
 ]
+# Optional stdio connectors; installed in the image and via `--extra pullini`.
+pullini = ["pullini-mcp>=1.1.0"]
 
 [build-system]
 requires = ["hatchling"]

@@ -64,15 +64,23 @@ class McpRegistry:
         for server_id, fields in raw.items():
             sid = str(server_id)
             server = McpServer(id=sid, **entry_fields(path, "server", sid, fields))
-            if server.transport in _REMOTE_TRANSPORTS and not server.endpoint:
-                raise ValueError(
-                    f"{path}: server {sid!r} uses {server.transport!r} "
-                    "but has no endpoint"
-                )
-            if server.transport == "stdio" and not server.command:
-                raise ValueError(
-                    f"{path}: server {sid!r} uses 'stdio' but has no command"
-                )
+            if server.transport in _REMOTE_TRANSPORTS:
+                if not server.endpoint:
+                    raise ValueError(
+                        f"{path}: server {sid!r} uses {server.transport!r} but has no endpoint"
+                    )
+                if server.command:
+                    raise ValueError(f"{path}: server {sid!r} is remote but declares a command")
+            if server.transport == "stdio":
+                if not server.command:
+                    raise ValueError(f"{path}: server {sid!r} uses 'stdio' but has no command")
+                if server.endpoint:
+                    raise ValueError(f"{path}: server {sid!r} is stdio but declares an endpoint")
+                if server.auth.token_env and not server.auth.env_name:
+                    raise ValueError(
+                        f"{path}: server {sid!r} uses stdio with token_env but no "
+                        "auth.env_name (the child env var to inject it as)"
+                    )
             servers.append(server)
 
         if include_disabled:

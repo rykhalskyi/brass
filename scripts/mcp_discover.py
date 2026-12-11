@@ -16,9 +16,7 @@ from app.services.mcp import list_tools
 
 
 async def run(ids: list[str]) -> int:
-    registry = McpRegistry.load(
-        get_settings().registries_dir / "mcp.yaml", include_disabled=True
-    )
+    registry = McpRegistry.load(get_settings().registries_dir / "mcp.yaml", include_disabled=True)
     servers = registry.all()
     if ids:
         missing = set(ids) - {server.id for server in servers}

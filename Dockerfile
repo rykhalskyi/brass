@@ -7,7 +7,8 @@ LABEL org.opencontainers.image.title="Brass Section" \
       org.opencontainers.image.revision="${BRASS_REVISION}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
@@ -16,10 +17,11 @@ RUN pip install --no-cache-dir uv==0.13.10
 # Locked, main-deps-only install so the image is reproducible and needs no
 # network at runtime (uv.lock is committed).
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra pullini
 
 COPY app ./app
 COPY config ./config
+COPY scripts ./scripts
 
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 USER app
