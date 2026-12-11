@@ -1,8 +1,8 @@
 ---
 created: 2026-12-07
 type: plan
-status: in-progress
-summary: Phase-split routing plan — Phase A is rules + in-memory embedding nearest-card + simple stickiness; Phase B adds pgvector, a Kev/Laya classifier and drift/hysteresis once the eval needs it.
+status: implemented
+summary: Phase-split routing plan — Phase A (rules + in-memory embedding nearest-card + simple stickiness) shipped 2026-12-11; Phase B (pgvector, Kev/Laya classifier, drift/hysteresis) moved to the post-Phase-4 deferred track (D-32).
 ---
 
 # Hybrid sticky routing (M5 implementation plan)
@@ -17,7 +17,9 @@ The plan is split into two phases (D-20):
 - **Phase A — now (minimal, extensible).** Rules → in-memory embedding
   nearest-card → fallback, with simple stickiness and a routing eval harness.
   No pgvector, no classifier, no drift/hysteresis/TTL.
-- **Phase B — later (eval-gated).** Swap the index to pgvector, add a
+- **Phase B — deferred (eval-gated, D-32).** Scheduled in the post-Phase-4 track
+  ([`phase-4-5-routing-hardening-workflows.md`](phase-4-5-routing-hardening-workflows.md)).
+  Swap the index to pgvector, add a
   Kev/Laya classifier (D-19), and turn on drift/hysteresis/TTL/sampling with
   calibrated knobs (D-22).
 
@@ -261,11 +263,11 @@ Commands: `uv run pytest -q && uv run ruff check . && uv run ruff format --check
 
 ## Acceptance (Phase A definition of done)
 
-- [ ] Tier 0 explicit/keyword routing unchanged for existing tests.
-- [ ] Keyword scoring uses the latest user turn (no transcript-wide false hits).
-- [ ] In-memory Tier 1 selects a specialist above `SIM_THRESHOLD`.
-- [ ] Sticky agent persists across turns; explicit/keyword/vector can override.
-- [ ] Embedding outage → Tier-0 fallback, service stays up.
+- [x] Tier 0 explicit/keyword routing unchanged for existing tests.
+- [x] Keyword scoring uses the latest user turn (no transcript-wide false hits).
+- [x] In-memory Tier 1 selects a specialist above `SIM_THRESHOLD`.
+- [x] Sticky agent persists across turns; explicit/keyword/vector can override.
+- [x] Embedding outage → Tier-0 fallback, service stays up.
 - [x] Routing eval run and accuracy logged (Phase B trigger).
   - 2026-12-09, live `embedding-default`: **23/26 (88%)**, tier0=15/tier1=11 (baseline 19/26).
     `SIM_THRESHOLD=0.35` best; 0.40→81%, 0.45→73%. Residual misses are card-activation
@@ -274,7 +276,7 @@ Commands: `uv run pytest -q && uv run ruff check . && uv run ruff format --check
     6 collision): **61/67 (91%)** with live embeddings — train 52/52, holdout 9/15;
     Tier-0-only 57/67. Original residuals fixed; holdout misses are semantic infra
     coverage and vector-over-sticky flapping (Phase B trigger).
-- [ ] Lint, types and tests green.
+- [x] Lint, types and tests green.
 
 ---
 

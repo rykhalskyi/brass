@@ -12,14 +12,16 @@
 - [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
 
 ## Plans
-- [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A is rules + in-memory embedding nearest-card + simple stickiness; Phase B adds pgvector, a Kev/Laya classifier and drift/hysteresis once the eval needs it.
+- [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A (rules + in-memory embedding nearest-card + simple stickiness) shipped 2026-12-11; Phase B (pgvector, Kev/Laya classifier, drift/hysteresis) moved to the post-Phase-4 deferred track (D-32).
 - [plans/llamacpp-embedding-deployment](pages/plans/llamacpp-embedding-deployment.md) — Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.
 - [plans/phase-2-registries](pages/plans/phase-2-registries.md) — Phase 2 — MCP (tools + RAG) and Skill registries, typed resources, reference validation and dependency resolution; registry-only, live tool/RAG calls deferred to Phase 4.
-- [plans/phase-3-intelligent-routing](pages/plans/phase-3-intelligent-routing.md) — Phase 3 — Intelligent routing. Umbrella plan for the whole roadmap phase: 3-A routing foundations (rules + in-memory embedding + stickiness, implemented), 3-B routing hardening (pgvector, Kev/Laya classifier, confidence/drift policy, calibration; eval-gated) and 3-C multi-agent workflows (feature-gated).
+- [plans/phase-3-intelligent-routing](pages/plans/phase-3-intelligent-routing.md) — Phase 3 — Routing foundations (3-A). Rules (explicit/keyword) → in-memory embedding Tier 1 → fallback, with simple stickiness and an eval harness. 3-B (hardening) and 3-C (multi-agent workflows) were split out to the post-Phase-4 deferred track (D-32).
+- [plans/phase-4-5-routing-hardening-workflows](pages/plans/phase-4-5-routing-hardening-workflows.md) — Post-Phase-4 deferred track (old 3-B/3-C) — routing hardening (pgvector on CNPG, Kev/Laya classifier, drift/hysteresis/TTL, calibration) and multi-agent workflows (workflow cards, composition, complexity gate, approval, eval), opened by evidence after Phase 4.
+- [plans/phase-4-knowledge-tools](pages/plans/phase-4-knowledge-tools.md) — Phase 4 — Knowledge and tools. Finish skill injection, add the MCP client and tool loop (tools/list + tools/call), serve RAG via MCP (ragatool /mcp), then resource authorization, source attribution and tool-execution auditing.
 
 ## Tickets
-- [tickets/ticket-1-routing-eval-hardening](pages/tickets/ticket-1-routing-eval-hardening.md) — Follow-ups from the 2026-12-09 Phase-A routing eval — enrich card activation and grow the eval set, then re-assess Phase B; deferred until Brass runs end to end.
+- [tickets/ticket-1-routing-eval-hardening](pages/tickets/ticket-1-routing-eval-hardening.md) — Executed 2026-12-11 — enriched general activation and hardened Tier-0 keywords (whole-word scoring, specialist tie-break, collision cases), ambiguous prompts unscored, eval grown to 70 cases (67 scored, 15 holdout, 6 multi-turn); embeddings 61/67 (train 52/52, holdout 9/15), Tier-0 baseline 57/67. Holdout misses (semantic infra + vector-over-sticky flapping) are Phase B evidence.
 
 ## Research
 - [research/agent-interface-and-single-agent-workflow](pages/research/agent-interface-and-single-agent-workflow.md) — Derived agent interface, single-agent orchestrator graph, hybrid sticky routing, and open decisions.

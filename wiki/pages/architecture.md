@@ -695,9 +695,10 @@ The classifier does not run every turn. A cheap gate decides whether to re-evalu
    (`new.confidence > current.confidence + MARGIN` and `> ABS_MIN`).
 
 Routing tier ladder: Tier 0 rules → Tier 1 embedding similarity over workflow specs
-(pgvector) → Tier 2 LLM classifier (ambiguous tail) → Tier 3 general assistant /
-clarify. One embedding call can serve both matching and the drift gate. Phase 1
-implements Tier 0 plus priority fallback; Tiers 1–2 and the drift gate are additive.
+(in-memory now, pgvector later) → Tier 2 LLM classifier (ambiguous tail) → Tier 3
+general assistant / clarify. One embedding call can serve both matching and the
+drift gate. Phase 3-A implements Tier 0/1 with simple stickiness; pgvector, Tier 2
+and the drift gate are deferred to the post-Phase-4 track (D-32).
 
 # **9. Runtime architecture and project structure**
 
@@ -964,17 +965,26 @@ A phased implementation keeps the initial platform manageable and delivers usabl
    - Implement Skill Registry.
    - Build the Agent Factory and Runtime.
    - Add configuration validation and dependency resolution.
-3. **Phase 3 — Intelligent routing**
+3. **Phase 3 — Routing foundations (3-A) — done**
    - Add rule-based routing.
-   - Add LLM-based intent classification.
-   - Implement confidence thresholds and fallback.
-   - Support multi-agent workflows.
    - Add explicit agent selection.
+   - Add in-memory embedding Tier 1 with simple stickiness.
+   - Add the routing eval harness.
+   - LLM intent classification, confidence policy, pgvector and multi-agent
+     workflows were split out to the post-Phase-4 deferred track (D-32).
 4. **Phase 4 — Knowledge and tools**
+   - Finish skill injection (skill bodies reach the prompt).
+   - Integrate MCP clients (discovery + tool loop).
    - Integrate RAG via MCP (D-25).
-   - Integrate MCP clients.
    - Implement resource authorization.
    - Add source attribution and tool execution auditing.
+   - Plan: [`plans/phase-4-knowledge-tools.md`](plans/phase-4-knowledge-tools.md).
+4.5 **Deferred track — Routing hardening & multi-agent workflows (old 3-B/3-C)**
+   - pgvector Tier 1 on CNPG, Kev/Laya classifier, drift/hysteresis/TTL,
+     calibration.
+   - Multi-agent workflow cards, composition, complexity gate, approval, eval.
+   - Opened by evidence after Phase 4 (D-32); plan:
+     [`plans/phase-4-5-routing-hardening-workflows.md`](plans/phase-4-5-routing-hardening-workflows.md).
 5. **Phase 5 — Advanced prompt and history management**
    - Add prompt evals and scoring workflows.
    - Add dataset experiments and regression gates.

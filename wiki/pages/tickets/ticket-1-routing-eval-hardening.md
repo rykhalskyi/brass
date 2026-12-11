@@ -1,7 +1,7 @@
 ---
 created: 2026-12-09
 type: ticket
-status: done
+status: implemented
 summary: Executed 2026-12-11 — enriched general activation and hardened Tier-0 keywords (whole-word scoring, specialist tie-break, collision cases), ambiguous prompts unscored, eval grown to 70 cases (67 scored, 15 holdout, 6 multi-turn); embeddings 61/67 (train 52/52, holdout 9/15), Tier-0 baseline 57/67. Holdout misses (semantic infra + vector-over-sticky flapping) are Phase B evidence.
 ---
 
