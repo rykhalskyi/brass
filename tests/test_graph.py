@@ -56,9 +56,14 @@ def _load_registries():
     return mcp, skills
 
 
+def _graph(registry, factory):
+    mcp, skills = _load_registries()
+    return build_graph(registry, factory, mcp_registry=mcp, skill_registry=skills)
+
+
 async def test_graph_routes_explicit_agent():
     registry = AgentRegistry.load(get_settings().agents_dir)
-    graph = build_graph(registry, FakeFactory())
+    graph = _graph(registry, FakeFactory())
 
     result = await graph.ainvoke(
         {
@@ -79,7 +84,7 @@ async def test_graph_routes_explicit_agent():
 
 async def test_graph_falls_back_to_priority_agent():
     registry = AgentRegistry.load(get_settings().agents_dir)
-    graph = build_graph(registry, FakeFactory())
+    graph = _graph(registry, FakeFactory())
 
     result = await graph.ainvoke(
         {
@@ -97,7 +102,7 @@ async def test_graph_falls_back_to_priority_agent():
 
 async def test_graph_streams_custom_chunks_and_persists_state():
     registry = AgentRegistry.load(get_settings().agents_dir)
-    graph = build_graph(registry, FakeFactory())
+    graph = _graph(registry, FakeFactory())
     config = {"configurable": {"thread_id": "conv-3"}}
 
     chunks = [
@@ -125,9 +130,7 @@ async def test_graph_streams_custom_chunks_and_persists_state():
 async def test_graph_resolves_agent_resources_into_bundle():
     settings = get_settings()
     mcp, skills = _load_registries()
-    registry = AgentRegistry.load(
-        settings.agents_dir, mcp_registry=mcp, skill_registry=skills
-    )
+    registry = AgentRegistry.load(settings.agents_dir, mcp_registry=mcp, skill_registry=skills)
     factory = FakeFactory()
     graph = build_graph(registry, factory, mcp_registry=mcp, skill_registry=skills)
 
@@ -155,7 +158,7 @@ async def test_graph_times_out_cleanly():
     card = registry.get("general_assistant")
     assert card is not None
     card.execution.timeout_seconds = 0
-    graph = build_graph(registry, SlowFactory())
+    graph = _graph(registry, SlowFactory())
 
     result = await graph.ainvoke(
         {

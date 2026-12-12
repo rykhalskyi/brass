@@ -127,13 +127,16 @@ Tokens live in the local SOPS Secret `brass-mcp` (namespace `brass`; homelab
 `apps/secrets/brass-mcp.sops.yaml`, never committed) and reach the app via the
 Deployment's `envFrom.secretRef.name: brass-mcp`.
 
-Discover tools from inside the cluster:
+Discover tools from inside the cluster (the image sets `PYTHONPATH=/app`):
 
 ```bash
-uv run --extra pullini python scripts/mcp_discover.py ragatool pullini
+python scripts/mcp_discover.py ragatool pullini
 ```
 
-Keep servers `enabled: false` until discovery passes.
+Locally: `uv run --extra pullini python scripts/mcp_discover.py ragatool pullini`.
+
+Both servers are enabled after in-cluster discovery passed (2026-12-11).
+`general_assistant` references both and runs the bounded tool loop.
 
 ## Open WebUI integration
 

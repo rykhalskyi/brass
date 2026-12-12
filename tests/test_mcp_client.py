@@ -7,7 +7,14 @@ from mcp import types
 
 from app.registries.mcp_registry import AuthRef, McpServer
 from app.services import mcp as mcp_service
-from app.services.mcp import McpError, _to_tools, list_tools, resolve_token, stdio_env
+from app.services.mcp import (
+    McpError,
+    _to_tools,
+    call_tool,
+    list_tools,
+    resolve_token,
+    stdio_env,
+)
 
 
 def _server(**overrides) -> McpServer:
@@ -76,6 +83,39 @@ async def test_list_tools_over_stdio_against_fake_server():
 
     assert [tool.name for tool in tools] == ["ping"]
     assert isinstance(tools[0].input_schema, dict)
+
+
+async def test_call_tool_over_stdio_against_fake_server():
+    script = Path(__file__).with_name("fake_mcp_stdio_server.py")
+    server = _server(
+        transport="stdio",
+        command=sys.executable,
+        args=[str(script)],
+    )
+
+    result = await call_tool(server, "ping", {})
+
+    assert result.text == "pong"
+    assert result.is_error is False
+
+
+async def test_tool_cache_reuses_discovery(monkeypatch):
+    calls = 0
+
+    async def fake(server):
+        nonlocal calls
+        calls += 1
+        return []
+
+    mcp_service.clear_tool_cache()
+    monkeypatch.setattr(mcp_service, "list_tools", fake)
+    server = _server(transport="streamable-http", endpoint="http://example/mcp")
+
+    await mcp_service.list_tools_cached(server)
+    await mcp_service.list_tools_cached(server)
+
+    assert calls == 1
+    mcp_service.clear_tool_cache()
 
 
 async def test_list_tools_dispatches_sse(monkeypatch):

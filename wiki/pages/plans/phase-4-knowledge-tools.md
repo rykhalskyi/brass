@@ -61,7 +61,7 @@ ragatool 8002 and the pullini stdio tool surface.
 
 ## Milestones
 
-### 4.1 — Skill injection (finish Phase 2's skill work)
+### 4.1 — Skill injection (finish Phase 2's skill work — pending)
 
 - Inject `bundle.skills` bodies into the system prompt with explicit delimiters
   (e.g. a `## Skills` section), preserving prompt-provider text.
@@ -85,14 +85,19 @@ ragatool 8002 and the pullini stdio tool surface.
 - Tests: fake stdio server end-to-end, `_to_tools` schema mapping, SSE dispatch,
   timeout and error wrapping.
 
-### 4.3 — Tool loop
+### 4.3 — Tool loop (implemented 2026-12-11)
 
-- Expose discovered tool schemas to the model via LiteLLM chat `tools`.
-- Execute `tools/call`, feed results back, loop up to
-  `execution.max_iterations` (validated today, not enforced).
-- Decide streaming: buffer tool turns, stream the final assistant answer; keep
-  the OpenAI chunk envelope + `data: [DONE]` (D-14).
-- Emit `tool_execution_*` lifecycle events to logs/Langfuse (D-14).
+- Discovered tools are namespaced `server__tool` and sent to LiteLLM as `tools`
+  with `tool_choice="auto"`.
+- `tools/call` results (or errors) are fed back to the model, bounded by
+  `execution.max_iterations` (`status: max_iterations` on the cap).
+- Tool discovery is cached per process; a broken server is skipped, not fatal.
+- `tool_execution_started/completed/failed` lifecycle events go to logs/Langfuse.
+- Streaming: tool turns are buffered; the final answer is delivered as OpenAI
+  chunks (+ usage) and the usual `data: [DONE]`. Token-by-token streaming during
+  tool turns is deferred.
+- `general_assistant` now references `ragatool` + `pullini`; both servers are
+  enabled after in-cluster discovery.
 
 ### 4.4 — RAG via MCP + attribution
 
@@ -121,11 +126,12 @@ ragatool 8002 and the pullini stdio tool surface.
 ## Acceptance — definition of done
 
 - [ ] Skill bodies reach the model for cards that reference them.
-- [ ] Agents can discover tools from an enabled MCP server and call them.
-- [ ] The tool loop respects `max_iterations`, timeouts, and streaming contract.
+- [x] Agents can discover tools from an enabled MCP server and call them.
+- [x] The tool loop respects `max_iterations`, timeouts, and the SSE envelope
+      (token streaming during tool turns is deferred).
 - [ ] ragatool is reachable via MCP and RAG results carry source attribution.
 - [ ] Tool calls are authorized and audited (no secret leakage).
-- [ ] Lint, types, tests green.
+- [x] Lint, types, tests green.
 
 ## Risks & mitigations
 

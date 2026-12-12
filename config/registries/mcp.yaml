@@ -6,9 +6,9 @@
 #   PULLINI_MCP_TOKEN   — Pullini personal access token (prefix `pln_`); the
 #                         stdio connector reads it as PULLINI_TOKEN.
 #
-# Keep servers disabled until their credentials are applied and tool discovery
-# has been verified. RAG servers are just MCP servers exposing search/fetch tools,
-# so there is no separate RAG registry.
+# Both servers were enabled after in-cluster discovery passed (2026-12-11).
+# RAG servers are just MCP servers exposing search/fetch tools, so there is no
+# separate RAG registry.
 servers:
   ragatool:
     name: ragatool (RAG over MCP)
@@ -16,7 +16,7 @@ servers:
     transport: streamable-http
     # In-cluster service: 8002 = MCP streamable-http (8001 is SSE, 8000 is REST).
     endpoint: http://ragatool-backend.ragatool.svc.cluster.local:8002/mcp
-    enabled: false # flip on after RAGATOOL_MCP_TOKEN is set and discovery passes
+    enabled: true # discovery passed 2026-12-11
     auth:
       secret_ref: brass-mcp
       token_env: RAGATOOL_MCP_TOKEN
@@ -30,7 +30,7 @@ servers:
     args: []
     env:
       PULLINI_URL: https://wiki.otakeessen.com
-    enabled: false # flip on after PULLINI_MCP_TOKEN is set and discovery passes
+    enabled: true # discovery passed 2026-12-11
     auth:
       secret_ref: brass-mcp
       token_env: PULLINI_MCP_TOKEN
