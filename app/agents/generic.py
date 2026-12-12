@@ -247,12 +247,23 @@ class GenericAgent:
                 messages=chat_messages,
                 tools=schemas,
                 tool_choice="auto",
+                parallel_tool_calls=False,
             )
             _merge_usage(usage, response.usage)
             message = response.choices[0].message
             tool_calls = list(getattr(message, "tool_calls", None) or [])
             if not tool_calls:
                 return message.content or "", "ok"
+            # Some models (e.g. llama.cpp templates) reject multiple tool calls in a
+            # single turn; keep only the first so history stays compatible.
+            if len(tool_calls) > 1:
+                emit_event(
+                    "tool_calls_truncated",
+                    agent_id=self.card.id,
+                    requested=len(tool_calls),
+                    executed=1,
+                )
+            tool_calls = tool_calls[:1]
             chat_messages.append(
                 cast(ChatCompletionMessageParam, _assistant_tool_message(message, tool_calls))
             )
