@@ -99,9 +99,10 @@ ragatool 8002 and the pullini stdio tool surface.
   to the model and emit `tool_execution_failed`.
 - Tool discovery is cached per process; a broken server is skipped, not fatal.
 - `tool_execution_started/completed/failed` lifecycle events go to logs/Langfuse.
-- Streaming: tool turns are buffered; nothing is emitted before the first
-  successful upstream call (preserves the 502-before-first-frame behaviour), then
-  content, a stop frame and usage. Token streaming during tool turns is deferred.
+- Streaming: the final answer streams token-by-token as it is generated; tool-call
+  turns are buffered and executed, and nothing is emitted before the first
+  successful upstream call (preserves the 502-before-first-frame behaviour). A
+  stop frame and usage follow the final answer.
 - The system prompt gets a dynamic `## Tools` section (servers + namespaced tool
   names) so the model knows it can call them.
 - `general_assistant` and `infrastructure_expert` both reference `ragatool` +
@@ -135,8 +136,8 @@ ragatool 8002 and the pullini stdio tool surface.
 
 - [ ] Skill bodies reach the model for cards that reference them.
 - [x] Agents can discover tools from an enabled MCP server and call them.
-- [x] The tool loop respects `max_iterations`, timeouts, and the SSE envelope
-      (token streaming during tool turns is deferred).
+- [x] The tool loop respects `max_iterations`, timeouts, and the SSE envelope,
+      streaming the final answer token-by-token.
 - [ ] ragatool is reachable via MCP and RAG results carry source attribution.
 - [ ] Tool calls are authorized and audited (no secret leakage).
 - [x] Lint, types, tests green.
@@ -147,9 +148,10 @@ ragatool 8002 and the pullini stdio tool surface.
   tokens come from the `brass-mcp` Secret.
 - **Tool-calling reliability** → model supports tools, but validate multi-step
   loops and cap iterations; degrade to plain chat on tool errors.
-- **Buffered tool streaming** → tool turns delay the first content frame; a long
-  loop could approach proxy timeouts. Accepted for now (early failure still 502);
-  revisit heartbeats/token streaming.
+- **Buffered tool turns** → model deliberation before a tool call delays the first
+  content frame; a long loop could approach proxy timeouts. Tool-call turns stay
+  buffered (no raw tool payloads on the SSE channel); the final answer streams
+  token-by-token.
 - **Session per call** → each `tools/call` opens a new MCP session (stdio spawns
   `pullini-mcp` per call). Acceptable for MVP; persistent sessions later.
 - **Startup is fail-closed** → disabling a server referenced by an agent card
@@ -158,8 +160,8 @@ ragatool 8002 and the pullini stdio tool surface.
   request pays the discovery + stdio spawn.
 - **Streaming status** → `max_iterations` is not surfaced in the streaming status
   (the runtime hardcodes `ok`); logs still show it.
-- **Tool-call streaming** → buffer tool turns; never leak raw tool payloads to
-  the SSE client (D-14).
+- **Tool-call streaming** → buffer tool-call turns and their deltas; stream only
+  assistant content tokens; never leak raw tool payloads to the SSE client (D-14).
 - **Security** → least-privilege tool sets per agent, authz before execution,
   argument/result redaction in logs.
 - **Scope creep into 3-C** → no multi-agent workflow composition here; keep the

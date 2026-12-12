@@ -48,7 +48,37 @@ class _Completions:
 
     async def create(self, **kwargs):
         self.calls.append(kwargs)
-        return self._responses.pop(0)
+        response = self._responses.pop(0)
+        if kwargs.get("stream"):
+            return _response_stream(response)
+        return response
+
+
+async def _response_stream(response):
+    message = response.choices[0].message
+    tool_calls = list(getattr(message, "tool_calls", None) or [])
+    if tool_calls:
+        deltas = [
+            {
+                "index": index,
+                "id": tool_call.id,
+                "type": tool_call.type,
+                "function": {
+                    "name": tool_call.function.name,
+                    "arguments": tool_call.function.arguments,
+                },
+            }
+            for index, tool_call in enumerate(tool_calls)
+        ]
+        chunk = {"choices": [{"index": 0, "delta": {"tool_calls": deltas}}]}
+        yield SimpleNamespace(model_dump=lambda chunk=chunk: chunk)
+    elif message.content is not None:
+        for char in message.content:
+            chunk = {"choices": [{"index": 0, "delta": {"content": char}}]}
+            yield SimpleNamespace(model_dump=lambda chunk=chunk: chunk)
+    if response.usage:
+        usage_chunk = {"choices": [], "usage": response.usage}
+        yield SimpleNamespace(model_dump=lambda chunk=usage_chunk: chunk)
 
 
 class _Client:
@@ -261,7 +291,7 @@ async def test_dict_arguments_are_reported_as_invalid():
 
 
 @pytest.mark.asyncio
-async def test_streaming_tool_loop_emits_content_stop_and_usage():
+async def test_streaming_tool_loop_streams_content_then_stop_and_usage():
     agent = _agent(
         [
             _response(tool_calls=[_tool_call()]),
@@ -274,14 +304,51 @@ async def test_streaming_tool_loop_emits_content_stop_and_usage():
 
     with (
         patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
-        patch("app.agents.generic.call_tool", AsyncMock(return_value=McpToolResult("42"))),
+        patch("app.agents.generic.call_tool", AsyncMock(return_value=McpToolResult("42"))) as call,
     ):
         frames = [frame async for frame in agent.astream_chunks([])]
 
-    assert frames[0]["choices"][0]["delta"]["content"] == "Final answer"
-    assert frames[1]["choices"][0]["finish_reason"] == "stop"
-    assert frames[2]["choices"] == []
-    assert frames[2]["usage"]["completion_tokens"] == 3
+    content_frames = [
+        frame
+        for frame in frames
+        if frame["choices"] and frame["choices"][0]["delta"].get("content")
+    ]
+    assert "".join(frame["choices"][0]["delta"]["content"] for frame in content_frames) == (
+        "Final answer"
+    )
+    # Content arrives token by token, not as one buffered frame.
+    assert len(content_frames) == len("Final answer")
+    assert frames[-2]["choices"][0]["finish_reason"] == "stop"
+    assert frames[-1]["choices"] == []
+    assert frames[-1]["usage"]["completion_tokens"] == 3
+    call.assert_awaited_once_with(_server(), "ping", {})
+
+
+@pytest.mark.asyncio
+async def test_streaming_truncates_parallel_tool_calls():
+    agent = _agent(
+        [
+            _response(
+                tool_calls=[
+                    _tool_call(call_id="call-1"),
+                    _tool_call(call_id="call-2"),
+                ]
+            ),
+            _response(content="done"),
+        ]
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch("app.agents.generic.call_tool", AsyncMock(return_value=McpToolResult("42"))) as call,
+    ):
+        [frame async for frame in agent.astream_chunks([])]
+
+    assert call.await_count == 1
+    assert agent._client.chat.completions.calls[0]["parallel_tool_calls"] is False
+    followup = agent._client.chat.completions.calls[1]["messages"]
+    assistant = next(message for message in followup if message["role"] == "assistant")
+    assert [tool_call["id"] for tool_call in assistant["tool_calls"]] == ["call-1"]
 
 
 @pytest.mark.asyncio
