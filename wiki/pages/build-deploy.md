@@ -136,7 +136,9 @@ python scripts/mcp_discover.py ragatool pullini
 Locally: `uv run --extra pullini python scripts/mcp_discover.py ragatool pullini`.
 
 Both servers are enabled after in-cluster discovery passed (2026-12-11).
-`general_assistant` references both and runs the bounded tool loop.
+`general_assistant` and `infrastructure_expert` both reference ragatool +
+pullini. Agents with tools get a `## Tools` section in the system
+prompt and run the bounded tool loop.
 
 ## Open WebUI integration
 

@@ -165,7 +165,7 @@ async def test_graph_resolves_agent_resources_into_bundle():
     assert factory.last_bundle is not None
     assert factory.last_bundle.agent_id == "infrastructure_expert"
     assert [skill.id for skill in factory.last_bundle.skills] == ["k8s-triage"]
-    assert factory.last_bundle.mcp == []
+    assert [server.id for server in factory.last_bundle.mcp] == ["ragatool", "pullini"]
     assert factory.last_bundle.prompt
     assert factory.last_bundle.model
 
