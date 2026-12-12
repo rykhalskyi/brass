@@ -36,7 +36,8 @@ model:
   name: llama3.2-3b-cpp
 
 resources:
-  mcp: []
+  mcp:
+    - ragatool
   skills:
     - k8s-triage
 

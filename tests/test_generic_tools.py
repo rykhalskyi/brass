@@ -110,6 +110,9 @@ async def test_run_executes_tool_then_returns_final_answer():
 
     calls = agent._client.chat.completions.calls
     assert calls[0]["tools"][0]["function"]["name"] == "ragatool__ping"
+    system_prompt = calls[0]["messages"][0]["content"]
+    assert "## Tools" in system_prompt
+    assert "ragatool__ping" in system_prompt
     followup = calls[1]["messages"]
     assert followup[-2]["role"] == "assistant"
     assert followup[-2]["tool_calls"][0]["id"] == "call-1"
@@ -163,7 +166,8 @@ async def test_run_stops_at_iteration_limit_with_final_synthesis():
     assert result["output"] == "Synthesized from the last result."
     final_call = agent._client.chat.completions.calls[-1]
     assert final_call.get("tools") is None
-    assert final_call["messages"][-1]["content"] == "42"
+    assert final_call["messages"][-1]["role"] == "system"
+    assert any(message.get("content") == "42" for message in final_call["messages"])
 
 
 @pytest.mark.asyncio

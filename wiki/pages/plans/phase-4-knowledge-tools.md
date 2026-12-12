@@ -102,8 +102,10 @@ ragatool 8002 and the pullini stdio tool surface.
 - Streaming: tool turns are buffered; nothing is emitted before the first
   successful upstream call (preserves the 502-before-first-frame behaviour), then
   content, a stop frame and usage. Token streaming during tool turns is deferred.
-- `general_assistant` now references `ragatool` + `pullini`; both servers are
-  enabled after in-cluster discovery.
+- The system prompt gets a dynamic `## Tools` section (servers + namespaced tool
+  names) so the model knows it can call them.
+- `general_assistant` references `ragatool` + `pullini`; `infrastructure_expert`
+  references `ragatool`. Both servers are enabled after in-cluster discovery.
 
 ### 4.4 — RAG via MCP + attribution
 

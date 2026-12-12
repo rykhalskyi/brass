@@ -111,10 +111,36 @@ class GenericAgent:
             return self.bundle.model
         return self.card.model.name or get_settings().default_model
 
-    def _chat_messages(self, messages: list[dict[str, Any]]) -> list[ChatCompletionMessageParam]:
+    def _tool_system_section(self, bindings: list[_ToolBinding]) -> str:
+        servers = sorted({binding.server.id for binding in bindings})
+        names = ", ".join(binding.name for binding in bindings)
+        return "\n".join(
+            [
+                "## Tools",
+                "You have external MCP tools available through function calling.",
+                f"Servers: {', '.join(servers)}. Tool names are `<server>__<tool>`.",
+                f"Available tools: {names}",
+                "Use a tool when the request needs external or current data (for example "
+                "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
+                "you do not have access to these tools.",
+            ]
+        )
+
+    def _chat_messages(
+        self,
+        messages: list[dict[str, Any]],
+        tool_bindings: list[_ToolBinding] | None = None,
+    ) -> list[ChatCompletionMessageParam]:
         base = cast(list[ChatCompletionMessageParam], list(messages))
-        if self._system_prompt:
-            return [{"role": "system", "content": self._system_prompt}, *base]
+        system = self._system_prompt
+        if tool_bindings:
+            system = (
+                f"{system}\n\n{self._tool_system_section(tool_bindings)}"
+                if system
+                else (self._tool_system_section(tool_bindings))
+            )
+        if system:
+            return [{"role": "system", "content": system}, *base]
         return base
 
     def _has_tools(self) -> bool:
@@ -192,7 +218,7 @@ class GenericAgent:
     async def _run_with_tools(
         self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
     ) -> dict[str, Any]:
-        chat_messages = self._chat_messages(messages)
+        chat_messages = self._chat_messages(messages, bindings)
         usage: dict[str, int] = {}
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
@@ -239,6 +265,15 @@ class GenericAgent:
                 )
         # Budget exhausted: one final call without tools so the last tool result
         # still reaches the model.
+        chat_messages.append(
+            cast(
+                ChatCompletionMessageParam,
+                {
+                    "role": "system",
+                    "content": "Tool budget exhausted. Answer using the tool results above.",
+                },
+            )
+        )
         response = await self._client.chat.completions.create(
             model=self._model(),
             messages=chat_messages,
