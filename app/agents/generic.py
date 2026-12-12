@@ -10,6 +10,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, cast
 
 from openai import AsyncOpenAI, AsyncStream
@@ -360,9 +361,10 @@ class GenericAgent:
     async def astream_chunks(self, messages: list[dict[str, Any]]):
         """Yield raw OpenAI chunks (SSE, D-14).
 
-        The plain path forwards upstream chunks unchanged. The tool path buffers
-        tool turns, then emits content, a stop frame and usage. Nothing is emitted
-        before the first upstream call, so an early failure still yields a 502.
+        The plain path forwards upstream chunks unchanged. The tool path streams
+        the model's answer tokens as they arrive, buffering only the tool-call
+        turns, then emits a stop frame and usage. Nothing is emitted before the
+        first upstream call, so an early failure still yields a 502.
         """
         if not self._has_tools():
             async for chunk in self._astream_plain(messages):
@@ -373,11 +375,130 @@ class GenericAgent:
             async for chunk in self._astream_plain(messages):
                 yield chunk
             return
-        result = await self._run_with_tools(messages, bindings)
-        yield _content_chunk(self.card, result["output"])
-        yield _stop_chunk(self.card)
-        if result["usage"]:
-            yield _usage_chunk(self.card, result["usage"])
+        async for chunk in self._astream_with_tools(messages, bindings):
+            yield chunk
+
+    async def _astream_with_tools(
+        self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
+    ):
+        chat_messages = self._chat_messages(messages, bindings)
+        schemas = self._tool_schemas(bindings)
+        by_name = {binding.name: binding for binding in bindings}
+        usage: dict[str, int] = {}
+        max_steps = max(1, self.card.execution.max_iterations)
+        with generation(
+            "litellm.chat", model=self._model(), input=chat_messages
+        ) as generation_span:
+            output_parts: list[str] = []
+            for _ in range(max_steps):
+                sink: dict[str, Any] = {}
+                content_parts: list[str] = []
+                async for content in self._astream_turn(
+                    chat_messages, tools=schemas, sink=sink
+                ):
+                    content_parts.append(content)
+                    output_parts.append(content)
+                    yield _content_chunk(self.card, content)
+                _merge_usage(usage, sink.get("usage"))
+                tool_calls = sink.get("tool_calls") or []
+                if not tool_calls:
+                    generation_span.update(
+                        output="".join(output_parts), usage_details=_usage_details(usage)
+                    )
+                    yield _stop_chunk(self.card)
+                    if usage:
+                        yield _usage_chunk(self.card, usage)
+                    return
+                if len(tool_calls) > 1:
+                    emit_event(
+                        "tool_calls_truncated",
+                        agent_id=self.card.id,
+                        requested=len(tool_calls),
+                        executed=1,
+                    )
+                tool_calls = tool_calls[:1]
+                chat_messages.append(
+                    cast(
+                        ChatCompletionMessageParam,
+                        _assistant_tool_message(
+                            SimpleNamespace(content="".join(content_parts) or None),
+                            tool_calls,
+                        ),
+                    )
+                )
+                for tool_call in tool_calls:
+                    chat_messages.append(
+                        cast(
+                            ChatCompletionMessageParam,
+                            await self._execute_tool_call(tool_call, by_name),
+                        )
+                    )
+            # Budget exhausted: stream one final answer without tools.
+            chat_messages.append(
+                cast(
+                    ChatCompletionMessageParam,
+                    {
+                        "role": "system",
+                        "content": "Tool budget exhausted. Answer using the tool results above.",
+                    },
+                )
+            )
+            sink = {}
+            async for content in self._astream_turn(chat_messages, tools=None, sink=sink):
+                output_parts.append(content)
+                yield _content_chunk(self.card, content)
+            _merge_usage(usage, sink.get("usage"))
+            generation_span.update(
+                output="".join(output_parts), usage_details=_usage_details(usage)
+            )
+            yield _stop_chunk(self.card)
+            if usage:
+                yield _usage_chunk(self.card, usage)
+
+    async def _astream_turn(
+        self,
+        chat_messages: list[ChatCompletionMessageParam],
+        *,
+        tools: list[ChatCompletionFunctionToolParam] | None,
+        sink: dict[str, Any],
+    ):
+        """Stream one completion, yielding content tokens and filling ``sink``.
+
+        ``sink["tool_calls"]`` and ``sink["usage"]`` are populated from the
+        streamed deltas so the caller can decide whether to run tools or finish.
+        """
+        kwargs: dict[str, Any] = {
+            "model": self._model(),
+            "messages": chat_messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if tools is not None:
+            kwargs.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
+        stream = cast(
+            AsyncStream[ChatCompletionChunk],
+            await self._client.chat.completions.create(**kwargs),
+        )
+        tool_call_deltas: dict[int, dict[str, Any]] = {}
+        try:
+            async for chunk in stream:
+                data = chunk.model_dump()
+                if data.get("usage"):
+                    sink["usage"] = data["usage"]
+                choices = data.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                for tool_delta in delta.get("tool_calls") or []:
+                    _merge_tool_call_delta(tool_call_deltas, tool_delta)
+                content = delta.get("content")
+                if content:
+                    yield content
+        finally:
+            sink["tool_calls"] = _tool_calls_from_deltas(tool_call_deltas)
+            close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+            if close is not None:
+                await close()
 
     async def _astream_plain(self, messages: list[dict[str, Any]]):
         chat_messages = self._chat_messages(messages)
@@ -421,6 +542,40 @@ class GenericAgent:
                     else None
                 ),
             )
+
+
+def _merge_tool_call_delta(
+    acc: dict[int, dict[str, Any]], delta: dict[str, Any]
+) -> None:
+    """Fold one streamed ``tool_calls`` delta into the per-index accumulator."""
+    index = delta.get("index", 0)
+    slot = acc.setdefault(
+        index,
+        {"id": None, "type": "function", "function": {"name": "", "arguments": ""}},
+    )
+    if delta.get("id"):
+        slot["id"] = delta["id"]
+    if delta.get("type"):
+        slot["type"] = delta["type"]
+    function = delta.get("function") or {}
+    if function.get("name"):
+        slot["function"]["name"] = function["name"]
+    if function.get("arguments"):
+        slot["function"]["arguments"] += function["arguments"]
+
+
+def _tool_calls_from_deltas(acc: dict[int, dict[str, Any]]) -> list[Any]:
+    return [
+        SimpleNamespace(
+            id=slot["id"],
+            type=slot["type"],
+            function=SimpleNamespace(
+                name=slot["function"]["name"],
+                arguments=slot["function"]["arguments"],
+            ),
+        )
+        for _, slot in sorted(acc.items())
+    ]
 
 
 def _assistant_tool_message(message: Any, tool_calls: list[Any]) -> dict[str, Any]:
