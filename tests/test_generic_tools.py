@@ -120,7 +120,7 @@ async def test_run_executes_tool_then_returns_final_answer():
 
 
 @pytest.mark.asyncio
-async def test_parallel_tool_calls_are_all_executed():
+async def test_parallel_tool_calls_are_serialized_to_one():
     agent = _agent(
         [
             _response(
@@ -139,10 +139,14 @@ async def test_parallel_tool_calls_are_all_executed():
     ):
         await agent.run([{"role": "user", "content": "ping"}])
 
-    assert call.await_count == 2
+    assert call.await_count == 1
+    first_call = agent._client.chat.completions.calls[0]
+    assert first_call["parallel_tool_calls"] is False
     followup = agent._client.chat.completions.calls[1]["messages"]
+    assistant = next(message for message in followup if message["role"] == "assistant")
+    assert [tool_call["id"] for tool_call in assistant["tool_calls"]] == ["call-1"]
     tool_messages = [message for message in followup if message["role"] == "tool"]
-    assert [message["tool_call_id"] for message in tool_messages] == ["call-1", "call-2"]
+    assert [message["tool_call_id"] for message in tool_messages] == ["call-1"]
 
 
 @pytest.mark.asyncio
