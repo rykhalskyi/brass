@@ -104,8 +104,8 @@ ragatool 8002 and the pullini stdio tool surface.
   content, a stop frame and usage. Token streaming during tool turns is deferred.
 - The system prompt gets a dynamic `## Tools` section (servers + namespaced tool
   names) so the model knows it can call them.
-- `general_assistant` references `ragatool` + `pullini`; `infrastructure_expert`
-  references `ragatool`. Both servers are enabled after in-cluster discovery.
+- `general_assistant` and `infrastructure_expert` both reference `ragatool` +
+  `pullini`. Both servers are enabled after in-cluster discovery.
 
 ### 4.4 — RAG via MCP + attribution
 

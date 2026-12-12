@@ -38,6 +38,7 @@ model:
 resources:
   mcp:
     - ragatool
+    - pullini
   skills:
     - k8s-triage
 
