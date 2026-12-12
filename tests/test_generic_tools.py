@@ -1,9 +1,10 @@
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.agents.generic import GenericAgent
+from app.agents.generic import GenericAgent, _expose_name
 from app.agents.registry import AgentCard, Execution
 from app.agents.resolver import ResourceBundle
 from app.registries.mcp_registry import McpServer
@@ -19,15 +20,15 @@ def _server() -> McpServer:
     )
 
 
-def _tool() -> McpTool:
+def _tool(name: str = "ping") -> McpTool:
     return McpTool(
-        name="ping",
+        name=name,
         description="Ping",
         input_schema={"type": "object", "properties": {}},
     )
 
 
-def _tool_call(name: str = "ragatool__ping", arguments: str = "{}", call_id: str = "call-1"):
+def _tool_call(name: str = "ragatool__ping", arguments="{}", call_id: str = "call-1"):
     return SimpleNamespace(
         id=call_id,
         type="function",
@@ -70,6 +71,14 @@ def _agent(responses, max_iterations: int = 3) -> GenericAgent:
     return GenericAgent(card, _Client(responses), bundle)
 
 
+def test_expose_name_sanitizes_and_caps():
+    used: set[str] = set()
+    name = _expose_name("srv", "a.b/c " + "x" * 80, used)
+
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
+    assert used == {name}
+
+
 @pytest.mark.asyncio
 async def test_run_executes_tool_then_returns_final_answer():
     agent = _agent(
@@ -108,9 +117,39 @@ async def test_run_executes_tool_then_returns_final_answer():
 
 
 @pytest.mark.asyncio
-async def test_run_stops_at_iteration_limit():
+async def test_parallel_tool_calls_are_all_executed():
     agent = _agent(
-        [_response(tool_calls=[_tool_call(call_id=f"call-{i}")]) for i in range(3)],
+        [
+            _response(
+                tool_calls=[
+                    _tool_call(call_id="call-1"),
+                    _tool_call(call_id="call-2"),
+                ]
+            ),
+            _response(content="done"),
+        ]
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch("app.agents.generic.call_tool", AsyncMock(return_value=McpToolResult("42"))) as call,
+    ):
+        await agent.run([{"role": "user", "content": "ping"}])
+
+    assert call.await_count == 2
+    followup = agent._client.chat.completions.calls[1]["messages"]
+    tool_messages = [message for message in followup if message["role"] == "tool"]
+    assert [message["tool_call_id"] for message in tool_messages] == ["call-1", "call-2"]
+
+
+@pytest.mark.asyncio
+async def test_run_stops_at_iteration_limit_with_final_synthesis():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(call_id="call-1")]),
+            _response(tool_calls=[_tool_call(call_id="call-2")]),
+            _response(content="Synthesized from the last result."),
+        ],
         max_iterations=2,
     )
 
@@ -121,7 +160,10 @@ async def test_run_stops_at_iteration_limit():
         result = await agent.run([{"role": "user", "content": "ping"}])
 
     assert result["status"] == "max_iterations"
-    assert result["output"] == "Reached the tool iteration limit."
+    assert result["output"] == "Synthesized from the last result."
+    final_call = agent._client.chat.completions.calls[-1]
+    assert final_call.get("tools") is None
+    assert final_call["messages"][-1]["content"] == "42"
 
 
 @pytest.mark.asyncio
@@ -149,7 +191,69 @@ async def test_tool_errors_are_returned_to_the_model():
 
 
 @pytest.mark.asyncio
-async def test_streaming_tool_loop_emits_final_content_and_usage():
+async def test_tool_is_error_result_is_marked():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call()]),
+            _response(content="ok"),
+        ]
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("bad input", is_error=True)),
+        ),
+    ):
+        await agent.run([{"role": "user", "content": "ping"}])
+
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert tool_message["content"] == "ERROR: bad input"
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_is_reported_to_the_model():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__nope")]),
+            _response(content="ok"),
+        ]
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch("app.agents.generic.call_tool", AsyncMock()) as call,
+    ):
+        await agent.run([{"role": "user", "content": "ping"}])
+
+    call.assert_not_awaited()
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert "unknown tool" in tool_message["content"]
+
+
+@pytest.mark.asyncio
+async def test_dict_arguments_are_reported_as_invalid():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(arguments={"namespace": "default"})]),
+            _response(content="ok"),
+        ]
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch("app.agents.generic.call_tool", AsyncMock()) as call,
+    ):
+        await agent.run([{"role": "user", "content": "ping"}])
+
+    call.assert_not_awaited()
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert "invalid arguments" in tool_message["content"]
+
+
+@pytest.mark.asyncio
+async def test_streaming_tool_loop_emits_content_stop_and_usage():
     agent = _agent(
         [
             _response(tool_calls=[_tool_call()]),
@@ -167,8 +271,9 @@ async def test_streaming_tool_loop_emits_final_content_and_usage():
         frames = [frame async for frame in agent.astream_chunks([])]
 
     assert frames[0]["choices"][0]["delta"]["content"] == "Final answer"
-    assert frames[1]["choices"] == []
-    assert frames[1]["usage"]["completion_tokens"] == 3
+    assert frames[1]["choices"][0]["finish_reason"] == "stop"
+    assert frames[2]["choices"] == []
+    assert frames[2]["usage"]["completion_tokens"] == 3
 
 
 @pytest.mark.asyncio

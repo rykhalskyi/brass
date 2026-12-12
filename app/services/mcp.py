@@ -19,6 +19,7 @@ from ..registries.mcp_registry import McpServer
 
 _DISCOVERY_TIMEOUT_SECONDS = 30.0
 _CALL_TIMEOUT_SECONDS = 60.0
+_MAX_RESULT_CHARS = 20_000
 
 
 class McpError(RuntimeError):
@@ -235,10 +236,15 @@ def _format_result(result: Any) -> McpToolResult:
         text = getattr(block, "text", None)
         if text is not None:
             parts.append(text)
-        else:
-            parts.append(json.dumps(block.model_dump(), default=str))
+            continue
+        kind = getattr(block, "type", type(block).__name__)
+        mime = getattr(block, "mime_type", None) or getattr(block, "mimeType", None)
+        detail = f"{kind}, {mime}" if mime else str(kind)
+        parts.append(f"[{detail} content omitted]")
     if not parts and getattr(result, "structured_content", None):
         parts.append(json.dumps(result.structured_content, default=str))
-    return McpToolResult(
-        text="\n".join(part for part in parts if part), is_error=bool(result.is_error)
-    )
+    text = "\n".join(part for part in parts if part)
+    if len(text) > _MAX_RESULT_CHARS:
+        over = len(text) - _MAX_RESULT_CHARS
+        text = f"{text[:_MAX_RESULT_CHARS]}\n... [truncated {over} chars]"
+    return McpToolResult(text=text, is_error=bool(result.is_error))

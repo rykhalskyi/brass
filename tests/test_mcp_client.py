@@ -9,6 +9,7 @@ from app.registries.mcp_registry import AuthRef, McpServer
 from app.services import mcp as mcp_service
 from app.services.mcp import (
     McpError,
+    _format_result,
     _to_tools,
     call_tool,
     list_tools,
@@ -54,6 +55,22 @@ def test_stdio_env_injects_token():
 def test_stdio_env_without_token_is_declared_env_only():
     server = _server(transport="stdio", command="x", env={"A": "b"})
     assert stdio_env(server, None) == {"A": "b"}
+
+
+def test_format_result_truncates_long_text():
+    result = types.CallToolResult(content=[types.TextContent(type="text", text="x" * 25_000)])
+    formatted = _format_result(result)
+    assert "truncated" in formatted.text
+    assert len(formatted.text) < 25_000
+
+
+def test_format_result_omits_binary_content():
+    result = types.CallToolResult(
+        content=[types.ImageContent(type="image", data="A" * 1000, mime_type="image/png")]
+    )
+    formatted = _format_result(result)
+    assert "content omitted" in formatted.text
+    assert "AAAA" not in formatted.text
 
 
 def test_to_tools_reads_snake_case_input_schema():

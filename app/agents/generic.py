@@ -5,8 +5,10 @@ call them, feed results back, and stream only the final answer. Agents without
 tools keep the previous single-call behaviour.
 """
 
+import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -60,6 +62,25 @@ class _ToolBinding:
     name: str  # namespaced function name exposed to the model
 
 
+_TOOL_NAME_INVALID = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _expose_name(server_id: str, tool_name: str, used: set[str]) -> str:
+    """OpenAI-safe, <=64-char, unique function name for an MCP tool."""
+    raw = f"{server_id}__{tool_name}"
+    safe = _TOOL_NAME_INVALID.sub("_", raw) or "tool"
+    if len(safe) > 64:
+        safe = f"{safe[:55]}_{hashlib.sha1(raw.encode()).hexdigest()[:8]}"
+    candidate = safe
+    index = 1
+    while candidate in used:
+        suffix = f"_{index}"
+        candidate = f"{safe[: 64 - len(suffix)]}{suffix}"
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
 class GenericAgent:
     def __init__(
         self,
@@ -103,10 +124,13 @@ class GenericAgent:
         if self._tool_bindings is not None:
             return self._tool_bindings
         bindings: list[_ToolBinding] = []
+        used: set[str] = set()
+        failed = False
         for server in self.bundle.mcp if self.bundle else []:
             try:
                 tools = await list_tools_cached(server)
             except Exception as exc:  # noqa: BLE001 - isolation: skip broken servers
+                failed = True
                 logger.warning("MCP discovery failed for %s: %s", server.id, exc)
                 emit_event(
                     "tool_discovery_failed",
@@ -116,9 +140,11 @@ class GenericAgent:
                 )
                 continue
             bindings.extend(
-                _ToolBinding(server, tool, f"{server.id}__{tool.name}") for tool in tools
+                _ToolBinding(server, tool, _expose_name(server.id, tool.name, used))
+                for tool in tools
             )
-        self._tool_bindings = bindings
+        if bindings or not failed:
+            self._tool_bindings = bindings
         return bindings
 
     def _tool_schemas(self, bindings: list[_ToolBinding]) -> list[ChatCompletionFunctionToolParam]:
@@ -211,7 +237,15 @@ class GenericAgent:
                         await self._execute_tool_call(tool_call, by_name),
                     )
                 )
-        return "Reached the tool iteration limit.", "max_iterations"
+        # Budget exhausted: one final call without tools so the last tool result
+        # still reaches the model.
+        response = await self._client.chat.completions.create(
+            model=self._model(),
+            messages=chat_messages,
+        )
+        _merge_usage(usage, response.usage)
+        output = response.choices[0].message.content or "Reached the tool iteration limit."
+        return output, "max_iterations"
 
     async def _execute_tool_call(
         self, tool_call: Any, by_name: dict[str, _ToolBinding]
@@ -220,13 +254,27 @@ class GenericAgent:
         call_id = getattr(tool_call, "id", None)
         binding = by_name.get(name)
         if binding is None:
+            emit_event(
+                "tool_execution_failed",
+                agent_id=self.card.id,
+                tool=name,
+                reason="unknown_tool",
+            )
             return _tool_message(call_id, f"Tool error: unknown tool {name!r}.")
 
         try:
             arguments = json.loads(tool_call.function.arguments or "{}")
             if not isinstance(arguments, dict):
                 raise ValueError("arguments must be a JSON object")
-        except (json.JSONDecodeError, ValueError) as exc:
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            emit_event(
+                "tool_execution_failed",
+                agent_id=self.card.id,
+                server=binding.server.id,
+                tool=binding.tool.name,
+                reason="invalid_arguments",
+                error=str(exc),
+            )
             return _tool_message(call_id, f"Tool error: invalid arguments: {exc}")
 
         emit_event(
@@ -254,7 +302,8 @@ class GenericAgent:
             tool=binding.tool.name,
             status="error" if result.is_error else "ok",
         )
-        return _tool_message(call_id, result.text)
+        text = f"ERROR: {result.text}" if result.is_error else result.text
+        return _tool_message(call_id, text)
 
     async def astream(self, messages: list[dict[str, Any]]):
         async for chunk in self.astream_chunks(messages):
@@ -263,7 +312,12 @@ class GenericAgent:
                 yield choices[0]["delta"]["content"]
 
     async def astream_chunks(self, messages: list[dict[str, Any]]):
-        """Yield raw OpenAI chunk dicts (forwarded unchanged over SSE, D-14)."""
+        """Yield raw OpenAI chunks (SSE, D-14).
+
+        The plain path forwards upstream chunks unchanged. The tool path buffers
+        tool turns, then emits content, a stop frame and usage. Nothing is emitted
+        before the first upstream call, so an early failure still yields a 502.
+        """
         if not self._has_tools():
             async for chunk in self._astream_plain(messages):
                 yield chunk
@@ -275,6 +329,7 @@ class GenericAgent:
             return
         result = await self._run_with_tools(messages, bindings)
         yield _content_chunk(self.card, result["output"])
+        yield _stop_chunk(self.card)
         if result["usage"]:
             yield _usage_chunk(self.card, result["usage"])
 
@@ -351,6 +406,14 @@ def _content_chunk(card: AgentCard, content: str) -> dict[str, Any]:
         "id": f"chatcmpl-{card.id}",
         "object": "chat.completion.chunk",
         "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+    }
+
+
+def _stop_chunk(card: AgentCard) -> dict[str, Any]:
+    return {
+        "id": f"chatcmpl-{card.id}",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
     }
 
 
