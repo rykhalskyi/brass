@@ -7,7 +7,15 @@ from mcp import types
 
 from app.registries.mcp_registry import AuthRef, McpServer
 from app.services import mcp as mcp_service
-from app.services.mcp import McpError, _to_tools, list_tools, resolve_token, stdio_env
+from app.services.mcp import (
+    McpError,
+    _format_result,
+    _to_tools,
+    call_tool,
+    list_tools,
+    resolve_token,
+    stdio_env,
+)
 
 
 def _server(**overrides) -> McpServer:
@@ -49,6 +57,22 @@ def test_stdio_env_without_token_is_declared_env_only():
     assert stdio_env(server, None) == {"A": "b"}
 
 
+def test_format_result_truncates_long_text():
+    result = types.CallToolResult(content=[types.TextContent(type="text", text="x" * 25_000)])
+    formatted = _format_result(result)
+    assert "truncated" in formatted.text
+    assert len(formatted.text) < 25_000
+
+
+def test_format_result_omits_binary_content():
+    result = types.CallToolResult(
+        content=[types.ImageContent(type="image", data="A" * 1000, mime_type="image/png")]
+    )
+    formatted = _format_result(result)
+    assert "content omitted" in formatted.text
+    assert "AAAA" not in formatted.text
+
+
 def test_to_tools_reads_snake_case_input_schema():
     result = types.ListToolsResult(
         tools=[
@@ -76,6 +100,39 @@ async def test_list_tools_over_stdio_against_fake_server():
 
     assert [tool.name for tool in tools] == ["ping"]
     assert isinstance(tools[0].input_schema, dict)
+
+
+async def test_call_tool_over_stdio_against_fake_server():
+    script = Path(__file__).with_name("fake_mcp_stdio_server.py")
+    server = _server(
+        transport="stdio",
+        command=sys.executable,
+        args=[str(script)],
+    )
+
+    result = await call_tool(server, "ping", {})
+
+    assert result.text == "pong"
+    assert result.is_error is False
+
+
+async def test_tool_cache_reuses_discovery(monkeypatch):
+    calls = 0
+
+    async def fake(server):
+        nonlocal calls
+        calls += 1
+        return []
+
+    mcp_service.clear_tool_cache()
+    monkeypatch.setattr(mcp_service, "list_tools", fake)
+    server = _server(transport="streamable-http", endpoint="http://example/mcp")
+
+    await mcp_service.list_tools_cached(server)
+    await mcp_service.list_tools_cached(server)
+
+    assert calls == 1
+    mcp_service.clear_tool_cache()
 
 
 async def test_list_tools_dispatches_sse(monkeypatch):

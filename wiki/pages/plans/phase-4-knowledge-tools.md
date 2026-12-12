@@ -61,7 +61,7 @@ ragatool 8002 and the pullini stdio tool surface.
 
 ## Milestones
 
-### 4.1 — Skill injection (finish Phase 2's skill work)
+### 4.1 — Skill injection (finish Phase 2's skill work — pending)
 
 - Inject `bundle.skills` bodies into the system prompt with explicit delimiters
   (e.g. a `## Skills` section), preserving prompt-provider text.
@@ -85,14 +85,25 @@ ragatool 8002 and the pullini stdio tool surface.
 - Tests: fake stdio server end-to-end, `_to_tools` schema mapping, SSE dispatch,
   timeout and error wrapping.
 
-### 4.3 — Tool loop
+### 4.3 — Tool loop (implemented 2026-12-11)
 
-- Expose discovered tool schemas to the model via LiteLLM chat `tools`.
-- Execute `tools/call`, feed results back, loop up to
-  `execution.max_iterations` (validated today, not enforced).
-- Decide streaming: buffer tool turns, stream the final assistant answer; keep
-  the OpenAI chunk envelope + `data: [DONE]` (D-14).
-- Emit `tool_execution_*` lifecycle events to logs/Langfuse (D-14).
+- Discovered tools are namespaced `server__tool`, sanitized to OpenAI's
+  `[A-Za-z0-9_-]{1,64}` and de-duplicated, then sent as `tools` with
+  `tool_choice="auto"`.
+- `tools/call` results (or errors) are fed back to the model, bounded by
+  `execution.max_iterations`. At the cap, one final no-tools call synthesizes an
+  answer from the last tool result (`status: max_iterations`).
+- Results are capped at 20k chars; non-text blocks become placeholders; MCP
+  `is_error` results are prefixed `ERROR:`.
+- Unknown tools and bad arguments (including dict-typed arguments) are returned
+  to the model and emit `tool_execution_failed`.
+- Tool discovery is cached per process; a broken server is skipped, not fatal.
+- `tool_execution_started/completed/failed` lifecycle events go to logs/Langfuse.
+- Streaming: tool turns are buffered; nothing is emitted before the first
+  successful upstream call (preserves the 502-before-first-frame behaviour), then
+  content, a stop frame and usage. Token streaming during tool turns is deferred.
+- `general_assistant` now references `ragatool` + `pullini`; both servers are
+  enabled after in-cluster discovery.
 
 ### 4.4 — RAG via MCP + attribution
 
@@ -121,18 +132,30 @@ ragatool 8002 and the pullini stdio tool surface.
 ## Acceptance — definition of done
 
 - [ ] Skill bodies reach the model for cards that reference them.
-- [ ] Agents can discover tools from an enabled MCP server and call them.
-- [ ] The tool loop respects `max_iterations`, timeouts, and streaming contract.
+- [x] Agents can discover tools from an enabled MCP server and call them.
+- [x] The tool loop respects `max_iterations`, timeouts, and the SSE envelope
+      (token streaming during tool turns is deferred).
 - [ ] ragatool is reachable via MCP and RAG results carry source attribution.
 - [ ] Tool calls are authorized and audited (no secret leakage).
-- [ ] Lint, types, tests green.
+- [x] Lint, types, tests green.
 
 ## Risks & mitigations
 
-- **No real server / auth** → start with a local mock MCP server; wire ragatool
-  when its MCP port + token are confirmed.
+- **No real server / auth** → resolved: ragatool/pullini verified in-cluster;
+  tokens come from the `brass-mcp` Secret.
 - **Tool-calling reliability** → model supports tools, but validate multi-step
   loops and cap iterations; degrade to plain chat on tool errors.
+- **Buffered tool streaming** → tool turns delay the first content frame; a long
+  loop could approach proxy timeouts. Accepted for now (early failure still 502);
+  revisit heartbeats/token streaming.
+- **Session per call** → each `tools/call` opens a new MCP session (stdio spawns
+  `pullini-mcp` per call). Acceptable for MVP; persistent sessions later.
+- **Startup is fail-closed** → disabling a server referenced by an agent card
+  prevents startup. Edit the card or keep the server declared.
+- **First-request discovery** → discovery is cached per process; the first tool
+  request pays the discovery + stdio spawn.
+- **Streaming status** → `max_iterations` is not surfaced in the streaming status
+  (the runtime hardcodes `ok`); logs still show it.
 - **Tool-call streaming** → buffer tool turns; never leak raw tool payloads to
   the SSE client (D-14).
 - **Security** → least-privilege tool sets per agent, authz before execution,
