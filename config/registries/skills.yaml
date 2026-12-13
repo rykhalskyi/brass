@@ -8,3 +8,15 @@ skills:
     enabled: true
     version: 1
     file: skills/k8s-triage.md
+  haiku:
+    name: Haiku
+    description: Use when the user asks for a haiku or a very short poem.
+    enabled: true
+    version: 1
+    file: skills/haiku.md
+  artefact:
+    name: Artefact Writer
+    description: Use when the user asks to create, save, or edit an artefact (a Markdown article built from the conversation) via Pullini.
+    enabled: true
+    version: 1
+    file: skills/artefact.md
