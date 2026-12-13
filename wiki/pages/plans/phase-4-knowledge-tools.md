@@ -76,6 +76,9 @@ ragatool 8002 and the pullini stdio tool surface.
   events are emitted.
 - Eager injection was replaced by this progressive-disclosure design because the
   local model has a 4K context window (D-33).
+- Tradeoff: skill-bearing agents always run one tool-enabled completion (skill
+  schema + loop) even when no skill is needed; accepted to keep always-on prompt
+  cost small on the 4K model.
 - Test: catalog present and body absent; `load_skill` returns the body to the
   model; unknown id is an error; second load is idempotent; MCP + skill coexist;
   oversized body truncated; the streaming path loads skills too.
@@ -173,6 +176,12 @@ ragatool 8002 and the pullini stdio tool surface.
   (the runtime hardcodes `ok`); logs still show it.
 - **Tool-call streaming** → buffer tool-call turns and their deltas; stream only
   assistant content tokens; never leak raw tool payloads to the SSE client (D-14).
+- **Tool-turn preamble** → content the model emits before calling a tool has
+  already reached the SSE client (only tool payloads are withheld). The prompt
+  asks for no narration; buffering would trade away token-by-token final answers.
+- **Skill-loading cost** → skill-bearing agents always make one tool-enabled
+  completion (skill schema + loop) even when no skill is needed; accepted for
+  progressive disclosure, revisit with preload/selection if latency shows.
 - **Security** → least-privilege tool sets per agent, authz before execution,
   argument/result redaction in logs.
 - **Scope creep into 3-C** → no multi-agent workflow composition here; keep the

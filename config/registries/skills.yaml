@@ -1,6 +1,6 @@
 # Skill registry (Phase 2, D-26). YAML metadata + a markdown body per skill.
-# MVP skills are instruction-only; the body is injected into the prompt when the
-# skill is selected. `file` is resolved relative to config/.
+# MVP skills are instruction-only; the body is loaded on demand through the
+# `brass__load_skill` tool (D-33). `file` is resolved relative to config/.
 skills:
   k8s-triage:
     name: Kubernetes Triage

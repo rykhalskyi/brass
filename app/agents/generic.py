@@ -1,8 +1,9 @@
 """Config-driven generic agent (`kind: generic`).
 
-Agents with MCP resources run a bounded tool loop: discover tools, let the model
-call them, feed results back, and stream only the final answer. Agents without
-tools keep the previous single-call behaviour.
+Agents with MCP resources or skills run a bounded tool loop: discover tools,
+let the model call them (skills load through the local `brass__load_skill` tool),
+feed results back, and stream the final answer. Agents with neither keep the
+previous single-call behaviour.
 """
 
 import hashlib
@@ -75,11 +76,12 @@ class _ToolBinding:
 _TOOL_NAME_INVALID = re.compile(r"[^A-Za-z0-9_-]+")
 
 
-def _skill_system_section(skills: list[Skill]) -> str:
+def _skill_system_section(skills: list[Skill], tool_name: str) -> str:
     lines = [
         "## Skills",
         "You have skills available on demand. Before answering a task a skill covers, "
-        "call `brass__load_skill` with the skill id to load its full instructions.",
+        f"call `{tool_name}` with the skill id to load its full instructions. "
+        "Call it directly without narrating the call.",
     ]
     for skill in skills:
         description = f" — {skill.description}" if skill.description else ""
@@ -87,10 +89,10 @@ def _skill_system_section(skills: list[Skill]) -> str:
     return "\n".join(lines)
 
 
-def _compose_system_prompt(prompt: str, skills: list[Skill]) -> str:
+def _compose_system_prompt(prompt: str, skills: list[Skill], skill_tool_name: str) -> str:
     if not skills:
         return prompt
-    section = _skill_system_section(skills)
+    section = _skill_system_section(skills, skill_tool_name)
     return f"{prompt}\n\n{section}" if prompt else section
 
 
@@ -131,8 +133,15 @@ class GenericAgent:
         skills = bundle.skills if bundle is not None else []
         self._skills_by_id = {skill.id: skill for skill in skills}
         self._loaded_skills: set[str] = set()
+        self._skill_tool_name: str | None = None
         if bundle is not None:
-            self._system_prompt = _compose_system_prompt(bundle.prompt, skills)
+            if skills:
+                self._skill_tool_name = _expose_name(_SKILL_SERVER_ID, _SKILL_TOOL, set())
+                self._system_prompt = _compose_system_prompt(
+                    bundle.prompt, skills, self._skill_tool_name
+                )
+            else:
+                self._system_prompt = bundle.prompt
             return
         with span(
             "prompt.resolve",
@@ -168,6 +177,7 @@ class GenericAgent:
                 "Use a tool when the request needs external or current data (for example "
                 "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
                 "you do not have access to these tools.",
+                "Call tools directly without narrating the call.",
             ]
         )
 
@@ -189,6 +199,8 @@ class GenericAgent:
         return bool(self.bundle is not None and (self.bundle.mcp or self.bundle.skills))
 
     def _skill_binding(self, skills: list[Skill], used: set[str]) -> _ToolBinding:
+        assert self._skill_tool_name is not None
+        used.add(self._skill_tool_name)
         tool = McpTool(
             name=_SKILL_TOOL,
             description="Load the full instructions for one of this agent's skills.",
@@ -200,8 +212,9 @@ class GenericAgent:
                 "required": ["id"],
             },
         )
-        name = _expose_name(_SKILL_SERVER_ID, _SKILL_TOOL, used)
-        return _ToolBinding(tool=tool, name=name, handler=self._load_skill)
+        return _ToolBinding(
+            tool=tool, name=self._skill_tool_name, handler=self._load_skill
+        )
 
     async def _load_skill(self, arguments: dict[str, Any]) -> McpToolResult:
         skill_id = arguments.get("id")
@@ -447,9 +460,12 @@ class GenericAgent:
         """Yield raw OpenAI chunks (SSE, D-14).
 
         The plain path forwards upstream chunks unchanged. The tool path streams
-        the model's answer tokens as they arrive, buffering only the tool-call
-        turns, then emits a stop frame and usage. Nothing is emitted before the
-        first upstream call, so an early failure still yields a 502.
+        assistant content tokens as they arrive, then emits a stop frame and
+        usage. Tool-call turns are buffered for history, but any content the
+        model emits before deciding to call a tool has already been streamed;
+        the prompt asks the model to call tools without narrating. Nothing is
+        emitted before the first upstream call, so an early failure still yields
+        a 502.
         """
         if not self._has_tools():
             async for chunk in self._astream_plain(messages):
