@@ -1,14 +1,16 @@
 """Config-driven generic agent (`kind: generic`).
 
-Agents with MCP resources run a bounded tool loop: discover tools, let the model
-call them, feed results back, and stream only the final answer. Agents without
-tools keep the previous single-call behaviour.
+Agents with MCP resources or skills run a bounded tool loop: discover tools,
+let the model call them (skills load through the local `brass__load_skill` tool),
+feed results back, and stream the final answer. Agents with neither keep the
+previous single-call behaviour.
 """
 
 import hashlib
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
@@ -22,8 +24,9 @@ from openai.types.chat import (
 
 from ..config import get_settings
 from ..registries.mcp_registry import McpServer
+from ..registries.skill_registry import Skill
 from ..services.langfuse import resolve_prompt
-from ..services.mcp import McpTool, call_tool, list_tools_cached
+from ..services.mcp import McpTool, McpToolResult, call_tool, list_tools_cached
 from ..services.tracing import generation, span
 from .registry import AgentCard
 from .resolver import ResourceBundle
@@ -32,6 +35,12 @@ from .runtime import emit_event
 logger = logging.getLogger(__name__)
 
 _EMPTY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
+
+# Skills are loaded on demand: the model sees a compact catalog and calls this
+# local tool to pull a body into context only when it needs it (D-33).
+_SKILL_SERVER_ID = "brass"
+_SKILL_TOOL = "load_skill"
+_MAX_SKILL_CHARS = 4_000
 
 
 def _usage_details(usage: Any) -> dict[str, int] | None:
@@ -58,12 +67,40 @@ def _merge_usage(total: dict[str, int], usage: Any) -> None:
 
 @dataclass(frozen=True)
 class _ToolBinding:
-    server: McpServer
     tool: McpTool
     name: str  # namespaced function name exposed to the model
+    server: McpServer | None = None
+    handler: Callable[[dict[str, Any]], Awaitable[McpToolResult]] | None = None
 
 
 _TOOL_NAME_INVALID = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _skill_system_section(skills: list[Skill], tool_name: str) -> str:
+    lines = [
+        "## Skills",
+        "You have skills available on demand. Before answering a task a skill covers, "
+        f"call `{tool_name}` with the skill id to load its full instructions. "
+        "Call it directly without narrating the call.",
+    ]
+    for skill in skills:
+        description = f" — {skill.description}" if skill.description else ""
+        lines.append(f"- `{skill.id}`{description}")
+    return "\n".join(lines)
+
+
+def _compose_system_prompt(prompt: str, skills: list[Skill], skill_tool_name: str) -> str:
+    if not skills:
+        return prompt
+    section = _skill_system_section(skills, skill_tool_name)
+    return f"{prompt}\n\n{section}" if prompt else section
+
+
+def _tool_event_fields(binding: _ToolBinding) -> dict[str, Any]:
+    fields: dict[str, Any] = {"tool": binding.tool.name}
+    if binding.server is not None:
+        fields["server"] = binding.server.id
+    return fields
 
 
 def _expose_name(server_id: str, tool_name: str, used: set[str]) -> str:
@@ -93,8 +130,18 @@ class GenericAgent:
         self._client = client
         self.bundle = bundle
         self._tool_bindings: list[_ToolBinding] | None = None
+        skills = bundle.skills if bundle is not None else []
+        self._skills_by_id = {skill.id: skill for skill in skills}
+        self._loaded_skills: set[str] = set()
+        self._skill_tool_name: str | None = None
         if bundle is not None:
-            self._system_prompt = bundle.prompt
+            if skills:
+                self._skill_tool_name = _expose_name(_SKILL_SERVER_ID, _SKILL_TOOL, set())
+                self._system_prompt = _compose_system_prompt(
+                    bundle.prompt, skills, self._skill_tool_name
+                )
+            else:
+                self._system_prompt = bundle.prompt
             return
         with span(
             "prompt.resolve",
@@ -113,17 +160,24 @@ class GenericAgent:
         return self.card.model.name or get_settings().default_model
 
     def _tool_system_section(self, bindings: list[_ToolBinding]) -> str:
-        servers = sorted({binding.server.id for binding in bindings})
-        names = ", ".join(binding.name for binding in bindings)
+        servers: set[str] = set()
+        names: list[str] = []
+        for binding in bindings:
+            if binding.server is not None:
+                servers.add(binding.server.id)
+                names.append(binding.name)
+        if not names:
+            return ""
         return "\n".join(
             [
                 "## Tools",
                 "You have external MCP tools available through function calling.",
-                f"Servers: {', '.join(servers)}. Tool names are `<server>__<tool>`.",
-                f"Available tools: {names}",
+                f"Servers: {', '.join(sorted(servers))}. Tool names are `<server>__<tool>`.",
+                f"Available tools: {', '.join(names)}",
                 "Use a tool when the request needs external or current data (for example "
                 "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
                 "you do not have access to these tools.",
+                "Call tools directly without narrating the call.",
             ]
         )
 
@@ -134,24 +188,63 @@ class GenericAgent:
     ) -> list[ChatCompletionMessageParam]:
         base = cast(list[ChatCompletionMessageParam], list(messages))
         system = self._system_prompt
-        if tool_bindings:
-            system = (
-                f"{system}\n\n{self._tool_system_section(tool_bindings)}"
-                if system
-                else (self._tool_system_section(tool_bindings))
-            )
+        section = self._tool_system_section(tool_bindings) if tool_bindings else ""
+        if section:
+            system = f"{system}\n\n{section}" if system else section
         if system:
             return [{"role": "system", "content": system}, *base]
         return base
 
     def _has_tools(self) -> bool:
-        return bool(self.bundle is not None and self.bundle.mcp)
+        return bool(self.bundle is not None and (self.bundle.mcp or self.bundle.skills))
+
+    def _skill_binding(self, skills: list[Skill], used: set[str]) -> _ToolBinding:
+        assert self._skill_tool_name is not None
+        used.add(self._skill_tool_name)
+        tool = McpTool(
+            name=_SKILL_TOOL,
+            description="Load the full instructions for one of this agent's skills.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "enum": [skill.id for skill in skills]}
+                },
+                "required": ["id"],
+            },
+        )
+        return _ToolBinding(
+            tool=tool, name=self._skill_tool_name, handler=self._load_skill
+        )
+
+    async def _load_skill(self, arguments: dict[str, Any]) -> McpToolResult:
+        skill_id = arguments.get("id")
+        skill = self._skills_by_id.get(skill_id) if isinstance(skill_id, str) else None
+        if skill is None:
+            emit_event(
+                "skill_load_failed",
+                agent_id=self.card.id,
+                skill=skill_id,
+                reason="unknown",
+            )
+            return McpToolResult(f"Unknown skill {skill_id!r}.", is_error=True)
+        if skill.id in self._loaded_skills:
+            return McpToolResult(f"Skill {skill.id!r} is already loaded above.")
+        self._loaded_skills.add(skill.id)
+        body = skill.body.strip()
+        if len(body) > _MAX_SKILL_CHARS:
+            over = len(body) - _MAX_SKILL_CHARS
+            body = f"{body[:_MAX_SKILL_CHARS]}\n... [truncated {over} chars]"
+        emit_event("skill_loaded", agent_id=self.card.id, skill=skill.id, chars=len(body))
+        return McpToolResult(f"# Skill: {skill.name} ({skill.id}, v{skill.version})\n\n{body}")
 
     async def _catalog(self) -> list[_ToolBinding]:
         if self._tool_bindings is not None:
             return self._tool_bindings
         bindings: list[_ToolBinding] = []
         used: set[str] = set()
+        skills = self.bundle.skills if self.bundle else []
+        if skills:
+            bindings.append(self._skill_binding(skills, used))
         failed = False
         for server in self.bundle.mcp if self.bundle else []:
             try:
@@ -167,7 +260,11 @@ class GenericAgent:
                 )
                 continue
             bindings.extend(
-                _ToolBinding(server, tool, _expose_name(server.id, tool.name, used))
+                _ToolBinding(
+                    tool=tool,
+                    name=_expose_name(server.id, tool.name, used),
+                    server=server,
+                )
                 for tool in tools
             )
         if bindings or not failed:
@@ -317,8 +414,7 @@ class GenericAgent:
             emit_event(
                 "tool_execution_failed",
                 agent_id=self.card.id,
-                server=binding.server.id,
-                tool=binding.tool.name,
+                **_tool_event_fields(binding),
                 reason="invalid_arguments",
                 error=str(exc),
             )
@@ -327,17 +423,20 @@ class GenericAgent:
         emit_event(
             "tool_execution_started",
             agent_id=self.card.id,
-            server=binding.server.id,
-            tool=binding.tool.name,
+            **_tool_event_fields(binding),
         )
         try:
-            result = await call_tool(binding.server, binding.tool.name, arguments)
+            if binding.handler is not None:
+                result = await binding.handler(arguments)
+            else:
+                if binding.server is None:
+                    raise RuntimeError("tool binding has neither a handler nor a server")
+                result = await call_tool(binding.server, binding.tool.name, arguments)
         except Exception as exc:  # noqa: BLE001 - return the error to the model
             emit_event(
                 "tool_execution_failed",
                 agent_id=self.card.id,
-                server=binding.server.id,
-                tool=binding.tool.name,
+                **_tool_event_fields(binding),
                 error=str(exc),
             )
             return _tool_message(call_id, f"Tool error: {exc}")
@@ -345,8 +444,7 @@ class GenericAgent:
         emit_event(
             "tool_execution_completed",
             agent_id=self.card.id,
-            server=binding.server.id,
-            tool=binding.tool.name,
+            **_tool_event_fields(binding),
             status="error" if result.is_error else "ok",
         )
         text = f"ERROR: {result.text}" if result.is_error else result.text
@@ -362,9 +460,12 @@ class GenericAgent:
         """Yield raw OpenAI chunks (SSE, D-14).
 
         The plain path forwards upstream chunks unchanged. The tool path streams
-        the model's answer tokens as they arrive, buffering only the tool-call
-        turns, then emits a stop frame and usage. Nothing is emitted before the
-        first upstream call, so an early failure still yields a 502.
+        assistant content tokens as they arrive, then emits a stop frame and
+        usage. Tool-call turns are buffered for history, but any content the
+        model emits before deciding to call a tool has already been streamed;
+        the prompt asks the model to call tools without narrating. Nothing is
+        emitted before the first upstream call, so an early failure still yields
+        a 502.
         """
         if not self._has_tools():
             async for chunk in self._astream_plain(messages):

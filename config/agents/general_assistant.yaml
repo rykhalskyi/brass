@@ -63,6 +63,9 @@ resources:
   mcp:
     - ragatool
     - pullini
+  skills:
+    - haiku
+    - artefact
 
 execution:
   max_iterations: 5

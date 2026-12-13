@@ -112,7 +112,12 @@ def test_chat_completion_streams_sse_chunks():
         if line.startswith("data: ") and line != "data: [DONE]"
     ]
     assert all(frame["object"] == "chat.completion.chunk" for frame in frames)
-    assert "".join(frame["choices"][0]["delta"]["content"] for frame in frames) == "hello world"
+    streamed = "".join(
+        (frame["choices"][0].get("delta") or {}).get("content") or ""
+        for frame in frames
+        if frame["choices"]
+    )
+    assert streamed == "hello world"
     assert captured["stream_options"] == {"include_usage": True}
 
 
