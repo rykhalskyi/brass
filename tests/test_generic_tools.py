@@ -4,10 +4,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.agents.generic import GenericAgent, _expose_name
+from app.agents.generic import _MAX_SKILL_CHARS, GenericAgent, _expose_name
 from app.agents.registry import AgentCard, Execution
 from app.agents.resolver import ResourceBundle
 from app.registries.mcp_registry import McpServer
+from app.registries.skill_registry import Skill
 from app.services.mcp import McpError, McpTool, McpToolResult
 
 
@@ -86,7 +87,23 @@ class _Client:
         self.chat = SimpleNamespace(completions=_Completions(responses))
 
 
-def _agent(responses, max_iterations: int = 3) -> GenericAgent:
+def _skill(body: str = "Run kubectl describe pod.") -> Skill:
+    return Skill(
+        id="k8s-triage",
+        name="Kubernetes Triage",
+        description="Diagnose pods.",
+        file="skills/k8s-triage.md",
+        body=body,
+    )
+
+
+def _agent(
+    responses,
+    max_iterations: int = 3,
+    *,
+    mcp: list[McpServer] | None = None,
+    skills: list[Skill] | None = None,
+) -> GenericAgent:
     card = AgentCard(
         id="general_assistant",
         name="General",
@@ -96,7 +113,8 @@ def _agent(responses, max_iterations: int = 3) -> GenericAgent:
         agent_id=card.id,
         prompt="system",
         model="fake-model",
-        mcp=[_server()],
+        mcp=[_server()] if mcp is None else mcp,
+        skills=skills or [],
     )
     return GenericAgent(card, _Client(responses), bundle)
 
@@ -360,3 +378,157 @@ async def test_discovery_failure_falls_back_to_plain_chat():
 
     assert result["output"] == "plain answer"
     assert agent._client.chat.completions.calls[0].get("tools") is None
+
+
+@pytest.mark.asyncio
+async def test_load_skill_returns_body_to_model():
+    agent = _agent(
+        [
+            _response(
+                tool_calls=[
+                    _tool_call(name="brass__load_skill", arguments='{"id": "k8s-triage"}')
+                ]
+            ),
+            _response(content="Pod is OOMKilled."),
+        ],
+        mcp=[],
+        skills=[_skill()],
+    )
+
+    result = await agent.run([{"role": "user", "content": "pod crashes"}])
+
+    assert result["output"] == "Pod is OOMKilled."
+    assert result["status"] == "ok"
+    calls = agent._client.chat.completions.calls
+    tools = calls[0]["tools"]
+    assert [tool["function"]["name"] for tool in tools] == ["brass__load_skill"]
+    assert tools[0]["function"]["parameters"]["properties"]["id"]["enum"] == ["k8s-triage"]
+    system = calls[0]["messages"][0]["content"]
+    assert "## Skills" in system
+    assert "Run kubectl describe pod." not in system
+    tool_message = calls[1]["messages"][-1]
+    assert tool_message["role"] == "tool"
+    assert "Run kubectl describe pod." in tool_message["content"]
+
+
+@pytest.mark.asyncio
+async def test_load_skill_unknown_id_returns_error():
+    agent = _agent(
+        [
+            _response(
+                tool_calls=[_tool_call(name="brass__load_skill", arguments='{"id": "nope"}')]
+            ),
+            _response(content="done"),
+        ],
+        mcp=[],
+        skills=[_skill()],
+    )
+
+    await agent.run([{"role": "user", "content": "hi"}])
+
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert tool_message["content"].startswith("ERROR:")
+    assert "Unknown skill" in tool_message["content"]
+
+
+@pytest.mark.asyncio
+async def test_load_skill_twice_marks_already_loaded():
+    agent = _agent(
+        [
+            _response(
+                tool_calls=[
+                    _tool_call(
+                        name="brass__load_skill",
+                        arguments='{"id": "k8s-triage"}',
+                        call_id="call-1",
+                    )
+                ]
+            ),
+            _response(
+                tool_calls=[
+                    _tool_call(
+                        name="brass__load_skill",
+                        arguments='{"id": "k8s-triage"}',
+                        call_id="call-2",
+                    )
+                ]
+            ),
+            _response(content="done"),
+        ],
+        max_iterations=5,
+        mcp=[],
+        skills=[_skill(body="UNIQUE_BODY")],
+    )
+
+    await agent.run([{"role": "user", "content": "hi"}])
+
+    third_call = agent._client.chat.completions.calls[2]["messages"]
+    joined = " ".join(str(message.get("content", "")) for message in third_call)
+    assert joined.count("UNIQUE_BODY") == 1
+    assert "already loaded" in third_call[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_skill_tool_coexists_with_mcp():
+    agent = _agent([_response(content="ok")], skills=[_skill()])
+
+    with patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])):
+        await agent.run([{"role": "user", "content": "hi"}])
+
+    first_call = agent._client.chat.completions.calls[0]
+    names = [tool["function"]["name"] for tool in first_call["tools"]]
+    assert names == ["brass__load_skill", "ragatool__ping"]
+    system = first_call["messages"][0]["content"]
+    assert "## Skills" in system
+    available = system.split("Available tools:", 1)[1].splitlines()[0]
+    assert "brass__load_skill" not in available
+    assert "ragatool__ping" in available
+
+
+@pytest.mark.asyncio
+async def test_skill_body_is_capped():
+    agent = _agent(
+        [
+            _response(
+                tool_calls=[
+                    _tool_call(name="brass__load_skill", arguments='{"id": "k8s-triage"}')
+                ]
+            ),
+            _response(content="done"),
+        ],
+        mcp=[],
+        skills=[_skill(body="x" * (_MAX_SKILL_CHARS + 50))],
+    )
+
+    await agent.run([{"role": "user", "content": "hi"}])
+
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert "[truncated" in tool_message["content"]
+    assert len(tool_message["content"]) < _MAX_SKILL_CHARS + 200
+
+
+@pytest.mark.asyncio
+async def test_streaming_load_skill_returns_body_to_model():
+    agent = _agent(
+        [
+            _response(
+                tool_calls=[
+                    _tool_call(name="brass__load_skill", arguments='{"id": "k8s-triage"}')
+                ]
+            ),
+            _response(content="answer"),
+        ],
+        mcp=[],
+        skills=[_skill()],
+    )
+
+    frames = [frame async for frame in agent.astream_chunks([])]
+
+    content = "".join(
+        frame["choices"][0]["delta"].get("content", "")
+        for frame in frames
+        if frame["choices"]
+    )
+    assert content == "answer"
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert "Run kubectl describe pod." in tool_message["content"]

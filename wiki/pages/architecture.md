@@ -530,9 +530,12 @@ The Skill Registry (D-26) manages instruction skills: YAML metadata in
 reference skills by logical id via `resources.skills`; the registry validates the
 reference and loads the body at build time.
 
-MVP skills are instruction-only (no code or tool-composition). Skill injection
-semantics (all allowed vs. selected) are deferred; the registry and resolver
-expose skills as a list so selection can be added without a schema change.
+MVP skills are instruction-only (no code or tool-composition). Skills are
+loaded on demand (D-33): the system prompt carries a compact catalog (id +
+description), and the agent calls the local `brass__load_skill` tool to pull a
+body into context only when needed, because the local model has a small (4K)
+context window. The registry and resolver expose skills as a list, so future
+selection strategies do not need a schema change.
 
 # **7. Langfuse prompt management**
 

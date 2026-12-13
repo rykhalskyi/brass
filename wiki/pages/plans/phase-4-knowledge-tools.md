@@ -61,13 +61,24 @@ ragatool 8002 and the pullini stdio tool surface.
 
 ## Milestones
 
-### 4.1 — Skill injection (finish Phase 2's skill work — pending)
+### 4.1 — Skill loading, on demand (implemented 2026-12-13)
 
-- Inject `bundle.skills` bodies into the system prompt with explicit delimiters
-  (e.g. a `## Skills` section), preserving prompt-provider text.
-- Load-time validation already exists; keep fail-closed on unknown/disabled refs.
-- Test: `infrastructure_expert` with `k8s-triage` includes the body; agent without
-  skills is unchanged.
+- The system prompt carries only a compact `## Skills` catalog (id + one-line
+  description), appended after the prompt-provider text; bodies are **not**
+  injected eagerly.
+- The agent calls a local `brass__load_skill` tool (schema `id` enum of the
+  agent's skills) to pull a body into context on demand; the body arrives through
+  the existing tool loop as a tool result.
+- Local skill and MCP tools share one loop: `_has_tools` includes skills, both
+  kinds get namespaced schemas, and skill-only agents still run the loop.
+- Bodies are capped at 4k chars, a second load of the same skill returns
+  "already loaded" (no duplicate context), and `skill_loaded`/`skill_load_failed`
+  events are emitted.
+- Eager injection was replaced by this progressive-disclosure design because the
+  local model has a 4K context window (D-33).
+- Test: catalog present and body absent; `load_skill` returns the body to the
+  model; unknown id is an error; second load is idempotent; MCP + skill coexist;
+  oversized body truncated; the streaming path loads skills too.
 
 ### 4.2 — MCP client + discovery (implemented 2026-12-11)
 
@@ -134,7 +145,7 @@ ragatool 8002 and the pullini stdio tool surface.
 
 ## Acceptance — definition of done
 
-- [ ] Skill bodies reach the model for cards that reference them.
+- [x] Skill bodies reach the model on demand for cards that reference them.
 - [x] Agents can discover tools from an enabled MCP server and call them.
 - [x] The tool loop respects `max_iterations`, timeouts, and the SSE envelope,
       streaming the final answer token-by-token.
