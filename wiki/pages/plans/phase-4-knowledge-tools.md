@@ -126,8 +126,9 @@ ragatool 8002 and the pullini stdio tool surface.
 
 - Attach ragatool (RAG) and pullini (artifacts) to the relevant agents via
   `resources.mcp` (D-25; no separate RAG registry).
-- Start read-only: ragatool `search`/`fetch`; pullini `list_artifacts` /
-  `get_artifact`.
+- Start read-only: ragatool exposes `query_collection`/`get_chunks_by_id`/wiki
+  tools (no `search`/`fetch` names; verified against ragatool `tools.py`);
+  pullini `list_artifacts`/`get_artifact`/`get_page`.
 - Source attribution: `app/services/citations.py` normalizes ragatool
   (`query_collection`/`get_chunks_by_id`/wiki) and pullini
   (`get_artifact`/`list_artifacts`/`get_page`/`list_pages`) results into
@@ -141,6 +142,9 @@ ragatool 8002 and the pullini stdio tool surface.
   `OrchestrationState.citations`, Langfuse request/agent metadata carries them,
   and the non-stream response exposes them under `brass.citations` (SSE stays
   the pure OpenAI envelope per D-14).
+- Context safety: per-result citations are capped at 10 and total run citations
+  at 12; the footer is best-effort on streaming timeout and omitted/without
+  leading blanks for empty answers.
 
 ### 4.5 — Authorization + auditing
 

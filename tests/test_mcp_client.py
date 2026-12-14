@@ -8,6 +8,7 @@ from mcp import types
 
 from app.registries.mcp_registry import AuthRef, McpServer
 from app.services import mcp as mcp_service
+from app.services.citations import MAX_CITATIONS_PER_RESULT
 from app.services.mcp import (
     McpError,
     _format_result,
@@ -121,7 +122,7 @@ def test_format_result_extracts_citations_before_truncating():
 
     assert len(formatted.text) < len(payload)
     assert "truncated" in formatted.text
-    assert len(formatted.citations) == 2000
+    assert len(formatted.citations) == MAX_CITATIONS_PER_RESULT
 
 
 def test_to_tools_reads_snake_case_input_schema():

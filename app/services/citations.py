@@ -12,6 +12,10 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+# Keep provenance compact for the local 4K-context model.
+MAX_CITATIONS_PER_RESULT = 10
+MAX_CITATIONS = 12
+
 
 @dataclass(frozen=True)
 class Citation:
@@ -35,6 +39,20 @@ class Citation:
             "url": self.url,
             "metadata": dict(self.metadata),
         }
+
+
+def citation_from_dict(data: dict[str, Any]) -> Citation:
+    metadata = data.get("metadata")
+    return Citation(
+        id=_str_or_none(data.get("id")) or "",
+        server=_str_or_none(data.get("server")) or "",
+        tool=_str_or_none(data.get("tool")) or "",
+        document_id=_str_or_none(data.get("document_id")) or "",
+        title=_str_or_none(data.get("title")),
+        source=_str_or_none(data.get("source")),
+        url=_str_or_none(data.get("url")),
+        metadata=dict(metadata) if isinstance(metadata, dict) else {},
+    )
 
 
 def _str_or_none(value: Any) -> str | None:
@@ -252,39 +270,40 @@ def extract_citations(
     if payload is None:
         return []
 
+    citations: list[Citation] = []
     if server_id == "ragatool":
         if tool_name in ("query_collection", "get_chunks_by_id"):
-            return _rag_retrieval_citations(payload, tool_name, args)
-        if tool_name == "get_wiki_page":
-            return _rag_wiki_page_citations(payload, tool_name)
-        if tool_name == "get_wiki_index":
-            return _rag_wiki_index_citations(payload, tool_name)
-        return []
-
-    if server_id == "pullini":
+            citations = _rag_retrieval_citations(payload, tool_name, args)
+        elif tool_name == "get_wiki_page":
+            citations = _rag_wiki_page_citations(payload, tool_name)
+        elif tool_name == "get_wiki_index":
+            citations = _rag_wiki_index_citations(payload, tool_name)
+    elif server_id == "pullini":
         if tool_name == "get_artifact":
             item = _single_dict(payload)
             citation = _pullini_artifact_citation(item, tool_name)
-            return [citation] if citation is not None else []
-        if tool_name == "list_artifacts":
+            if citation is not None:
+                citations = [citation]
+        elif tool_name == "list_artifacts":
             items = _list_payload(payload, "artifacts")
-            return [
+            citations = [
                 citation
                 for item in items
                 if (citation := _pullini_artifact_citation(item, tool_name)) is not None
             ]
-        if tool_name == "get_page":
+        elif tool_name == "get_page":
             item = _single_dict(payload)
             citation = _pullini_page_citation(item, tool_name)
-            return [citation] if citation is not None else []
-        if tool_name == "list_pages":
+            if citation is not None:
+                citations = [citation]
+        elif tool_name == "list_pages":
             items = _list_payload(payload, "pages")
-            return [
+            citations = [
                 citation
                 for item in items
                 if (citation := _pullini_page_citation(item, tool_name)) is not None
             ]
-    return []
+    return citations[:MAX_CITATIONS_PER_RESULT]
 
 
 def _describe(citation: Citation) -> str:
@@ -312,10 +331,11 @@ def _describe(citation: Citation) -> str:
 
 
 def format_sources_block(citations: list[Citation]) -> str:
-    if not citations:
+    limited = citations[:MAX_CITATIONS]
+    if not limited:
         return ""
     lines = ["[Sources]"]
-    lines.extend(f"[{citation.id}] {_describe(citation)}" for citation in citations)
+    lines.extend(f"[{citation.id}] {_describe(citation)}" for citation in limited)
     return "\n".join(lines)
 
 
@@ -327,8 +347,9 @@ def attach_sources(text: str, citations: list[Citation]) -> str:
 
 
 def format_sources_footer(citations: list[Citation]) -> str:
-    if not citations:
+    limited = citations[:MAX_CITATIONS]
+    if not limited:
         return ""
     lines = ["", "", "Sources:"]
-    lines.extend(f"- [{citation.id}] {_describe(citation)}" for citation in citations)
+    lines.extend(f"- [{citation.id}] {_describe(citation)}" for citation in limited)
     return "\n".join(lines)

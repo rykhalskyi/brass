@@ -26,6 +26,8 @@ from ..config import get_settings
 from ..registries.mcp_registry import McpServer
 from ..registries.skill_registry import Skill
 from ..services.citations import (
+    MAX_CITATIONS,
+    MAX_CITATIONS_PER_RESULT,
     Citation,
     attach_sources,
     format_sources_footer,
@@ -178,23 +180,33 @@ class GenericAgent:
         registered: list[Citation] = []
         seen: set[tuple[str, str]] = set()
         for citation in citations:
+            if len(seen) >= MAX_CITATIONS_PER_RESULT:
+                break
             key = (citation.server, citation.document_id)
             if key in seen:
                 continue
             seen.add(key)
             existing = self._citation_ids.get(key)
             if existing is None:
+                if len(self._citations) >= MAX_CITATIONS:
+                    continue
                 existing = replace(citation, id=f"S{len(self._citations) + 1}")
                 self._citations.append(existing)
                 self._citation_ids[key] = existing
             registered.append(existing)
         return registered
 
-    def _append_sources_footer(self, output: str) -> str:
+    def _sources_footer(self, *, has_output: bool) -> str:
         footer = format_sources_footer(self._citations)
+        if footer and not has_output:
+            return footer.lstrip("\n")
+        return footer
+
+    def _append_sources_footer(self, output: str) -> str:
+        footer = self._sources_footer(has_output=bool(output))
         if not footer:
             return output
-        return f"{output}{footer}" if output else footer.lstrip("\n")
+        return f"{output}{footer}" if output else footer
 
     def _tool_system_section(self, bindings: list[_ToolBinding]) -> str:
         servers: set[str] = set()
@@ -552,7 +564,7 @@ class GenericAgent:
                 _merge_usage(usage, sink.get("usage"))
                 tool_calls = sink.get("tool_calls") or []
                 if not tool_calls:
-                    footer = format_sources_footer(self._citations)
+                    footer = self._sources_footer(has_output=bool(output_parts))
                     if footer:
                         output_parts.append(footer)
                         yield _content_chunk(self.card, footer)
@@ -601,7 +613,7 @@ class GenericAgent:
             async for content in self._astream_turn(chat_messages, tools=None, sink=sink):
                 output_parts.append(content)
                 yield _content_chunk(self.card, content)
-            footer = format_sources_footer(self._citations)
+            footer = self._sources_footer(has_output=bool(output_parts))
             if footer:
                 output_parts.append(footer)
                 yield _content_chunk(self.card, footer)

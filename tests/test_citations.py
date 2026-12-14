@@ -1,8 +1,11 @@
 import json
 
 from app.services.citations import (
+    MAX_CITATIONS,
+    MAX_CITATIONS_PER_RESULT,
     Citation,
     attach_sources,
+    citation_from_dict,
     extract_citations,
     format_sources_block,
     format_sources_footer,
@@ -232,3 +235,66 @@ def test_format_sources_block_and_footer():
     assert footer.startswith("\n\nSources:\n- [S1] runbook.md")
     assert "- [S2] Kubernetes Triage" in footer
     assert format_sources_footer([]) == ""
+
+
+def test_extract_citations_caps_per_result():
+    payload = {
+        "status": "success",
+        "results": {
+            "ids": [[f"doc-{i}" for i in range(50)]],
+            "metadatas": [[{"source": f"doc-{i}.md", "chunk": i} for i in range(50)]],
+        },
+    }
+
+    citations = extract_citations(
+        "ragatool",
+        "query_collection",
+        {"collection_name": "infra"},
+        text=json.dumps(payload),
+    )
+
+    assert len(citations) == MAX_CITATIONS_PER_RESULT
+    assert citations[0].document_id == "doc-0"
+    assert citations[-1].document_id == f"doc-{MAX_CITATIONS_PER_RESULT - 1}"
+
+    artifacts = extract_citations(
+        "pullini",
+        "list_artifacts",
+        text=json.dumps(
+            {"artifacts": [{"slug": f"a{i}", "title": f"A{i}"} for i in range(50)]}
+        ),
+    )
+    assert len(artifacts) == MAX_CITATIONS_PER_RESULT
+
+
+def test_format_helpers_cap_total_citations():
+    citations = [
+        Citation(
+            id=f"S{i}",
+            server="ragatool",
+            tool="query_collection",
+            document_id=f"doc-{i}",
+            title=f"doc-{i}.md",
+        )
+        for i in range(MAX_CITATIONS + 5)
+    ]
+
+    block = format_sources_block(citations)
+    footer = format_sources_footer(citations)
+    assert len(block.splitlines()) == MAX_CITATIONS + 1
+    assert len([line for line in footer.splitlines() if line.startswith("- [S")]) == MAX_CITATIONS
+
+
+def test_citation_from_dict_round_trips():
+    citation = Citation(
+        id="S1",
+        server="pullini",
+        tool="get_artifact",
+        document_id="slug-1",
+        title="Title",
+        source="artifact:slug-1",
+        url="https://wiki.example.com/s/abc",
+        metadata={"kind": "artifact", "slug": "slug-1"},
+    )
+
+    assert citation_from_dict(citation.to_dict()) == citation

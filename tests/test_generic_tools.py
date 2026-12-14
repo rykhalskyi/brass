@@ -9,7 +9,7 @@ from app.agents.registry import AgentCard, Execution
 from app.agents.resolver import ResourceBundle
 from app.registries.mcp_registry import McpServer
 from app.registries.skill_registry import Skill
-from app.services.citations import Citation
+from app.services.citations import MAX_CITATIONS, MAX_CITATIONS_PER_RESULT, Citation
 from app.services.mcp import McpError, McpTool, McpToolResult
 
 
@@ -657,3 +657,92 @@ async def test_streaming_tool_sources_footer_and_citations():
     assert frames[-2]["choices"][0]["finish_reason"] == "stop"
     assert frames[-1]["choices"] == []
     assert "chunk body" in agent._client.chat.completions.calls[1]["messages"][-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_citation_caps_keep_tool_blocks_and_footer_bounded():
+    many = [
+        Citation(
+            server="ragatool",
+            tool="query_collection",
+            document_id=f"doc-{i}",
+            title=f"doc-{i}.md",
+            source=f"doc-{i}.md",
+        )
+        for i in range(50)
+    ]
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(call_id="call-1")]),
+            _response(tool_calls=[_tool_call(call_id="call-2")]),
+            _response(content="Answer."),
+        ],
+        max_iterations=4,
+    )
+    first = McpToolResult("first", citations=many[:10])
+    second = McpToolResult(
+        "second",
+        citations=[
+            Citation(
+                server="ragatool",
+                tool="query_collection",
+                document_id=f"extra-{i}",
+                title=f"extra-{i}.md",
+            )
+            for i in range(10)
+        ],
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch("app.agents.generic.call_tool", AsyncMock(side_effect=[first, second])),
+    ):
+        result = await agent.run([{"role": "user", "content": "q"}])
+
+    assert len(result["citations"]) == MAX_CITATIONS
+    final_messages = agent._client.chat.completions.calls[2]["messages"]
+    tool_messages = [message["content"] for message in final_messages if message["role"] == "tool"]
+    first_source_lines = [
+        line
+        for line in tool_messages[0].splitlines()
+        if line.startswith("[S") and not line.startswith("[Sources]")
+    ]
+    second_source_lines = [
+        line
+        for line in tool_messages[1].splitlines()
+        if line.startswith("[S") and not line.startswith("[Sources]")
+    ]
+    assert len(first_source_lines) == MAX_CITATIONS_PER_RESULT
+    assert len(second_source_lines) == MAX_CITATIONS - MAX_CITATIONS_PER_RESULT
+    footer_lines = [
+        line for line in result["output"].splitlines() if line.startswith("- [S")
+    ]
+    assert len(footer_lines) == MAX_CITATIONS
+    assert len(result["output"]) < 2_000
+
+
+@pytest.mark.asyncio
+async def test_streaming_empty_answer_has_no_leading_blank_footer_lines():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__ping")]),
+            _response(content=""),
+        ]
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("chunk body", citations=[_citation()])),
+        ),
+    ):
+        frames = [frame async for frame in agent.astream_chunks([])]
+
+    content = "".join(
+        frame["choices"][0]["delta"].get("content", "")
+        for frame in frames
+        if frame["choices"]
+    )
+    assert content.startswith("Sources:\n- [S1]")
+    assert not content.startswith("\n")
