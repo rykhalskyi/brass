@@ -122,14 +122,25 @@ ragatool 8002 and the pullini stdio tool surface.
 - `general_assistant` and `infrastructure_expert` both reference `ragatool` +
   `pullini`. Both servers are enabled after in-cluster discovery.
 
-### 4.4 — RAG via MCP + attribution
+### 4.4 — RAG via MCP + attribution (implemented 2026-12-14)
 
 - Attach ragatool (RAG) and pullini (artifacts) to the relevant agents via
   `resources.mcp` (D-25; no separate RAG registry).
 - Start read-only: ragatool `search`/`fetch`; pullini `list_artifacts` /
   `get_artifact`.
-- Source attribution: carry document/source ids from search/fetch tool results
-  into the response/traces.
+- Source attribution: `app/services/citations.py` normalizes ragatool
+  (`query_collection`/`get_chunks_by_id`/wiki) and pullini
+  (`get_artifact`/`list_artifacts`/`get_page`/`list_pages`) results into
+  `Citation` records; the MCP result carries them without truncating before
+  parsing.
+- Tool results reach the model with a compact `[Sources]` block (`[S1] …`),
+  the system prompt asks for inline `[S1]` citations, and the final answer gets
+  a deterministic `Sources:` footer.
+- `GenericAgent` dedupes/numbers citations (`agent.citations`), returns them in
+  the result (non-stream and stream via runtime), the graph stores them in
+  `OrchestrationState.citations`, Langfuse request/agent metadata carries them,
+  and the non-stream response exposes them under `brass.citations` (SSE stays
+  the pure OpenAI envelope per D-14).
 
 ### 4.5 — Authorization + auditing
 
@@ -152,7 +163,7 @@ ragatool 8002 and the pullini stdio tool surface.
 - [x] Agents can discover tools from an enabled MCP server and call them.
 - [x] The tool loop respects `max_iterations`, timeouts, and the SSE envelope,
       streaming the final answer token-by-token.
-- [ ] ragatool is reachable via MCP and RAG results carry source attribution.
+- [x] ragatool is reachable via MCP and RAG results carry source attribution.
 - [ ] Tool calls are authorized and audited (no secret leakage).
 - [x] Lint, types, tests green.
 

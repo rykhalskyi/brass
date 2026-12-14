@@ -34,3 +34,4 @@
 ## [2026-12-11] fix | Tool awareness: inject a dynamic `## Tools` section (servers + namespaced names) into the system prompt for agents with MCP tools; give `infrastructure_expert` ragatool so routed infra requests can use the knowledge tools. Final synthesis call notes the exhausted tool budget
 ## [2026-12-11] release | Give `infrastructure_expert` pullini too; bump version to 0.2.2
 ## [2026-12-13] implementation | Phase 4.1 lazy skill loading (D-33): compact `## Skills` catalog plus a local `brass__load_skill` tool; bodies load on demand through the tool loop (4k cap, idempotent, skill-only agents supported). 111 passed
+## [2026-12-14] implementation | Phase 4.4 source attribution: MCP tool results carry normalized ragatool/pullini citations, the model sees [Sources] blocks and cites [S1], results include a Sources footer, and citations flow into graph state, Langfuse metadata and non-stream brass.citations

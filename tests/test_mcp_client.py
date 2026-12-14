@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -71,6 +72,56 @@ def test_format_result_omits_binary_content():
     formatted = _format_result(result)
     assert "content omitted" in formatted.text
     assert "AAAA" not in formatted.text
+
+
+def test_format_result_extracts_citations_from_json_content():
+    payload = json.dumps(
+        {
+            "status": "success",
+            "results": {
+                "ids": [["doc-1"]],
+                "metadatas": [[{"source": "doc.md", "chunk": 0}]],
+            },
+        }
+    )
+    result = types.CallToolResult(content=[types.TextContent(type="text", text=payload)])
+
+    formatted = _format_result(
+        result,
+        server_id="ragatool",
+        tool_name="query_collection",
+        arguments={"collection_name": "infra"},
+    )
+
+    assert [citation.document_id for citation in formatted.citations] == ["doc-1"]
+    assert formatted.citations[0].metadata == {"collection": "infra", "chunk": 0}
+
+
+def test_format_result_extracts_citations_before_truncating():
+    citations = [
+        {"source": f"doc{i}.md", "chunk": i} for i in range(2000)
+    ]
+    payload = json.dumps(
+        {
+            "status": "success",
+            "results": {
+                "ids": [[f"id-{i}" for i in range(2000)]],
+                "metadatas": [citations],
+            },
+        }
+    )
+    result = types.CallToolResult(content=[types.TextContent(type="text", text=payload)])
+
+    formatted = _format_result(
+        result,
+        server_id="ragatool",
+        tool_name="query_collection",
+        arguments={"collection_name": "infra"},
+    )
+
+    assert len(formatted.text) < len(payload)
+    assert "truncated" in formatted.text
+    assert len(formatted.citations) == 2000
 
 
 def test_to_tools_reads_snake_case_input_schema():

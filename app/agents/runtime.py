@@ -31,6 +31,13 @@ def emit_event(name: str, **fields: Any) -> None:
         pass
 
 
+def _agent_citations(agent: RuntimeAgent) -> list[Any]:
+    value = getattr(agent, "citations", None)
+    if callable(value):
+        value = value()
+    return list(value) if value else []
+
+
 def _terminal_chunk(card: AgentCard, finish_reason: str) -> dict[str, Any]:
     """A terminal OpenAI chunk so a truncated stream is visible in-band (D-14)."""
     return {
@@ -83,6 +90,7 @@ async def run_agent(
                     "output": "".join(parts),
                     "status": "ok",
                     "usage": usage,
+                    "citations": _agent_citations(agent),
                 }
     except TimeoutError:
         # Distinguish our policy deadline from an upstream request timeout, which
@@ -94,7 +102,13 @@ async def run_agent(
         if on_chunk is not None:
             on_chunk(_terminal_chunk(card, "length"))
         emit_event("agent_failed", agent_id=card.id, status="timeout", timeout_seconds=timeout)
-        return {"agent_id": card.id, "output": output, "status": "timeout", "usage": usage}
+        return {
+            "agent_id": card.id,
+            "output": output,
+            "status": "timeout",
+            "usage": usage,
+            "citations": _agent_citations(agent),
+        }
     except Exception:
         emit_event("agent_failed", agent_id=card.id, status="error")
         raise

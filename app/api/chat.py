@@ -143,8 +143,18 @@ async def chat_completions(body: ChatRequest, request: Request):
                     except Exception:
                         logger.exception("failed to read final graph state")
                     else:
-                        if (snapshot.values or {}).get("status") == "timeout":
-                            trace.update(level="ERROR", status_message="agent timed out")
+                        values = snapshot.values or {}
+                        updates: dict[str, Any] = {
+                            "metadata": {
+                                "agent_id": values.get("agent_id"),
+                                "route": values.get("route"),
+                                "status": values.get("status"),
+                                "citations": values.get("citations", []),
+                            }
+                        }
+                        if values.get("status") == "timeout":
+                            updates.update(level="ERROR", status_message="agent timed out")
+                        trace.update(**updates)
                 finally:
                     trace.update(output="".join(parts))
             yield "data: [DONE]\n\n"
@@ -164,6 +174,7 @@ async def chat_completions(body: ChatRequest, request: Request):
                 "agent_id": result.get("agent_id"),
                 "route": result.get("route"),
                 "status": result.get("status"),
+                "citations": result.get("citations", []),
             },
         )
 
@@ -185,5 +196,9 @@ async def chat_completions(body: ChatRequest, request: Request):
             }
         ],
         "usage": agent_result.get("usage", {}),
-        "brass": {"conversation_id": conversation_id, "route": result.get("route")},
+        "brass": {
+            "conversation_id": conversation_id,
+            "route": result.get("route"),
+            "citations": result.get("citations", []),
+        },
     }

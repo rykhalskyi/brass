@@ -8,6 +8,8 @@ from app.agents.runtime import run_agent
 
 
 class OkAgent:
+    citations = [{"id": "S1", "document_id": "doc-1"}]
+
     async def run(self, messages):
         return {
             "agent_id": "a",
@@ -82,6 +84,7 @@ async def test_streaming_forwards_chunks_and_collects_usage():
     assert "".join(c["choices"][0]["delta"]["content"] for c in chunks[:-1]) == "hello"
     assert result["output"] == "hello"
     assert result["usage"] == {"prompt_tokens": 2, "completion_tokens": 2}
+    assert result["citations"] == [{"id": "S1", "document_id": "doc-1"}]
 
 
 async def test_streaming_timeout_emits_terminal_chunk():
