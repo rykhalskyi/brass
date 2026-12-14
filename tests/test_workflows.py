@@ -1,3 +1,5 @@
+import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -512,3 +514,257 @@ def test_registry_load_validates_sandbox_profile_and_parallel(tmp_path):
             factory,
             sandbox_config=SandboxConfig(),
         )
+
+
+def test_workflow_validation_rejects_branch_edges_and_start_end():
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory({})
+    branch_edge_workflow = {
+        "id": "branch_edges",
+        "nodes": [
+            {"id": "route", "kind": "branch", "default": "review"},
+            {"id": "review", "kind": "agent", "ref": "reviewer"},
+        ],
+        "edges": [{"from": "route", "to": "review"}],
+    }
+    with pytest.raises(ValueError):
+        _workflow_registry(branch_edge_workflow, agents, factory)
+    start_end_workflow = {
+        "id": "start_end",
+        "nodes": [{"id": "review", "kind": "agent", "ref": "reviewer"}],
+        "edges": [{"from": "START", "to": "END"}],
+    }
+    with pytest.raises(ValueError):
+        _workflow_registry(start_end_workflow, agents, factory)
+
+
+async def test_workflow_branch_default_only_routes():
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory({"developer": "dev", "reviewer": "reviewed"})
+    workflow = {
+        "id": "dev_review",
+        "nodes": [
+            {"id": "develop", "kind": "agent", "ref": "developer"},
+            {"id": "route", "kind": "branch", "default": "review"},
+            {"id": "review", "kind": "agent", "ref": "reviewer"},
+        ],
+        "edges": [{"from": "develop", "to": "route"}],
+    }
+    workflows = _workflow_registry(workflow, agents, factory)
+    result = await _run_graph(agents, factory, workflows)
+    assert [item["agent_id"] for item in result["agent_results"]] == [
+        "developer",
+        "reviewer",
+    ]
+
+
+def test_workflow_rejects_implicit_concurrency_in_sandboxed_workflow():
+    from app.services.sandbox import SandboxConfig
+
+    agents = _agents("developer", "reviewer", "summarizer")
+    factory = ScriptedFactory({})
+    multi_root = {
+        "id": "multi_root",
+        "sandbox": "default",
+        "nodes": [
+            {"id": "a", "kind": "agent", "ref": "developer"},
+            {"id": "b", "kind": "agent", "ref": "reviewer"},
+        ],
+        "edges": [
+            {"from": "START", "to": "a"},
+            {"from": "START", "to": "b"},
+        ],
+    }
+    with pytest.raises(ValueError):
+        _workflow_registry(
+            multi_root, agents, factory, sandbox_config=SandboxConfig(allow_local_backend=True)
+        )
+    fan_out = {
+        "id": "fan_out",
+        "sandbox": "default",
+        "nodes": [
+            {"id": "a", "kind": "agent", "ref": "developer"},
+            {"id": "b", "kind": "agent", "ref": "reviewer"},
+            {"id": "c", "kind": "agent", "ref": "summarizer"},
+        ],
+        "edges": [
+            {"from": "a", "to": "b"},
+            {"from": "a", "to": "c"},
+        ],
+    }
+    with pytest.raises(ValueError):
+        _workflow_registry(
+            fan_out, agents, factory, sandbox_config=SandboxConfig(allow_local_backend=True)
+        )
+
+
+async def test_checkpoint_state_is_reset_between_turns():
+    agents = _agents("developer", "reviewer")
+    first = {
+        "output": "workflow output",
+        "agent_id": "developer",
+        "status": "ok",
+        "usage": {"prompt_tokens": 99},
+        "citations": [
+            {
+                "id": "S1",
+                "server": "ragatool",
+                "tool": "query_collection",
+                "document_id": "doc-1",
+                "title": "doc.md",
+            }
+        ],
+    }
+    factory = ScriptedFactory(
+        {
+            "developer": [
+                first,
+                {
+                    "output": "agent output",
+                    "agent_id": "developer",
+                    "status": "ok",
+                    "usage": {"prompt_tokens": 1},
+                    "citations": [],
+                },
+            ],
+            "reviewer": {
+                "output": "review",
+                "agent_id": "reviewer",
+                "status": "ok",
+                "usage": {"prompt_tokens": 2},
+                "citations": [],
+            },
+        }
+    )
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    config = {"configurable": {"thread_id": "conv-reset"}}
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-1",
+            "conversation_id": "conv-reset",
+            "messages": [{"role": "user", "content": "run workflow"}],
+            "explicit_workflow_id": "dev_review",
+        },
+        config=config,
+    )
+    assert len(result["workflow_results"]) == 2
+    second = await graph.ainvoke(
+        {
+            "request_id": "req-2",
+            "conversation_id": "conv-reset",
+            "messages": [{"role": "user", "content": "say hi"}],
+            "explicit_agent_id": "developer",
+        },
+        config=config,
+    )
+    assert second["route"]["reason"] == "explicit"
+    assert second["workflow_results"] == []
+    assert [item["agent_id"] for item in second["agent_results"]] == ["developer"]
+    assert second["final"] == "agent output"
+    assert second["citations"] == []
+
+
+async def test_inner_workflow_timeout_is_not_reported_as_workflow_timeout():
+    agents = _agents("developer")
+
+    class TimeoutAgent:
+        def __init__(self, card, bundle=None):
+            self.card = card
+
+        async def run(self, messages):
+            raise TimeoutError("upstream timed out")
+
+        async def astream_chunks(self, messages):
+            raise TimeoutError("upstream timed out")
+            yield {}
+
+    class TimeoutFactory:
+        def build(self, card, bundle=None, **kwargs):
+            return TimeoutAgent(card, bundle)
+
+    agents = _agents("developer")
+    factory = TimeoutFactory()
+    workflow = {
+        "id": "timeout_workflow",
+        "nodes": [{"id": "develop", "kind": "agent", "ref": "developer"}],
+        "execution": {"max_steps": 2, "timeout_seconds": 60},
+    }
+    workflows = _workflow_registry(workflow, agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    with pytest.raises(TimeoutError):
+        await graph.ainvoke(
+            {
+                "request_id": "req-timeout",
+                "conversation_id": "conv-timeout",
+                "messages": [{"role": "user", "content": "do it"}],
+                "explicit_workflow_id": "timeout_workflow",
+            },
+            config={"configurable": {"thread_id": "conv-timeout"}},
+        )
+
+
+async def test_workflow_citation_rewrite_and_single_footer():
+    agents = _agents("developer", "reviewer")
+    citation_a = {
+        "id": "S1",
+        "server": "ragatool",
+        "tool": "query_collection",
+        "document_id": "doc-a",
+        "title": "a.md",
+        "source": "a.md",
+        "url": None,
+        "metadata": {},
+    }
+    citation_b = {**citation_a, "document_id": "doc-b", "title": "b.md", "source": "b.md"}
+    factory = ScriptedFactory(
+        {
+            "developer": {
+                "output": "See [S1].\n\nSources:\n- [S1] a.md",
+                "citations": [citation_a],
+            },
+            "reviewer": {
+                "output": "Also [S1].\n\nSources:\n- [S1] b.md",
+                "citations": [citation_b],
+            },
+        }
+    )
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    result = await _run_graph(agents, factory, workflows)
+    final = result["final"]
+    assert final.count("Sources:") == 1
+    assert "See [S1]." in final
+    assert "Also [S2]." in final
+    assert [citation["id"] for citation in result["citations"]] == ["S1", "S2"]
+    assert "[S1] a.md" in final and "[S2] b.md" in final
+
+
+async def test_workflow_node_authz_denial_is_audited(caplog):
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory({"developer": "dev", "reviewer": "rev"})
+    authorizer = Authorizer(
+        SecurityPolicy(
+            default="deny",
+            authenticated=AccessRule(agents=["developer"], tools=["*"]),
+        )
+    )
+    workflows = _workflow_registry(
+        _base_workflow(), agents, factory, authorizer=authorizer
+    )
+    build_graph(agents, factory, workflow_registry=workflows)
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        result = await _run_graph(agents, factory, workflows)
+    # The graph above had no outer authorizer, but the registry runner denied the
+    # reviewer node and emitted an audited security event.
+    assert result["status"] == "forbidden"
+    records = [
+        json.loads(r.getMessage().removeprefix("audit "))
+        for r in caplog.records
+        if r.name == "brass.audit"
+    ]
+    assert any(
+        record.get("event") == "authorization_denial"
+        and record.get("workflow_id") == "dev_review"
+        and record.get("node_id") == "review"
+        for record in records
+    )

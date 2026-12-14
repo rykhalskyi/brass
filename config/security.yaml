@@ -41,3 +41,6 @@ authenticated:
 approval_required:
   - "pullini:*delete*"
   - "ragatool:*delete*"
+  - "sandbox:exec"
+  - "sandbox:write_file"
+  - "sandbox:apply_patch"

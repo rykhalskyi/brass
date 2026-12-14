@@ -316,10 +316,10 @@ async def chat_completions(
         model_name = workflow_card.model.name or workflow_card.id
     else:
         return JSONResponse(status_code=503, content={"error": "no agents registered"})
-    workflow_results = result.get("workflow_results")
-    result_list = (
-        workflow_results if workflow_results is not None else result.get("agent_results")
-    )
+    if result.get("workflow_id"):
+        result_list = result.get("workflow_results") or result.get("agent_results")
+    else:
+        result_list = result.get("agent_results") or result.get("workflow_results")
     agent_result = (result_list or [{}])[-1]
     return {
         "id": request_id,

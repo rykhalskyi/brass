@@ -7,7 +7,6 @@ explicit allowlist, never with `eval` on arbitrary Python.
 
 import ast
 import json
-import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -16,10 +15,102 @@ class ExpressionError(ValueError):
     pass
 
 
-_STATE_REF = re.compile(
-    r"\$state((?:\.[A-Za-z_][A-Za-z0-9_-]*|\[(?:[0-9]+|'[^']*'|\"[^\"]*\"))*)"
-)
-_SEGMENT = re.compile(r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+|'[^']*'|\"[^\"]*\")\]")
+_STATE_PREFIX = "$state"
+_IDENT_START = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
+_IDENT_CHARS = _IDENT_START | set("0123456789-")
+_LITERALS = {"true": "True", "false": "False", "null": "None"}
+
+
+def _scan_quoted(text: str, start: int) -> int:
+    quote = text[start]
+    if text.startswith(quote * 3, start):
+        delimiter = quote * 3
+        i = start + 3
+    else:
+        delimiter = quote
+        i = start + 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text.startswith(delimiter, i):
+            return i + len(delimiter)
+        i += 1
+    return len(text)
+
+
+def _parse_bracket(text: str, start: int) -> tuple[str | int, int] | None:
+    if start >= len(text) or text[start] != "[":
+        return None
+    i = start + 1
+    if i < len(text) and text[i].isdigit():
+        j = i
+        while j < len(text) and text[j].isdigit():
+            j += 1
+        if j < len(text) and text[j] == "]":
+            return int(text[i:j]), j + 1
+        return None
+    if i < len(text) and text[i] in ("'", '"'):
+        end = _scan_quoted(text, i)
+        if end <= len(text) and end < len(text) and text[end] == "]":
+            literal = text[i:end]
+            try:
+                value = ast.literal_eval(literal)
+            except (SyntaxError, ValueError):
+                value = literal[1:-1]
+            return str(value), end + 1
+    return None
+
+
+def _parse_state_ref(text: str, start: int) -> tuple[str, int] | None:
+    if not text.startswith(_STATE_PREFIX, start):
+        return None
+    i = start + len(_STATE_PREFIX)
+    if i < len(text) and (text[i].isalnum() or text[i] == "_"):
+        return None
+    body_start = i
+    while i < len(text):
+        char = text[i]
+        if char == ".":
+            j = i + 1
+            if j >= len(text) or not (text[j].isalpha() or text[j] == "_"):
+                return None
+            i = j + 1
+            while i < len(text) and text[i] in _IDENT_CHARS:
+                i += 1
+            continue
+        if char == "[":
+            bracket = _parse_bracket(text, i)
+            if bracket is None:
+                return None
+            i = bracket[1]
+            continue
+        break
+    return text[body_start:i], i
+
+
+def _parse_segments(raw: str) -> list[str | int]:
+    result: list[str | int] = []
+    i = 0
+    while i < len(raw):
+        char = raw[i]
+        if char == ".":
+            j = i + 1
+            while j < len(raw) and raw[j] in _IDENT_CHARS:
+                j += 1
+            if j > i + 1:
+                result.append(raw[i + 1 : j])
+            i = j
+            continue
+        if char == "[":
+            bracket = _parse_bracket(raw, i)
+            if bracket is None:
+                break
+            result.append(bracket[0])
+            i = bracket[1]
+            continue
+        i += 1
+    return result
 
 
 class _Missing:
@@ -29,23 +120,9 @@ class _Missing:
 _MISSING = _Missing()
 
 
-def _segments(raw: str) -> list[str | int]:
-    result: list[str | int] = []
-    for match in _SEGMENT.finditer(raw):
-        key, index = match.groups()
-        if key is not None:
-            result.append(key)
-        else:
-            if index.startswith(("'", '"')):
-                result.append(index[1:-1])
-            else:
-                result.append(int(index))
-    return result
-
-
 def resolve_path(state: Mapping[str, Any], raw: str) -> Any:
     value: Any = state
-    for segment in _segments(raw):
+    for segment in _parse_segments(raw):
         if isinstance(segment, int):
             if not isinstance(value, list | tuple) or segment >= len(value):
                 return _MISSING
@@ -69,19 +146,52 @@ def resolve_path(state: Mapping[str, Any], raw: str) -> Any:
 
 def _replace_refs(expression: str) -> tuple[str, dict[str, str]]:
     refs: dict[str, str] = {}
-
-    def replace(match: re.Match[str]) -> str:
-        name = f"__state_{len(refs)}"
-        refs[name] = match.group(1)
-        return name
-
-    return _STATE_REF.sub(replace, expression), refs
+    parts: list[str] = []
+    i = 0
+    while i < len(expression):
+        char = expression[i]
+        if char in ("'", '"'):
+            end = _scan_quoted(expression, i)
+            parts.append(expression[i:end])
+            i = end
+            continue
+        if char == "$":
+            parsed = _parse_state_ref(expression, i)
+            if parsed is not None:
+                body, end = parsed
+                name = f"__state_{len(refs)}"
+                refs[name] = body
+                parts.append(name)
+                i = end
+                continue
+        parts.append(char)
+        i += 1
+    return "".join(parts), refs
 
 
 def _literalize(expression: str) -> str:
-    expression = re.sub(r"\btrue\b", "True", expression)
-    expression = re.sub(r"\bfalse\b", "False", expression)
-    return re.sub(r"\bnull\b", "None", expression)
+    parts: list[str] = []
+    i = 0
+    while i < len(expression):
+        char = expression[i]
+        if char in ("'", '"'):
+            end = _scan_quoted(expression, i)
+            parts.append(expression[i:end])
+            i = end
+            continue
+        if char in _IDENT_START:
+            j = i + 1
+            while j < len(expression) and (
+                expression[j].isalnum() or expression[j] == "_"
+            ):
+                j += 1
+            word = expression[i:j]
+            parts.append(_LITERALS.get(word, word))
+            i = j
+            continue
+        parts.append(char)
+        i += 1
+    return "".join(parts)
 
 
 _ALLOWED_NODES = (
@@ -119,7 +229,8 @@ _ALLOWED_NODES = (
 
 
 def _parse(expression: str) -> tuple[ast.Expression, dict[str, str]]:
-    transformed, refs = _replace_refs(_literalize(expression.strip()))
+    transformed, refs = _replace_refs(expression.strip())
+    transformed = _literalize(transformed)
     try:
         tree = ast.parse(transformed, mode="eval")
     except SyntaxError as exc:
@@ -240,16 +351,26 @@ def _stringify(value: Any) -> str:
 
 
 def render_template(template: str, state: Mapping[str, Any]) -> Any:
-    exact = _STATE_REF.fullmatch(template.strip())
-    if exact is not None:
-        value = resolve_path(state, exact.group(1))
+    stripped = template.strip()
+    exact = _parse_state_ref(stripped, 0)
+    if exact is not None and exact[1] == len(stripped):
+        value = resolve_path(state, exact[0])
         return "" if value is _MISSING else value
 
-    def replace(match: re.Match[str]) -> str:
-        value = resolve_path(state, match.group(1))
-        return "" if value is _MISSING else _stringify(value)
-
-    return _STATE_REF.sub(replace, template)
+    parts: list[str] = []
+    i = 0
+    while i < len(template):
+        if template[i] == "$":
+            parsed = _parse_state_ref(template, i)
+            if parsed is not None:
+                body, end = parsed
+                value = resolve_path(state, body)
+                parts.append("" if value is _MISSING else _stringify(value))
+                i = end
+                continue
+        parts.append(template[i])
+        i += 1
+    return "".join(parts)
 
 
 def render_value(value: Any, state: Mapping[str, Any]) -> Any:

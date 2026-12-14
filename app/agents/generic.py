@@ -6,6 +6,7 @@ feed results back, and stream the final answer. Agents with neither keep the
 previous single-call behaviour.
 """
 
+import copy
 import hashlib
 import json
 import logging
@@ -152,6 +153,9 @@ class GenericAgent:
         approver: Approver | None = None,
         request_id: str | None = None,
         conversation_id: str | None = None,
+        sandbox_id: str | None = None,
+        workflow_id: str | None = None,
+        node_id: str | None = None,
     ) -> None:
         self.card = card
         self._client = client
@@ -161,6 +165,10 @@ class GenericAgent:
         self._approver = approver
         self._request_id = request_id
         self._conversation_id = conversation_id
+        bundle_sandbox = bundle.sandbox if bundle is not None else None
+        self._sandbox_id = sandbox_id or getattr(bundle_sandbox, "id", None)
+        self._workflow_id = workflow_id
+        self._node_id = node_id
         self._tool_bindings: list[_ToolBinding] | None = None
         skills = bundle.skills if bundle is not None else []
         self._skills_by_id = {skill.id: skill for skill in skills}
@@ -209,23 +217,32 @@ class GenericAgent:
             tool_chars = len(json.dumps(self._tool_schemas(bindings)))
             budget_chars = max(1000, budget_chars - tool_chars)
 
-        def content_of(message: dict[str, Any]) -> str:
+        truncation_marker = "\n...[truncated]"
+
+        def content_text(message: dict[str, Any]) -> str:
             content = message.get("content")
-            return content if isinstance(content, str) else json.dumps(content)
+            if isinstance(content, str):
+                return content
+            if content is None:
+                return ""
+            return json.dumps(content, default=str, ensure_ascii=False)
+
+        def message_size(message: dict[str, Any]) -> int:
+            return len(json.dumps(message, default=str, ensure_ascii=False)) + 4
 
         def size(items: list[dict[str, Any]]) -> int:
-            return sum(len(content_of(item)) + 32 for item in items)
+            return sum(message_size(item) for item in items)
 
         if size(messages) <= budget_chars:
             return messages
-        fitted = [dict(message) for message in messages]
+        fitted = [copy.deepcopy(message) for message in messages]
         tool_indices = [
             index
             for index, message in enumerate(fitted)
             if message.get("role") == "tool"
         ]
         for index in tool_indices[:-1]:
-            if len(content_of(fitted[index])) > 60:
+            if len(content_text(fitted[index])) > 60:
                 fitted[index]["content"] = (
                     "[older tool result elided to fit context; re-read or re-run if needed]"
                 )
@@ -237,19 +254,66 @@ class GenericAgent:
             keep_system = 1 if fitted and fitted[0].get("role") == "system" else 0
             if last_user > keep_system:
                 fitted = fitted[:keep_system] + fitted[last_user:]
+
+        def shrink_index(index: int, overflow: int) -> int:
+            message = fitted[index]
+            if message.get("role") == "system":
+                return overflow
+            content = message.get("content")
+            if isinstance(content, str) and len(content) > 80:
+                before = message_size(message)
+                max_reduction = max(0, len(content) - len(truncation_marker) - 40)
+                if max_reduction > 0:
+                    reduction = min(overflow, max_reduction)
+                    keep = len(content) - reduction - len(truncation_marker)
+                    message["content"] = f"{content[: max(0, keep)]}{truncation_marker}"
+                    overflow -= before - message_size(message)
+            if overflow <= 0:
+                return overflow
+            tool_calls = message.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tool_call in tool_calls:
+                    if overflow <= 0:
+                        break
+                    if not isinstance(tool_call, dict):
+                        continue
+                    function = tool_call.get("function")
+                    if not isinstance(function, dict):
+                        continue
+                    arguments = function.get("arguments")
+                    if isinstance(arguments, str) and len(arguments) > 60:
+                        before = message_size(message)
+                        function["arguments"] = json.dumps(
+                            {"_truncated": True, "_original_chars": len(arguments)}
+                        )
+                        overflow -= before - message_size(message)
+            return overflow
+
         overflow = size(fitted) - budget_chars
         if overflow > 0:
-            for index in range(len(fitted) - 1, -1, -1):
+            last_user = 0
+            for index, message in enumerate(fitted):
+                if message.get("role") == "user":
+                    last_user = index
+            last_tool = max(
+                (
+                    index
+                    for index, message in enumerate(fitted)
+                    if message.get("role") == "tool"
+                ),
+                default=-1,
+            )
+            protected = {last_user, last_tool}
+            for index in range(len(fitted)):
                 if overflow <= 0:
                     break
-                if fitted[index].get("role") == "system":
+                if index in protected:
                     continue
-                content = content_of(fitted[index])
-                if len(content) <= 100:
-                    continue
-                cut = min(overflow, len(content) - 80)
-                fitted[index]["content"] = f"{content[: len(content) - cut]}\n...[truncated]"
-                overflow -= cut
+                overflow = shrink_index(index, overflow)
+            for index in range(len(fitted)):
+                if overflow <= 0:
+                    break
+                overflow = shrink_index(index, overflow)
         emit_event(
             "context_compacted",
             agent_id=self.card.id,
@@ -500,6 +564,9 @@ class GenericAgent:
             latency_ms=(time.perf_counter() - started) * 1000,
             error_type=error_type,
             reason=reason,
+            sandbox_id=self._sandbox_id,
+            workflow_id=self._workflow_id,
+            node_id=self._node_id,
         )
 
     def _tool_schemas(self, bindings: list[_ToolBinding]) -> list[ChatCompletionFunctionToolParam]:
@@ -712,6 +779,9 @@ class GenericAgent:
                     arguments=arguments,
                     request_id=self._request_id,
                     conversation_id=self._conversation_id,
+                    sandbox_id=self._sandbox_id,
+                    workflow_id=self._workflow_id,
+                    node_id=self._node_id,
                 )
                 try:
                     decision = await self._approver.approve(request)

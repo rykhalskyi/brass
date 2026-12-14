@@ -62,6 +62,7 @@ async def lifespan(app: FastAPI):
 
     sandbox_config = SandboxConfig.load(settings.sandbox_config_file).with_overrides(
         backend=settings.sandbox_backend,
+        allow_local_backend=settings.sandbox_allow_local_backend,
         namespace=settings.sandbox_namespace,
         image=settings.sandbox_image,
         runner_port=settings.sandbox_runner_port,

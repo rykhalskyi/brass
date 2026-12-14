@@ -14,6 +14,8 @@ import os
 import re
 import shlex
 import shutil
+import signal
+import stat
 import tempfile
 import time
 import uuid
@@ -58,6 +60,7 @@ class SandboxProfile(BaseModel):
 
 class SandboxConfig(BaseModel):
     backend: BackendName = "local"
+    allow_local_backend: bool = False
     namespace: str = "brass-sandboxes"
     runner_port: int = 8080
     startup_timeout_seconds: int = 60
@@ -77,6 +80,7 @@ class SandboxConfig(BaseModel):
         self,
         *,
         backend: str | None = None,
+        allow_local_backend: bool | None = None,
         namespace: str | None = None,
         image: str | None = None,
         runner_port: int | None = None,
@@ -85,6 +89,8 @@ class SandboxConfig(BaseModel):
         data = self.model_dump()
         if backend is not None:
             data["backend"] = backend
+        if allow_local_backend is not None:
+            data["allow_local_backend"] = allow_local_backend
         if namespace is not None:
             data["namespace"] = namespace
         if runner_port is not None:
@@ -109,6 +115,7 @@ class RawExecResult:
     exit_code: int
     stdout: str
     stderr: str
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,6 +144,155 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return f"{text[:limit]}\n... [truncated {len(text) - limit} chars]", True
+
+
+def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, AttributeError):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+
+
+async def _read_capped(
+    stream: asyncio.StreamReader | None,
+    cap: int,
+    overflow: asyncio.Event,
+) -> bytes:
+    if stream is None:
+        return b""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            break
+        room = cap - total
+        if room > 0:
+            part = chunk[:room]
+            chunks.append(part)
+            total += len(part)
+        if len(chunk) > max(room, 0):
+            overflow.set()
+            break
+    return b"".join(chunks)
+
+
+async def _communicate_bounded(
+    proc: asyncio.subprocess.Process,
+    *,
+    stdin: bytes | None,
+    timeout: float,
+    max_chars: int,
+) -> tuple[bytes, bytes, bool, bool]:
+    """Return (stdout, stderr, truncated, timed_out) with bounded memory."""
+    cap = max(1, int(max_chars)) * 4 + 4
+    overflow = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(0.0, float(timeout))
+
+    async def feed_stdin() -> None:
+        if stdin is None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(stdin)
+            await proc.stdin.drain()
+            proc.stdin.close()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    out_task = asyncio.create_task(_read_capped(proc.stdout, cap, overflow))
+    err_task = asyncio.create_task(_read_capped(proc.stderr, cap, overflow))
+    writer = asyncio.create_task(feed_stdin()) if stdin is not None else None
+    pending: set[asyncio.Task[bytes]] = {out_task, err_task}
+    timed_out = False
+    try:
+        while pending:
+            if overflow.is_set():
+                _kill_process_group(proc)
+                break
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                timed_out = True
+                _kill_process_group(proc)
+                break
+            done, pending = await asyncio.wait(
+                pending,
+                timeout=min(remaining, 0.05),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in done:
+                task.result()
+        if pending:
+            try:
+                await asyncio.wait_for(asyncio.gather(*pending), timeout=1.0)
+            except TimeoutError:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+        if writer is not None:
+            if not writer.done():
+                writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
+        await proc.wait()
+    except asyncio.CancelledError:
+        _kill_process_group(proc)
+        for task in pending:
+            if not task.done():
+                task.cancel()
+        if writer is not None and not writer.done():
+            writer.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        if writer is not None:
+            await asyncio.gather(writer, return_exceptions=True)
+        raise
+    stdout = out_task.result() if out_task.done() and not out_task.cancelled() else b""
+    stderr = err_task.result() if err_task.done() and not err_task.cancelled() else b""
+    return stdout, stderr, overflow.is_set(), timed_out
+
+
+def _read_line_range(
+    path: Path,
+    *,
+    offset: int,
+    limit: int,
+    max_chars: int,
+) -> tuple[list[str], bool]:
+    """Read a bounded line range without loading the whole file into memory."""
+    start = max(0, offset - 1)
+    max_line_bytes = max(1024, max_chars * 4)
+    max_scan_bytes = max(8_000_000, max_chars * 256)
+    selected: list[str] = []
+    more = False
+    line_no = 0
+    scanned = 0
+    with path.open("rb") as handle:
+        while True:
+            raw = handle.readline(max_line_bytes + 1)
+            if not raw:
+                break
+            scanned += len(raw)
+            line_no += 1
+            if len(raw) > max_line_bytes and not raw.endswith(b"\n"):
+                while True:
+                    tail = handle.readline(65536)
+                    scanned += len(tail)
+                    if not tail or tail.endswith(b"\n"):
+                        break
+                raw = raw[:max_line_bytes]
+            text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            index = line_no - 1
+            if start <= index < start + limit:
+                selected.append(f"{line_no}: {text}")
+            elif index >= start + limit:
+                more = True
+                break
+            if scanned >= max_scan_bytes:
+                more = True
+                break
+    return selected, more
 
 
 class SandboxBackend(Protocol):
@@ -191,20 +347,21 @@ class LocalSandboxBackend:
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(stdin.encode() if stdin is not None else None),
-                timeout=timeout_seconds,
-            )
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise
+        stdout, stderr, truncated, timed_out = await _communicate_bounded(
+            proc,
+            stdin=stdin.encode() if stdin is not None else None,
+            timeout=timeout_seconds,
+            max_chars=self._profile.max_output_chars,
+        )
+        if timed_out:
+            raise TimeoutError
         return RawExecResult(
             exit_code=proc.returncode or 0,
             stdout=stdout.decode(errors="replace"),
             stderr=stderr.decode(errors="replace"),
+            truncated=truncated,
         )
 
 
@@ -228,20 +385,21 @@ class DockerSandboxBackend:
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
         )
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(stdin.encode() if stdin is not None else None),
-                timeout=timeout,
-            )
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise
+        stdout, stderr, truncated, timed_out = await _communicate_bounded(
+            proc,
+            stdin=stdin.encode() if stdin is not None else None,
+            timeout=timeout,
+            max_chars=self._profile.max_output_chars,
+        )
+        if timed_out:
+            raise TimeoutError
         return RawExecResult(
             exit_code=proc.returncode or 0,
             stdout=stdout.decode(errors="replace"),
             stderr=stderr.decode(errors="replace"),
+            truncated=truncated,
         )
 
     async def start(self, session_id: str, profile: SandboxProfile, root: Path) -> None:
@@ -405,6 +563,7 @@ SANDBOX_TOOLS: tuple[SandboxTool, ...] = (
         name="extract_patch",
         description="Extract the current working tree changes as a unified diff.",
         input_schema={"type": "object", "properties": {}},
+        mutating=True,
     ),
 )
 
@@ -416,11 +575,13 @@ class SandboxSession:
         profile_name: str,
         profile: SandboxProfile,
         backend_name: str,
+        allow_local_backend: bool = False,
     ) -> None:
         self.id = uuid.uuid4().hex[:12]
         self.profile_name = profile_name
         self.profile = profile
         self.backend_name = profile.backend or backend_name
+        self._allow_local_backend = allow_local_backend
         self.root: Path | None = None
         self._backend: SandboxBackend | None = None
         self._started = False
@@ -428,6 +589,11 @@ class SandboxSession:
     async def start(self) -> None:
         if self._started:
             return
+        if self.backend_name not in ("docker", "kubernetes") and not self._allow_local_backend:
+            raise SandboxError(
+                "local sandbox backend is disabled; set allow_local_backend=true "
+                "only for development/tests"
+            )
         root = Path(tempfile.mkdtemp(prefix=f"brass-sandbox-{self.id}-"))
         self.root = root
         if self.backend_name == "docker":
@@ -519,7 +685,7 @@ class SandboxSession:
             exit_code=raw.exit_code,
             stdout=stdout,
             stderr=stderr,
-            truncated=truncated_out or truncated_err,
+            truncated=raw.truncated or truncated_out or truncated_err,
             duration_ms=(time.perf_counter() - started) * 1000,
         )
 
@@ -527,22 +693,25 @@ class SandboxSession:
         self, path: str | Path, *, offset: int = 1, limit: int = 200
     ) -> str:
         target = self._resolve(path)
-        if not target.is_file():
+        try:
+            info = target.stat()
+        except OSError as exc:
+            raise SandboxError(f"file not found: {path}") from exc
+        if not stat.S_ISREG(info.st_mode):
             raise SandboxError(f"file not found: {path}")
         offset = max(1, int(offset))
         limit = max(1, min(int(limit), 1000))
-        text = target.read_text(errors="replace")
-        lines = text.splitlines()
-        start = offset - 1
-        selected = lines[start : start + limit]
-        rendered = "\n".join(
-            f"{start + index + 1}: {line}" for index, line in enumerate(selected)
+        selected, more = _read_line_range(
+            target,
+            offset=offset,
+            limit=limit,
+            max_chars=self.profile.max_file_chars,
         )
+        rendered = "\n".join(selected)
         if not rendered:
             rendered = "(no lines)"
-        more = len(lines) - (start + len(selected))
-        if more > 0:
-            rendered += f"\n... [{more} more lines; use offset={start + len(selected) + 1}]"
+        if more:
+            rendered += f"\n... [more lines; use offset={offset + len(selected)}]"
         rendered, _ = _truncate(rendered, self.profile.max_file_chars)
         return rendered
 
@@ -586,7 +755,7 @@ class SandboxSession:
             exit_code=raw.exit_code,
             stdout=stdout,
             stderr=stderr,
-            truncated=truncated_out or truncated_err,
+            truncated=raw.truncated or truncated_out or truncated_err,
         )
 
     async def list_dir(self, path: str | Path = ".") -> str:
@@ -612,6 +781,7 @@ class SandboxSession:
         max_hits = max(1, min(int(max_hits), 200))
         hits: list[str] = []
         files: list[Path] = []
+        root = self.workspace.resolve()
         if target.is_file():
             files = [target]
         elif target.is_dir():
@@ -620,15 +790,30 @@ class SandboxSession:
                     name
                     for name in dirs
                     if name not in {".git", "node_modules", ".venv"}
+                    and not (Path(current) / name).is_symlink()
                 )
                 for name in sorted(names):
                     candidate = Path(current) / name
-                    if candidate.stat().st_size <= 200_000:
-                        files.append(candidate)
+                    try:
+                        info = candidate.lstat()
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    try:
+                        resolved = candidate.resolve(strict=True)
+                    except OSError:
+                        continue
+                    if not resolved.is_relative_to(root):
+                        continue
+                    if info.st_size <= 200_000:
+                        files.append(resolved)
         else:
             raise SandboxError(f"path not found: {path}")
         for file_path in files:
             try:
+                if file_path.is_symlink() or not file_path.is_file():
+                    continue
                 lines = file_path.read_text(errors="replace").splitlines()
             except OSError:
                 continue
@@ -682,6 +867,11 @@ class SandboxManager:
     async def open(self, profile_name: str | None = None) -> SandboxSession:
         profile = self.config.profile(profile_name)
         backend = profile.backend or self.config.backend
+        if backend == "local" and not self.config.allow_local_backend:
+            raise SandboxError(
+                "local sandbox backend is disabled; set allow_local_backend=true "
+                "only for development/tests"
+            )
         if backend == "kubernetes":
             from .kubernetes_sandbox import KubernetesSandboxSession
 
@@ -695,6 +885,7 @@ class SandboxManager:
                 profile_name=profile_name or self.config.default_profile,
                 profile=profile,
                 backend_name=backend,
+                allow_local_backend=self.config.allow_local_backend,
             )
         await session.start()
         self._sessions[session.id] = session

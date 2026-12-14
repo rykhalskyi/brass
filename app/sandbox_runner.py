@@ -8,7 +8,9 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -80,6 +82,16 @@ def _child_env() -> dict[str, str]:
     return env
 
 
+def _kill_group(proc: subprocess.Popen[bytes]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+
+
 def _run_process(
     args: list[str],
     *,
@@ -89,6 +101,8 @@ def _run_process(
     max_chars: int | None = None,
 ) -> dict[str, Any]:
     limit = max_chars or max_output_chars()
+    cap = max(1, int(limit)) * 4 + 4
+    timeout = max(1, min(int(timeout_seconds), 600))
     started = time.perf_counter()
     proc = subprocess.Popen(
         args,
@@ -97,19 +111,69 @@ def _run_process(
         stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
         start_new_session=True,
     )
-    try:
-        stdout, stderr = proc.communicate(
-            stdin, timeout=max(1, min(int(timeout_seconds), 600))
-        )
-    except subprocess.TimeoutExpired:
+    out = bytearray()
+    err = bytearray()
+    overflow = threading.Event()
+
+    def read_stream(stream: Any, buffer: bytearray) -> None:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            while not overflow.is_set() and len(buffer) <= cap:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                room = cap - len(buffer)
+                if room > 0:
+                    buffer.extend(chunk[:room])
+                if len(chunk) > max(room, 0):
+                    overflow.set()
+                    break
+        except OSError:
             pass
+
+    def write_stdin() -> None:
+        if stdin is None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(stdin.encode())
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+    out_thread = threading.Thread(target=read_stream, args=(proc.stdout, out), daemon=True)
+    err_thread = threading.Thread(target=read_stream, args=(proc.stderr, err), daemon=True)
+    writer = threading.Thread(target=write_stdin, daemon=True) if stdin is not None else None
+    out_thread.start()
+    err_thread.start()
+    if writer is not None:
+        writer.start()
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    try:
+        while True:
+            if overflow.is_set():
+                _kill_group(proc)
+                break
+            if not out_thread.is_alive() and not err_thread.is_alive():
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_group(proc)
+                break
+            time.sleep(0.01)
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
         proc.wait()
+    except BaseException:
+        _kill_group(proc)
+        raise
+    finally:
+        for thread in (out_thread, err_thread, writer):
+            if thread is not None:
+                thread.join(timeout=1)
+    if timed_out:
         return {
             "exit_code": -1,
             "stdout": "",
@@ -118,16 +182,55 @@ def _run_process(
             "truncated": False,
             "duration_ms": (time.perf_counter() - started) * 1000,
         }
-    stdout, truncated_out = truncate(stdout, limit)
-    stderr, truncated_err = truncate(stderr, limit)
+    stdout_text = bytes(out).decode(errors="replace")
+    stderr_text = bytes(err).decode(errors="replace")
+    stdout_text, truncated_out = truncate(stdout_text, limit)
+    stderr_text, truncated_err = truncate(stderr_text, limit)
     return {
         "exit_code": proc.returncode or 0,
-        "stdout": stdout,
-        "stderr": stderr,
+        "stdout": stdout_text,
+        "stderr": stderr_text,
         "timed_out": False,
-        "truncated": truncated_out or truncated_err,
+        "truncated": overflow.is_set() or truncated_out or truncated_err,
         "duration_ms": (time.perf_counter() - started) * 1000,
     }
+
+
+def _read_line_range(
+    path: Path, *, offset: int, limit: int, max_chars: int
+) -> tuple[list[str], bool]:
+    start = max(0, offset - 1)
+    max_line_bytes = max(1024, max_chars * 4)
+    max_scan_bytes = max(8_000_000, max_chars * 256)
+    selected: list[str] = []
+    more = False
+    line_no = 0
+    scanned = 0
+    with path.open("rb") as handle:
+        while True:
+            raw = handle.readline(max_line_bytes + 1)
+            if not raw:
+                break
+            scanned += len(raw)
+            line_no += 1
+            if len(raw) > max_line_bytes and not raw.endswith(b"\n"):
+                while True:
+                    tail = handle.readline(65536)
+                    scanned += len(tail)
+                    if not tail or tail.endswith(b"\n"):
+                        break
+                raw = raw[:max_line_bytes]
+            text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            index = line_no - 1
+            if start <= index < start + limit:
+                selected.append(f"{line_no}: {text}")
+            elif index >= start + limit:
+                more = True
+                break
+            if scanned >= max_scan_bytes:
+                more = True
+                break
+    return selected, more
 
 
 def exec_command(
@@ -161,21 +264,22 @@ def read_file(
 ) -> str:
     root = (root or workdir_root()).resolve()
     target = resolve_path(path, root)
-    if not target.is_file():
+    try:
+        info = target.stat()
+    except OSError as exc:
+        raise RunnerError(f"file not found: {path}") from exc
+    if not stat.S_ISREG(info.st_mode):
         raise RunnerError(f"file not found: {path}")
     offset = max(1, int(offset))
     limit = max(1, min(int(limit), 1000))
-    lines = target.read_text(errors="replace").splitlines()
-    start = offset - 1
-    selected = lines[start : start + limit]
-    rendered = "\n".join(
-        f"{start + index + 1}: {line}" for index, line in enumerate(selected)
+    selected, more = _read_line_range(
+        target, offset=offset, limit=limit, max_chars=max_file_chars()
     )
+    rendered = "\n".join(selected)
     if not rendered:
         rendered = "(no lines)"
-    more = len(lines) - (start + len(selected))
-    if more > 0:
-        rendered += f"\n... [{more} more lines; use offset={start + len(selected) + 1}]"
+    if more:
+        rendered += f"\n... [more lines; use offset={offset + len(selected)}]"
     rendered, _ = truncate(rendered, max_file_chars())
     return rendered
 
@@ -243,19 +347,31 @@ def grep(
                 name
                 for name in dirs
                 if name not in {".git", "node_modules", ".venv"}
+                and not (Path(current) / name).is_symlink()
             )
             for name in sorted(names):
                 candidate = Path(current) / name
                 try:
-                    if candidate.stat().st_size <= 200_000:
-                        files.append(candidate)
+                    info = candidate.lstat()
                 except OSError:
                     continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                try:
+                    resolved = candidate.resolve(strict=True)
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(root):
+                    continue
+                if info.st_size <= 200_000:
+                    files.append(resolved)
     else:
         raise RunnerError(f"path not found: {path}")
     hits: list[str] = []
     for file_path in files:
         try:
+            if file_path.is_symlink() or not file_path.is_file():
+                continue
             lines = file_path.read_text(errors="replace").splitlines()
         except OSError:
             continue

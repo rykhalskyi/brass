@@ -57,6 +57,7 @@ class Settings(BaseSettings):
 
     # Sandbox overrides for Kubernetes deployments (config/sandbox.yaml defaults).
     sandbox_backend: str | None = None
+    sandbox_allow_local_backend: bool | None = None
     sandbox_namespace: str | None = None
     sandbox_image: str | None = None
     sandbox_runner_port: int | None = None

@@ -31,6 +31,7 @@ from ..registries.skill_registry import SkillRegistry
 from ..security.approval import ApprovalDecision, ApprovalRequest, Approver
 from ..security.context import UserContext
 from ..security.policy import Authorizer
+from ..services.audit import audit_security_event
 from ..services.sandbox import SandboxConfig, SandboxSession
 from ..services.tracing import span
 from .expressions import (
@@ -199,6 +200,7 @@ def _validate_graph(card: WorkflowCard) -> None:
             f"{card.execution.max_steps}"
         )
 
+    node_by_id = {node.id: node for node in card.nodes}
     for node in card.nodes:
         if node.id in (START_ID, END_ID):
             raise ValueError(f"workflow {card.id!r} node id {node.id!r} is reserved")
@@ -206,6 +208,10 @@ def _validate_graph(card: WorkflowCard) -> None:
             raise ValueError(f"workflow {card.id!r} agent node {node.id!r} needs ref")
         if node.kind == "parallel" and not node.refs:
             raise ValueError(f"workflow {card.id!r} parallel node {node.id!r} needs refs")
+        if node.kind == "branch" and not node.cases and not node.default:
+            raise ValueError(
+                f"workflow {card.id!r} branch node {node.id!r} needs cases or default"
+            )
         if node.when is not None:
             try:
                 validate_expression(node.when)
@@ -231,10 +237,19 @@ def _validate_graph(card: WorkflowCard) -> None:
             raise ValueError(f"workflow {card.id!r} has edge from END")
         if edge.to == START_ID:
             raise ValueError(f"workflow {card.id!r} has edge to START")
+        if edge.from_ == START_ID and edge.to == END_ID and card.nodes:
+            raise ValueError(
+                f"workflow {card.id!r} cannot have an unconditional START -> END edge"
+            )
         if edge.from_ != START_ID and edge.from_ not in node_ids:
             raise ValueError(f"workflow {card.id!r} edge from unknown node {edge.from_!r}")
         if edge.to != END_ID and edge.to not in node_ids:
             raise ValueError(f"workflow {card.id!r} edge to unknown node {edge.to!r}")
+        if edge.from_ in node_by_id and node_by_id[edge.from_].kind == "branch":
+            raise ValueError(
+                f"workflow {card.id!r} branch {edge.from_!r} must use cases/default, "
+                "not explicit edges"
+            )
         if edge.from_ == edge.to:
             raise ValueError(f"workflow {card.id!r} has self-loop on {edge.from_!r}")
         if edge.when is not None:
@@ -331,6 +346,24 @@ def _validate_refs(
                 raise ValueError(
                     f"workflow {card.id!r} parallel node {node.id!r} in a sandboxed "
                     "workflow must be read_only or use isolated sandboxes"
+                )
+        start_targets, outgoing, incoming = _edge_targets(card)
+        roots = list(dict.fromkeys(start_targets))
+        if not roots:
+            roots = [node.id for node in card.nodes if not incoming[node.id]]
+        if len(roots) > 1:
+            raise ValueError(
+                f"workflow {card.id!r} has multiple entry nodes in a sandboxed workflow; "
+                "concurrent mutation is not allowed"
+            )
+        for node in card.nodes:
+            if node.kind == "branch":
+                continue
+            targets = list(dict.fromkeys(outgoing.get(node.id, [])))
+            if len(targets) > 1:
+                raise ValueError(
+                    f"workflow {card.id!r} node {node.id!r} fans out to multiple nodes "
+                    "in a sandboxed workflow; concurrent mutation is not allowed"
                 )
 
 
@@ -440,6 +473,18 @@ class _AgentRunner:
             }
         user = _user_from_config(config)
         if self._authorizer is not None and not self._authorizer.can_use_agent(user, card.id):
+            audit_security_event(
+                event="authorization_denial",
+                outcome="denied",
+                user=user,
+                agent_id=card.id,
+                resource="agent",
+                reason="agent_not_authorized",
+                request_id=state.get("request_id"),
+                conversation_id=state.get("conversation_id"),
+                workflow_id=state.get("workflow_id"),
+                node_id=node_id,
+            )
             return {
                 "agent_id": card.id,
                 "output": "You are not authorized to use this agent.",
@@ -456,8 +501,10 @@ class _AgentRunner:
             bundle = resolve_dependencies(card, self._mcp_registry, self._skill_registry)
             configurable = (config or {}).get("configurable") or {}
             sandbox = configurable.get("sandbox_session")
+            sandbox_id = None
             if isinstance(sandbox, SandboxSession):
                 bundle = replace(bundle, sandbox=sandbox, sandbox_read_only=read_only)
+                sandbox_id = sandbox.id
             agent = self._factory.build(
                 card,
                 bundle,
@@ -466,6 +513,9 @@ class _AgentRunner:
                 conversation_id=state.get("conversation_id"),
                 authorizer=self._authorizer,
                 approver=self._approver,
+                sandbox_id=sandbox_id,
+                workflow_id=state.get("workflow_id"),
+                node_id=node_id,
             )
             result = _normalize_result(
                 card.id,
@@ -590,6 +640,8 @@ def _compile_workflow(
                             arguments={"workflow_id": card.id, "node_id": node.id},
                             request_id=state.get("request_id"),
                             conversation_id=state.get("conversation_id"),
+                            workflow_id=card.id,
+                            node_id=node.id,
                         )
                     )
                 emit_event(
@@ -628,13 +680,11 @@ def _compile_workflow(
                 return {"nodes_state": {node.id: output}}
 
             if node.kind == "branch":
-                if node.cases:
-                    selected = next(
-                        (case.to for case in node.cases if evaluate_condition(case.when, root)),
-                        node.default or END_ID,
-                    )
-                    return {"nodes_state": {node.id: {"selected": selected}}}
-                return {"nodes_state": {node.id: {"status": "ok"}}}
+                selected = next(
+                    (case.to for case in node.cases if evaluate_condition(case.when, root)),
+                    node.default or END_ID,
+                )
+                return {"nodes_state": {node.id: {"selected": selected}}}
 
             raise ValueError(f"unsupported workflow node kind: {node.kind!r}")
 
@@ -657,8 +707,12 @@ def _compile_workflow(
             builder.add_conditional_edges(START, lambda _state, roots=roots: roots)
 
     for node in card.nodes:
-        if node.kind == "branch" and node.cases:
-            targets = [*[case.to for case in node.cases], node.default or END_ID]
+        if node.kind == "branch":
+            targets = list(
+                dict.fromkeys(
+                    [*[case.to for case in node.cases], node.default or END_ID]
+                )
+            )
 
             def branch_path(
                 state: WorkflowState,

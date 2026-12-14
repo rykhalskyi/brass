@@ -75,7 +75,7 @@ def test_context_budget_elides_old_tool_results():
 
 @pytest.mark.asyncio
 async def test_local_sandbox_workspace_tools_and_confinement():
-    manager = SandboxManager(SandboxConfig())
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
     async with manager.session() as sandbox:
         await sandbox.write_file("src/app.py", "print('hi')\n")
         assert "print('hi')" in await sandbox.read_file("src/app.py")
@@ -104,12 +104,13 @@ async def test_local_sandbox_workspace_tools_and_confinement():
 @pytest.mark.asyncio
 async def test_sandbox_exec_timeout_and_output_cap():
     config = SandboxConfig(
+        allow_local_backend=True,
         profiles={
             "default": {
                 "timeout_seconds": 1,
                 "max_output_chars": 10,
             }
-        }
+        },
     )
     manager = SandboxManager(config)
     async with manager.session() as sandbox:
@@ -123,7 +124,7 @@ async def test_sandbox_exec_timeout_and_output_cap():
 
 @pytest.mark.asyncio
 async def test_sandbox_extract_patch_with_git_repo():
-    manager = SandboxManager(SandboxConfig())
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
     async with manager.session() as sandbox:
         init = await sandbox.exec(
             "git init -q && git config user.email test@example.com "
@@ -139,7 +140,7 @@ async def test_sandbox_extract_patch_with_git_repo():
 
 @pytest.mark.asyncio
 async def test_agent_uses_sandbox_tools_in_brass_loop():
-    manager = SandboxManager(SandboxConfig())
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
     async with manager.session() as sandbox:
         card = AgentCard(
             id="developer",
@@ -178,7 +179,7 @@ async def test_agent_uses_sandbox_tools_in_brass_loop():
 
 @pytest.mark.asyncio
 async def test_read_only_sandbox_hides_mutating_tools():
-    manager = SandboxManager(SandboxConfig())
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
     async with manager.session() as sandbox:
         card = AgentCard(
             id="reviewer",
@@ -208,7 +209,7 @@ async def test_read_only_sandbox_hides_mutating_tools():
 
 @pytest.mark.asyncio
 async def test_sandbox_tool_approval_and_authorization():
-    manager = SandboxManager(SandboxConfig())
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
     async with manager.session() as sandbox:
         card = AgentCard(
             id="developer",
@@ -291,7 +292,7 @@ async def test_sandbox_tool_approval_and_authorization():
 
 @pytest.mark.asyncio
 async def test_workflow_shares_one_sandbox_between_agents():
-    manager = SandboxManager(SandboxConfig())
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
 
     class WritingAgent:
         def __init__(self, card, bundle):

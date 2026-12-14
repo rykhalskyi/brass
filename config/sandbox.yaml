@@ -2,7 +2,10 @@
 # backend: local (dev/tests ephemeral workspace), docker (container per run via
 # Docker CLI) or kubernetes (Pod per run with the HTTP sandbox runner).
 # Kubernetes deployment overrides backend/namespace/image via SANDBOX_* env vars.
+# Local executes on the host as the Brass user and is disabled unless explicitly
+# enabled for development/tests (SANDBOX_ALLOW_LOCAL_BACKEND=true).
 backend: local
+allow_local_backend: false
 namespace: brass-sandboxes
 runner_port: 8080
 startup_timeout_seconds: 60

@@ -7,6 +7,7 @@ on runs/checkpoints.
 
 import asyncio
 import logging
+import re
 from dataclasses import asdict, replace
 from typing import Any
 
@@ -26,6 +27,7 @@ from ..security.approval import Approver
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_security_event
+from ..services.citations import citation_from_dict, format_sources_footer
 from ..services.sandbox import SandboxManager
 from ..services.tracing import span
 from .router import Router, RoutingDecision, select_basic
@@ -50,6 +52,10 @@ def _route_dict(decision: RoutingDecision) -> dict[str, Any]:
     return asdict(decision)
 
 
+def _citation_key(citation: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return (citation.get("server"), citation.get("tool"), citation.get("document_id"))
+
+
 def _merge_citations(
     results: list[dict[str, Any]], citations: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -64,7 +70,7 @@ def _merge_citations(
     for citation in source:
         if not isinstance(citation, dict):
             continue
-        key = (citation.get("server"), citation.get("tool"), citation.get("document_id"))
+        key = _citation_key(citation)
         if key in seen:
             continue
         seen.add(key)
@@ -74,6 +80,55 @@ def _merge_citations(
         if len(merged) >= 12:
             break
     return merged
+
+
+_SOURCES_FOOTER_RE = re.compile(r"\n*\nSources:\n(?:- \[S\d+\] .*\n?)+\s*$")
+_INLINE_CITATION_RE = re.compile(r"\[S(\d+)\]")
+
+
+def _strip_sources_footer(output: str) -> str:
+    return _SOURCES_FOOTER_RE.sub("", output).rstrip()
+
+
+def _rewrite_result_outputs(
+    results: list[dict[str, Any]], merged: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    global_by_key = {_citation_key(citation): citation["id"] for citation in merged}
+    rewritten: list[dict[str, Any]] = []
+    for result in results:
+        entry = dict(result)
+        local_map: dict[str, str] = {}
+        for citation in result.get("citations") or []:
+            if not isinstance(citation, dict):
+                continue
+            local_id = citation.get("id")
+            global_id = global_by_key.get(_citation_key(citation))
+            if isinstance(local_id, str) and global_id is not None:
+                local_map[local_id] = global_id
+        output = result.get("output")
+        if isinstance(output, str) and output:
+            text = _strip_sources_footer(output)
+
+            def replace(
+                match: re.Match[str], mapping: dict[str, str] = local_map
+            ) -> str:
+                local_id = f"S{match.group(1)}"
+                return f"[{mapping.get(local_id, local_id)}]"
+
+            entry["output"] = _INLINE_CITATION_RE.sub(replace, text)
+        rewritten.append(entry)
+    return rewritten
+
+
+def _reset_run_fields() -> dict[str, Any]:
+    return {
+        "workflow_results": [],
+        "agent_results": [],
+        "citations": [],
+        "final": None,
+        "sandbox_id": None,
+        "status": "",
+    }
 
 
 def _workflow_chunks(workflow_id: str, content: str) -> list[dict[str, Any]]:
@@ -160,13 +215,17 @@ def build_graph(
                     reason="agent_not_authorized",
                     request_id=state.get("request_id"),
                     conversation_id=state.get("conversation_id"),
+                    workflow_id=explicit_workflow,
                 )
                 with span("route", input=messages) as route_span:
                     route_span.update(output=forbidden, metadata={"agent_id": None})
                 return {
+                    **_reset_run_fields(),
                     "route": forbidden,
                     "agent_id": None,
                     "workflow_id": None,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
                     "status": "forbidden",
                     "config_version": config_version,
                 }
@@ -192,13 +251,17 @@ def build_graph(
                     reason="workflow_not_authorized",
                     request_id=state.get("request_id"),
                     conversation_id=state.get("conversation_id"),
+                    workflow_id=explicit_workflow,
                 )
                 with span("route", input=messages) as route_span:
                     route_span.update(output=forbidden, metadata={"agent_id": None})
                 return {
+                    **_reset_run_fields(),
                     "route": forbidden,
                     "agent_id": None,
                     "workflow_id": None,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
                     "status": "forbidden",
                     "config_version": config_version,
                 }
@@ -219,9 +282,12 @@ def build_graph(
                 )
                 route = _route_dict(decision)
                 update: dict[str, Any] = {
+                    **_reset_run_fields(),
                     "route": route,
                     "agent_id": decision.agent_id,
                     "workflow_id": decision.workflow_id,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
                     "config_version": config_version,
                 }
             else:
@@ -237,9 +303,12 @@ def build_graph(
                     allowed_workflows=allowed_workflows,
                 )
                 update = {
+                    **_reset_run_fields(),
                     "route": asdict(routing),
                     "agent_id": routing.agent_id,
                     "workflow_id": routing.workflow_id,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
                     "config_version": config_version,
                     **extra,
                 }
@@ -322,6 +391,8 @@ def build_graph(
                     conversation_id=state.get("conversation_id"),
                     authorizer=authorizer,
                     approver=approver,
+                    sandbox_id=sandbox_id,
+                    workflow_id=state.get("workflow_id"),
                 )
                 messages = state.get("messages", [])
                 on_chunk = (
@@ -338,12 +409,12 @@ def build_graph(
             )
             update: dict[str, Any] = {
                 "agent_results": [result],
+                "workflow_results": [],
                 "final": result["output"],
                 "status": result["status"],
                 "citations": citations,
+                "sandbox_id": sandbox_id,
             }
-            if sandbox_id is not None:
-                update["sandbox_id"] = sandbox_id
             return update
 
     async def run_workflow_node(
@@ -378,6 +449,7 @@ def build_graph(
                 reason="workflow_not_authorized",
                 request_id=state.get("request_id"),
                 conversation_id=state.get("conversation_id"),
+                workflow_id=card.id,
             )
             return {
                 "status": "forbidden",
@@ -430,12 +502,20 @@ def build_graph(
                     "messages": state.get("messages", []),
                     "workflow_id": card.id,
                 }
+                timeout_cm = asyncio.timeout(card.execution.timeout_seconds)
                 try:
-                    async with asyncio.timeout(card.execution.timeout_seconds):
+                    async with timeout_cm:
                         result = await compiled.graph.ainvoke(
                             initial, config={"configurable": inner_configurable}
                         )
                 except TimeoutError:
+                    if not timeout_cm.expired():
+                        emit_event(
+                            "workflow_completed",
+                            workflow_id=card.id,
+                            status="error",
+                        )
+                        raise
                     message = (
                         f"Workflow timed out after {card.execution.timeout_seconds}s."
                     )
@@ -450,6 +530,7 @@ def build_graph(
                         "final": message,
                         "workflow_results": [],
                         "citations": [],
+                        "sandbox_id": sandbox_id,
                     }
             finally:
                 if sandbox is not None and sandbox_manager is not None:
@@ -489,9 +570,9 @@ def build_graph(
                 "citations": citations,
                 "status": status,
                 "workflow_id": card.id,
+                "sandbox_id": sandbox_id,
+                "final": None,
             }
-            if sandbox_id is not None:
-                update["sandbox_id"] = sandbox_id
             return update
 
     async def aggregate_node(
@@ -513,6 +594,8 @@ def build_graph(
             }
         results = list(state.get("workflow_results") or [])
         current_citations = list(state.get("citations") or [])
+        citations = _merge_citations(results, current_citations)
+        rewritten_results = _rewrite_result_outputs(results, citations)
         final: str
         if state.get("status") == "approval_required":
             final = "Approval required to continue this workflow."
@@ -523,7 +606,7 @@ def build_graph(
         else:
             outputs = [
                 (result.get("agent_id"), result.get("output") or "")
-                for result in results
+                for result in rewritten_results
                 if result.get("output")
             ]
             if len(outputs) == 1:
@@ -535,12 +618,21 @@ def build_graph(
                 )
             else:
                 final = ""
-        citations = _merge_citations(results, current_citations)
+        footer = format_sources_footer(
+            [citation_from_dict(citation) for citation in citations]
+        )
+        if footer:
+            final = f"{final}{footer}" if final else footer.lstrip("\n")
         if state.get("stream") and final:
             writer = _stream_writer()
             for chunk in _workflow_chunks(workflow_id, final):
                 writer(chunk)
-        return {"final": final, "citations": citations}
+        return {
+            "final": final,
+            "citations": citations,
+            "workflow_results": rewritten_results,
+            "agent_results": rewritten_results,
+        }
 
     def _after_route(state: OrchestratorState) -> str:
         if state.get("status") == "forbidden":

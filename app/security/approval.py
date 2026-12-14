@@ -13,6 +13,9 @@ class ApprovalRequest:
     arguments: dict[str, Any]
     request_id: str | None = None
     conversation_id: str | None = None
+    sandbox_id: str | None = None
+    workflow_id: str | None = None
+    node_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,9 @@ def maybe_request(
     arguments: dict[str, Any],
     request_id: str | None,
     conversation_id: str | None,
+    sandbox_id: str | None = None,
+    workflow_id: str | None = None,
+    node_id: str | None = None,
 ) -> ApprovalRequest:
     return ApprovalRequest(
         actor=user.actor,
@@ -44,4 +50,7 @@ def maybe_request(
         arguments=arguments,
         request_id=request_id,
         conversation_id=conversation_id,
+        sandbox_id=sandbox_id,
+        workflow_id=workflow_id,
+        node_id=node_id,
     )
