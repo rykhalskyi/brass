@@ -58,6 +58,18 @@ def test_router_falls_back_to_priority_agent():
     assert decision["reason"] == "priority_fallback"
 
 
+def test_builtin_agents_disable_citations():
+    registry = AgentRegistry.load(get_settings().agents_dir)
+    assert all(card.execution.citations == "off" for card in registry.all())
+
+
+def test_execution_citations_rejects_unknown_mode():
+    with pytest.raises(ValueError):
+        AgentCard.model_validate(
+            {"id": "a", "name": "A", "execution": {"citations": "sometimes"}}
+        )
+
+
 def test_resources_are_typed_and_rag_is_ignored():
     card = AgentCard.model_validate(
         {

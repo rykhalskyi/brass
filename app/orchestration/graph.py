@@ -1,36 +1,211 @@
-"""LangGraph request lifecycle (single-agent MVP, §8.1).
+"""LangGraph request lifecycle: single-agent and multi-agent workflow paths.
 
-START -> route -> run_agent -> END. Compiled once with an in-memory checkpointer
-for local dev; swap to the PostgreSQL checkpointer in M3.
+START -> route -> (run_agent | run_workflow -> aggregate) -> END. Compiled once
+with the configured checkpointer; workflow cards carry a config_version recorded
+on runs/checkpoints.
 """
 
-from dataclasses import asdict
+import asyncio
+import json
+import logging
+import re
+from dataclasses import asdict, replace
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
 from ..agents.factory import AgentFactory
 from ..agents.registry import AgentRegistry
 from ..agents.resolver import resolve_dependencies
-from ..agents.runtime import run_agent
+from ..agents.runtime import emit_event, run_agent
+from ..config import get_settings
 from ..registries.mcp_registry import McpRegistry
 from ..registries.skill_registry import SkillRegistry
 from ..security.approval import Approver
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_security_event
+from ..services.citations import citation_from_dict, format_sources_footer
+from ..services.sandbox import SandboxManager
 from ..services.tracing import span
-from .router import Router, select_agent
+from .expressions import ExpressionError
+from .router import Router, RoutingDecision, select_basic
 from .state import OrchestratorState
+from .workflows import (
+    WorkflowRegistry,
+    WorkflowRegistryManager,
+    resolve_workflow_registry,
+    workflow_agent_ids,
+    workflow_sandbox_profile,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def _user_from_config(config: RunnableConfig | None) -> UserContext:
     configurable = (config or {}).get("configurable") or {}
     return UserContext.from_dict(configurable.get("user"))
+
+
+def _route_dict(decision: RoutingDecision) -> dict[str, Any]:
+    return asdict(decision)
+
+
+def _citation_key(citation: dict[str, Any]) -> tuple[Any, ...]:
+    server = citation.get("server")
+    tool = citation.get("tool")
+    document_id = citation.get("document_id")
+    if server or tool or document_id:
+        return (server, tool, document_id)
+    return (
+        "__fallback__",
+        citation.get("title"),
+        citation.get("source"),
+        citation.get("url"),
+        json.dumps(citation.get("metadata") or {}, sort_keys=True, default=str),
+    )
+
+
+def _merge_citations(
+    results: list[dict[str, Any]], citations: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    source = [
+        citation
+        for result in results
+        for citation in (result.get("citations") or [])
+        if isinstance(citation, dict)
+    ] + [citation for citation in citations if isinstance(citation, dict)]
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[Any, Any, Any]] = set()
+    for citation in source:
+        if not isinstance(citation, dict):
+            continue
+        key = _citation_key(citation)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = dict(citation)
+        entry["id"] = f"S{len(merged) + 1}"
+        merged.append(entry)
+        if len(merged) >= 12:
+            break
+    return merged
+
+
+_SOURCES_FOOTER_RE = re.compile(r"\n*\nSources:\n(?:- \[S\d+\] .*\n?)+\s*$")
+_INLINE_CITATION_RE = re.compile(r"\[S(\d+)\]")
+
+
+def _strip_sources_footer(output: str) -> str:
+    return _SOURCES_FOOTER_RE.sub("", output).rstrip()
+
+
+def _rewrite_result_outputs(
+    results: list[dict[str, Any]], merged: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    global_by_key = {_citation_key(citation): citation["id"] for citation in merged}
+    rewritten: list[dict[str, Any]] = []
+    for result in results:
+        entry = dict(result)
+        local_map: dict[str, str] = {}
+        rewritten_citations: list[dict[str, Any]] = []
+        for citation in result.get("citations") or []:
+            if not isinstance(citation, dict):
+                continue
+            updated = dict(citation)
+            local_id = citation.get("id")
+            global_id = global_by_key.get(_citation_key(citation))
+            if isinstance(local_id, str) and global_id is not None:
+                local_map[local_id] = global_id
+            if global_id is not None:
+                updated["id"] = global_id
+            rewritten_citations.append(updated)
+        entry["citations"] = rewritten_citations
+        output = result.get("output")
+        if isinstance(output, str) and output:
+            text = _strip_sources_footer(output)
+
+            def replace(
+                match: re.Match[str], mapping: dict[str, str] = local_map
+            ) -> str:
+                local_id = f"S{match.group(1)}"
+                return f"[{mapping.get(local_id, local_id)}]"
+
+            entry["output"] = _INLINE_CITATION_RE.sub(replace, text)
+        rewritten.append(entry)
+    return rewritten
+
+
+def _reset_run_fields() -> dict[str, Any]:
+    return {
+        "workflow_results": [],
+        "agent_results": [],
+        "citations": [],
+        "final": None,
+        "sandbox_id": None,
+        "status": "",
+    }
+
+
+def _workflow_chunks(
+    workflow_id: str,
+    content: str,
+    usage: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    chunks: list[dict[str, Any]] = []
+    if content:
+        pieces = [
+            content[index : index + 200] for index in range(0, len(content), 200)
+        ]
+        chunks.extend(
+            {
+                "id": f"chatcmpl-{workflow_id}",
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {"index": 0, "delta": {"content": piece}, "finish_reason": None}
+                ],
+            }
+            for piece in pieces
+        )
+    chunks.append(
+        {
+            "id": f"chatcmpl-{workflow_id}",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        }
+    )
+    if usage:
+        chunks.append(
+            {
+                "id": f"chatcmpl-{workflow_id}",
+                "object": "chat.completion.chunk",
+                "choices": [],
+                "usage": usage,
+            }
+        )
+    return chunks
+
+
+def _workflow_usage(results: list[dict[str, Any]]) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for result in results:
+        usage = result.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = usage.get(key)
+            if isinstance(value, int):
+                totals[key] = totals.get(key, 0) + value
+    if totals and "total_tokens" not in totals and (
+        "prompt_tokens" in totals or "completion_tokens" in totals
+    ):
+        totals["total_tokens"] = totals.get("prompt_tokens", 0) + totals.get(
+            "completion_tokens", 0
+        )
+    return totals
 
 
 def build_graph(
@@ -42,23 +217,69 @@ def build_graph(
     skill_registry: SkillRegistry | None = None,
     authorizer: Authorizer | None = None,
     approver: Approver | None = None,
+    workflow_registry: WorkflowRegistry | WorkflowRegistryManager | None = None,
+    sandbox_manager: SandboxManager | None = None,
 ):
+    def _workflows() -> WorkflowRegistry | None:
+        return resolve_workflow_registry(workflow_registry)
+
     async def route_node(
         state: OrchestratorState, config: RunnableConfig | None = None
     ) -> dict[str, Any]:
         messages = state.get("messages", [])
-        explicit = state.get("explicit_agent_id")
+        explicit_agent = state.get("explicit_agent_id")
+        explicit_workflow = state.get("explicit_workflow_id")
         user = _user_from_config(config)
+        workflows = _workflows()
+        if explicit_agent and workflows is not None:
+            if registry.get(explicit_agent) is None and workflows.get(explicit_agent) is not None:
+                explicit_workflow = explicit_workflow or explicit_agent
+                explicit_agent = None
+        config_version = workflows.config_version if workflows is not None else None
+        prior_version = state.get("config_version")
+        if config_version and prior_version and prior_version != config_version:
+            route = {
+                "agent_id": None,
+                "workflow_id": None,
+                "reason": "config_changed",
+                "confidence": 0.0,
+            }
+            return {
+                **_reset_run_fields(),
+                "route": route,
+                "agent_id": None,
+                "workflow_id": None,
+                "explicit_agent_id": None,
+                "explicit_workflow_id": None,
+                "config_version": prior_version,
+                "status": "stale_config",
+            }
+
         allowed_agents: set[str] | None = None
+        allowed_workflows: set[str] | None = None
         if authorizer is not None:
             allowed_agents = {
                 card.id
                 for card in registry.all()
                 if authorizer.can_use_agent(user, card.id)
             }
-            if explicit and registry.get(explicit) and explicit not in allowed_agents:
+            if workflows is not None:
+                allowed_workflows = {
+                    card.id
+                    for card in workflows.all()
+                    if all(
+                        authorizer.can_use_agent(user, agent_id)
+                        for agent_id in workflow_agent_ids(card)
+                    )
+                }
+            if (
+                explicit_agent
+                and registry.get(explicit_agent)
+                and explicit_agent not in allowed_agents
+            ):
                 forbidden = {
                     "agent_id": None,
+                    "workflow_id": None,
                     "reason": "forbidden",
                     "confidence": 0.0,
                 }
@@ -66,40 +287,114 @@ def build_graph(
                     event="authorization_denial",
                     outcome="denied",
                     user=user,
-                    agent_id=explicit,
+                    agent_id=explicit_agent,
                     resource="agent",
                     reason="agent_not_authorized",
                     request_id=state.get("request_id"),
                     conversation_id=state.get("conversation_id"),
+                    workflow_id=explicit_workflow,
                 )
                 with span("route", input=messages) as route_span:
                     route_span.update(output=forbidden, metadata={"agent_id": None})
-                return {"route": forbidden, "agent_id": None, "status": "forbidden"}
+                return {
+                    **_reset_run_fields(),
+                    "route": forbidden,
+                    "agent_id": None,
+                    "workflow_id": None,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
+                    "status": "forbidden",
+                    "config_version": config_version,
+                }
+            if (
+                explicit_workflow
+                and workflows is not None
+                and workflows.get(explicit_workflow)
+                and allowed_workflows is not None
+                and explicit_workflow not in allowed_workflows
+            ):
+                forbidden = {
+                    "agent_id": None,
+                    "workflow_id": None,
+                    "reason": "forbidden",
+                    "confidence": 0.0,
+                }
+                audit_security_event(
+                    event="authorization_denial",
+                    outcome="denied",
+                    user=user,
+                    agent_id=explicit_workflow,
+                    resource="workflow",
+                    reason="workflow_not_authorized",
+                    request_id=state.get("request_id"),
+                    conversation_id=state.get("conversation_id"),
+                    workflow_id=explicit_workflow,
+                )
+                with span("route", input=messages) as route_span:
+                    route_span.update(output=forbidden, metadata={"agent_id": None})
+                return {
+                    **_reset_run_fields(),
+                    "route": forbidden,
+                    "agent_id": None,
+                    "workflow_id": None,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
+                    "status": "forbidden",
+                    "config_version": config_version,
+                }
+
         with span("route", input=messages) as route_span:
             if router is None:
-                card, route = select_agent(
+                decision = select_basic(
                     messages,
                     registry,
-                    explicit_agent_id=explicit,
-                    allowed_agent_ids=allowed_agents,
+                    workflows,
+                    explicit_agent_id=explicit_agent,
+                    explicit_workflow_id=explicit_workflow,
+                    sticky=state.get("agent_id"),
+                    sticky_workflow=state.get("workflow_id"),
+                    allowed_agents=allowed_agents,
+                    allowed_workflows=allowed_workflows,
+                    settings=get_settings().routing,
                 )
+                route = _route_dict(decision)
                 update: dict[str, Any] = {
+                    **_reset_run_fields(),
                     "route": route,
-                    "agent_id": card.id if card else None,
+                    "agent_id": decision.agent_id,
+                    "workflow_id": decision.workflow_id,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
+                    "config_version": config_version,
                 }
             else:
                 routing, extra = await router.route(
                     messages,
-                    explicit=explicit,
+                    explicit=explicit_agent,
                     sticky=state.get("agent_id"),
                     prior_confidence=(state.get("route") or {}).get("confidence"),
                     last_status=state.get("status"),
                     allowed_agents=allowed_agents,
+                    explicit_workflow=explicit_workflow,
+                    sticky_workflow=state.get("workflow_id"),
+                    allowed_workflows=allowed_workflows,
                 )
-                update = {"route": asdict(routing), "agent_id": routing.agent_id, **extra}
+                update = {
+                    **_reset_run_fields(),
+                    "route": asdict(routing),
+                    "agent_id": routing.agent_id,
+                    "workflow_id": routing.workflow_id,
+                    "explicit_agent_id": None,
+                    "explicit_workflow_id": None,
+                    "config_version": config_version,
+                    **extra,
+                }
             route_span.update(
                 output=update["route"],
-                metadata={"agent_id": update.get("agent_id")},
+                metadata={
+                    "agent_id": update.get("agent_id"),
+                    "workflow_id": update.get("workflow_id"),
+                },
             )
         return update
 
@@ -111,6 +406,17 @@ def build_graph(
         user = _user_from_config(config)
         span_name = "agent.stream" if state.get("stream") else "agent.run"
         with span(span_name, metadata={"agent_id": agent_id}) as agent_span:
+            if state.get("status") == "stale_config":
+                message = "Configuration changed; start a new conversation."
+                agent_span.update(output=message)
+                return {
+                    "status": "stale_config",
+                    "final": message,
+                    "citations": [],
+                    "workflow_results": [],
+                    "agent_results": [],
+                    "sandbox_id": None,
+                }
             if state.get("status") == "forbidden" or (
                 authorizer is not None
                 and card is not None
@@ -140,37 +446,343 @@ def build_graph(
                     output={
                         "mcp": [server.id for server in bundle.mcp],
                         "skills": [skill.id for skill in bundle.skills],
+                        "sandbox": card.resources.sandbox,
                     }
                 )
 
-            agent = factory.build(
-                card,
-                bundle,
-                user=user,
-                request_id=state.get("request_id"),
-                conversation_id=state.get("conversation_id"),
-                authorizer=authorizer,
-                approver=approver,
-            )
-            messages = state.get("messages", [])
-            on_chunk = get_stream_writer() if state.get("stream") else None
-            result = await run_agent(card, agent, messages, on_chunk=on_chunk)
+            sandbox = None
+            sandbox_id = None
+            if card.resources.sandbox:
+                if sandbox_manager is None:
+                    return {
+                        "status": "failed",
+                        "final": "Sandbox is not configured.",
+                        "citations": [],
+                    }
+                try:
+                    sandbox = await sandbox_manager.open(card.resources.sandbox)
+                except Exception as exc:
+                    logger.exception("failed to start sandbox for agent %s", card.id)
+                    return {
+                        "status": "failed",
+                        "final": f"Sandbox unavailable: {type(exc).__name__}.",
+                        "citations": [],
+                    }
+                sandbox_id = sandbox.id
+                bundle = replace(bundle, sandbox=sandbox)
+            try:
+                agent = factory.build(
+                    card,
+                    bundle,
+                    user=user,
+                    request_id=state.get("request_id"),
+                    conversation_id=state.get("conversation_id"),
+                    authorizer=authorizer,
+                    approver=approver,
+                    sandbox_id=sandbox_id,
+                    workflow_id=state.get("workflow_id"),
+                )
+                messages = state.get("messages", [])
+                on_chunk = (
+                    _stream_writer() if state.get("stream") else None
+                )
+                result = await run_agent(card, agent, messages, on_chunk=on_chunk)
+            finally:
+                if sandbox is not None and sandbox_manager is not None:
+                    await sandbox_manager.close(sandbox)
             citations = result.get("citations") or []
             agent_span.update(
                 output=result["output"],
                 metadata={"status": result["status"], "citations": citations},
             )
-            return {
+            update: dict[str, Any] = {
                 "agent_results": [result],
+                "workflow_results": [],
                 "final": result["output"],
                 "status": result["status"],
                 "citations": citations,
+                "sandbox_id": sandbox_id,
             }
+            return update
+
+    async def run_workflow_node(
+        state: OrchestratorState, config: RunnableConfig | None = None
+    ) -> dict[str, Any]:
+        workflow_id = state.get("workflow_id")
+        workflows = _workflows()
+        compiled = (
+            workflows.get_compiled(workflow_id)
+            if workflows is not None and workflow_id
+            else None
+        )
+        if compiled is None:
+            return {
+                "status": "no_workflow",
+                "final": "No workflow available.",
+                "workflow_results": [],
+                "citations": [],
+            }
+        card = compiled.card
+        if (
+            workflows is not None
+            and state.get("config_version")
+            and state.get("config_version") != workflows.config_version
+        ):
+            return {
+                "status": "stale_config",
+                "final": "Configuration changed; start a new conversation.",
+                "workflow_results": [],
+                "citations": [],
+                "agent_results": [],
+                "sandbox_id": None,
+            }
+        user = _user_from_config(config)
+        if authorizer is not None and any(
+            not authorizer.can_use_agent(user, agent_id)
+            for agent_id in workflow_agent_ids(card)
+        ):
+            audit_security_event(
+                event="authorization_denial",
+                outcome="denied",
+                user=user,
+                agent_id=card.id,
+                resource="workflow",
+                reason="workflow_not_authorized",
+                request_id=state.get("request_id"),
+                conversation_id=state.get("conversation_id"),
+                workflow_id=card.id,
+            )
+            return {
+                "status": "forbidden",
+                "final": "You are not authorized to use the requested workflow.",
+                "workflow_results": [],
+                "citations": [],
+            }
+        with span(
+            "workflow.run",
+            metadata={
+                "workflow_id": card.id,
+                "config_version": workflows.config_version if workflows else None,
+            },
+        ) as workflow_span:
+            profile = workflow_sandbox_profile(card, registry)
+            sandbox = None
+            sandbox_id = None
+            if profile:
+                if sandbox_manager is None:
+                    message = "Sandbox is not configured."
+                    workflow_span.update(output=message)
+                    return {
+                        "status": "failed",
+                        "final": message,
+                        "workflow_results": [],
+                        "citations": [],
+                    }
+                try:
+                    sandbox = await sandbox_manager.open(profile)
+                except Exception as exc:
+                    logger.exception("failed to start sandbox for workflow %s", card.id)
+                    message = f"Sandbox unavailable: {type(exc).__name__}."
+                    workflow_span.update(output=message)
+                    return {
+                        "status": "failed",
+                        "final": message,
+                        "workflow_results": [],
+                        "citations": [],
+                    }
+                sandbox_id = sandbox.id
+            try:
+                inner_configurable: dict[str, Any] = {
+                    "user": (config or {}).get("configurable", {}).get("user")
+                }
+                if sandbox is not None:
+                    inner_configurable["sandbox_session"] = sandbox
+                initial = {
+                    "request_id": state.get("request_id"),
+                    "conversation_id": state.get("conversation_id"),
+                    "messages": state.get("messages", []),
+                    "workflow_id": card.id,
+                }
+                timeout_cm = asyncio.timeout(card.execution.timeout_seconds)
+                try:
+                    async with timeout_cm:
+                        result = await compiled.graph.ainvoke(
+                            initial, config={"configurable": inner_configurable}
+                        )
+                except TimeoutError:
+                    if not timeout_cm.expired():
+                        emit_event(
+                            "workflow_completed",
+                            workflow_id=card.id,
+                            status="error",
+                        )
+                        raise
+                    message = (
+                        f"Workflow timed out after {card.execution.timeout_seconds}s."
+                    )
+                    emit_event(
+                        "workflow_completed",
+                        workflow_id=card.id,
+                        status="timeout",
+                    )
+                    workflow_span.update(output=message)
+                    return {
+                        "status": "timeout",
+                        "final": message,
+                        "workflow_results": [],
+                        "citations": [],
+                        "sandbox_id": sandbox_id,
+                    }
+                except ExpressionError:
+                    message = "Workflow expression failed."
+                    emit_event(
+                        "workflow_completed",
+                        workflow_id=card.id,
+                        status="error",
+                    )
+                    workflow_span.update(output=message)
+                    return {
+                        "status": "failed",
+                        "final": message,
+                        "workflow_results": [],
+                        "citations": [],
+                        "sandbox_id": sandbox_id,
+                    }
+            finally:
+                if sandbox is not None and sandbox_manager is not None:
+                    await sandbox_manager.close(sandbox)
+
+            results = list(result.get("agent_results") or [])
+            citations = list(result.get("citations") or [])
+            if result.get("approval_denied"):
+                status = "approval_required"
+            else:
+                bad = [
+                    item.get("status")
+                    for item in results
+                    if item.get("status") != "ok"
+                ]
+                if not bad:
+                    status = "ok"
+                elif "forbidden" in bad:
+                    status = "forbidden"
+                elif "timeout" in bad:
+                    status = "timeout"
+                else:
+                    status = str(bad[-1] or "failed")
+            emit_event(
+                "workflow_completed",
+                workflow_id=card.id,
+                status=status,
+                agent_results=len(results),
+            )
+            workflow_span.update(
+                output=result.get("final"),
+                metadata={"status": status, "agents": len(results)},
+            )
+            update: dict[str, Any] = {
+                "workflow_results": results,
+                "agent_results": results,
+                "citations": citations,
+                "status": status,
+                "workflow_id": card.id,
+                "sandbox_id": sandbox_id,
+                "final": None,
+            }
+            return update
+
+    async def aggregate_node(
+        state: OrchestratorState, config: RunnableConfig | None = None
+    ) -> dict[str, Any]:
+        workflow_id = state.get("workflow_id")
+        workflows = _workflows()
+        if (
+            workflows is None
+            or not workflow_id
+            or workflows.get(workflow_id) is None
+        ):
+            return {}
+        if state.get("status") == "forbidden":
+            return {
+                "final": state.get("final")
+                or "You are not authorized to use the requested workflow.",
+                "citations": [],
+            }
+        results = list(state.get("workflow_results") or [])
+        current_citations = list(state.get("citations") or [])
+        citations = _merge_citations(results, current_citations)
+        rewritten_results = _rewrite_result_outputs(results, citations)
+        final: str
+        if state.get("status") == "approval_required":
+            final = "Approval required to continue this workflow."
+        elif state.get("status") == "timeout" and state.get("final"):
+            final = state.get("final") or ""
+        elif state.get("status") == "failed" and state.get("final") and not results:
+            final = state.get("final") or ""
+        else:
+            outputs = [
+                (result.get("agent_id"), result.get("output") or "")
+                for result in rewritten_results
+                if result.get("output")
+            ]
+            if len(outputs) == 1:
+                final = outputs[0][1]
+            elif outputs:
+                final = "\n\n".join(
+                    f"## {agent_id}\n{output}" if agent_id else output
+                    for agent_id, output in outputs
+                )
+            else:
+                final = ""
+        footer = format_sources_footer(
+            [citation_from_dict(citation) for citation in citations]
+        )
+        if footer:
+            final = f"{final}{footer}" if final else footer.lstrip("\n")
+        if state.get("stream"):
+            writer = _stream_writer()
+            for chunk in _workflow_chunks(
+                workflow_id, final, _workflow_usage(results)
+            ):
+                writer(chunk)
+        return {
+            "final": final,
+            "citations": citations,
+            "workflow_results": rewritten_results,
+            "agent_results": rewritten_results,
+        }
+
+    def _after_route(state: OrchestratorState) -> str:
+        if state.get("status") in ("forbidden", "stale_config"):
+            return "run_agent"
+        workflows = _workflows()
+        workflow_id = state.get("workflow_id")
+        if (
+            workflows is not None
+            and workflow_id
+            and workflows.get(workflow_id) is not None
+        ):
+            return "run_workflow"
+        return "run_agent"
 
     graph = StateGraph(OrchestratorState)
     graph.add_node("route", route_node)
     graph.add_node("run_agent", run_agent_node)
+    graph.add_node("run_workflow", run_workflow_node)
+    graph.add_node("aggregate", aggregate_node)
     graph.add_edge(START, "route")
-    graph.add_edge("route", "run_agent")
+    graph.add_conditional_edges(
+        "route",
+        _after_route,
+        {"run_agent": "run_agent", "run_workflow": "run_workflow"},
+    )
     graph.add_edge("run_agent", END)
+    graph.add_edge("run_workflow", "aggregate")
+    graph.add_edge("aggregate", END)
     return graph.compile(checkpointer=checkpointer or MemorySaver())
+
+
+def _stream_writer():
+    from langgraph.config import get_stream_writer
+
+    return get_stream_writer()

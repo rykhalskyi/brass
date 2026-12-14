@@ -1,0 +1,31 @@
+id: infra_remediation
+kind: workflow
+name: Infrastructure Remediation
+description: End-to-end infrastructure incident analysis followed by a concise summary.
+enabled: true
+activation:
+  description: >-
+    Multi-step infrastructure incident workflows: analyze a cluster problem, then
+    produce a remediation summary or playbook.
+  keywords:
+    - remediation
+    - postmortem
+    - playbook
+    - incident
+  intent_categories:
+    - infrastructure
+    - workflow
+  priority: 20
+nodes:
+  - id: analyze
+    kind: agent
+    ref: infrastructure_expert
+  - id: summarize
+    kind: agent
+    ref: general_assistant
+edges:
+  - from: analyze
+    to: summarize
+execution:
+  max_steps: 4
+  timeout_seconds: 180

@@ -27,6 +27,9 @@ class AgentFactory:
         conversation_id: str | None = None,
         authorizer: Authorizer | None = None,
         approver: Approver | None = None,
+        sandbox_id: str | None = None,
+        workflow_id: str | None = None,
+        node_id: str | None = None,
     ):
         if card.kind == "generic":
             return GenericAgent(
@@ -38,5 +41,8 @@ class AgentFactory:
                 conversation_id=conversation_id,
                 authorizer=authorizer,
                 approver=approver,
+                sandbox_id=sandbox_id,
+                workflow_id=workflow_id,
+                node_id=node_id,
             )
         raise ValueError(f"unsupported agent kind: {card.kind!r}")

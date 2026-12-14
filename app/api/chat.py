@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.types import Send
 
+from ..orchestration.workflows import resolve_workflow_registry, workflow_agent_ids
 from ..security.auth import require_user
 from ..security.context import UserContext
 from ..services.audit import audit_security_event
@@ -40,12 +41,16 @@ class _ChatStream(StreamingResponse):
             first = await anext(iterator)
         except StopAsyncIteration:
             first = None
-        except _Forbidden:
-            body = json.dumps({"error": "forbidden"}).encode()
+        except (_Forbidden, _Conflict) as exc:
+            status = 403 if isinstance(exc, _Forbidden) else 409
+            error = "forbidden" if status == 403 else (
+                "configuration changed; start a new conversation"
+            )
+            body = json.dumps({"error": error}).encode()
             await send(
                 {
                     "type": "http.response.start",
-                    "status": 403,
+                    "status": status,
                     "headers": [
                         (b"content-type", b"application/json"),
                         (b"content-length", str(len(body)).encode()),
@@ -105,6 +110,10 @@ class _Forbidden(Exception):
     pass
 
 
+class _Conflict(Exception):
+    pass
+
+
 def _thread_id(user: UserContext, conversation_id: str) -> str:
     """Actor-scoped checkpoint/trace key so users cannot share a thread id."""
     return f"{quote(user.actor, safe='')}:{quote(conversation_id, safe='')}"
@@ -117,32 +126,59 @@ async def chat_completions(
     user: Annotated[UserContext, Depends(require_user)],
 ):
     registry = request.app.state.registry
+    workflows = resolve_workflow_registry(
+        getattr(request.app.state, "workflow_registry", None)
+    )
     request_id = f"chatcmpl-{uuid.uuid4().hex}"
     conversation_id = (
         body.conversation_id or request.headers.get("X-Conversation-Id") or uuid.uuid4().hex
     )
 
-    # Selecting by model id forces that agent (explicit selection, §5.2); the
-    # `brass` gateway model is not an agent id, so it falls through to the router.
-    explicit = body.model if body.model and registry.get(body.model) else None
+    # Selecting by model id forces that agent/workflow (explicit selection, §5.2);
+    # the `brass` gateway model is not a routable id, so it uses the router.
+    explicit_agent = body.model if body.model and registry.get(body.model) else None
+    explicit_workflow = (
+        body.model
+        if body.model
+        and workflows is not None
+        and workflows.get(body.model) is not None
+        else None
+    )
 
     if not registry.all():
         return JSONResponse(status_code=503, content={"error": "no agents registered"})
 
     authorizer = getattr(request.app.state, "authorizer", None)
     if authorizer is not None:
-        if explicit and not authorizer.can_use_agent(user, explicit):
+        if explicit_agent and not authorizer.can_use_agent(user, explicit_agent):
             audit_security_event(
                 event="authorization_denial",
                 outcome="denied",
                 user=user,
-                agent_id=explicit,
+                agent_id=explicit_agent,
                 resource="agent",
                 reason="agent_not_authorized",
                 request_id=request_id,
                 conversation_id=conversation_id,
             )
             return JSONResponse(status_code=403, content={"error": "forbidden"})
+        if explicit_workflow and workflows is not None:
+            workflow_card = workflows.get(explicit_workflow)
+            if workflow_card is not None and not all(
+                authorizer.can_use_agent(user, agent_id)
+                for agent_id in workflow_agent_ids(workflow_card)
+            ):
+                audit_security_event(
+                    event="authorization_denial",
+                    outcome="denied",
+                    user=user,
+                    agent_id=explicit_workflow,
+                    resource="workflow",
+                    reason="workflow_not_authorized",
+                    request_id=request_id,
+                    conversation_id=conversation_id,
+                )
+                return JSONResponse(status_code=403, content={"error": "forbidden"})
         if not any(authorizer.can_use_agent(user, card.id) for card in registry.all()):
             audit_security_event(
                 event="authorization_denial",
@@ -159,14 +195,37 @@ async def chat_completions(
         f"service:{user.service_id}" if user.service_id else None
     )
     thread_id = _thread_id(user, conversation_id)
+    config_version = workflows.config_version if workflows is not None else None
     state = {
         "request_id": request_id,
         "conversation_id": conversation_id,
         "stream": body.stream,
         "messages": body.messages,
-        "explicit_agent_id": explicit,
+        "explicit_agent_id": explicit_agent,
+        "explicit_workflow_id": explicit_workflow,
     }
     config = {"configurable": {"thread_id": thread_id, "user": user.to_dict()}}
+    if config_version:
+        aget_state = getattr(request.app.state.graph, "aget_state", None)
+        if aget_state is not None:
+            try:
+                snapshot = await aget_state(config)
+            except Exception:
+                logger.exception(
+                    "failed to read checkpoint state for config version check"
+                )
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": "checkpoint state unavailable"},
+                )
+            previous_version = (
+                (snapshot.values or {}).get("config_version") if snapshot else None
+            )
+            if previous_version and previous_version != config_version:
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": "configuration changed; start a new conversation"},
+                )
 
     if body.stream:
 
@@ -209,6 +268,9 @@ async def chat_completions(
                         updates: dict[str, Any] = {
                             "metadata": {
                                 "agent_id": values.get("agent_id"),
+                                "workflow_id": values.get("workflow_id"),
+                                "sandbox_id": values.get("sandbox_id"),
+                                "config_version": values.get("config_version"),
                                 "route": values.get("route"),
                                 "status": values.get("status"),
                                 "citations": values.get("citations", []),
@@ -219,6 +281,8 @@ async def chat_completions(
                         trace.update(**updates)
                         if values.get("status") == "forbidden" and not started:
                             raise _Forbidden()
+                        if values.get("status") == "stale_config" and not started:
+                            raise _Conflict()
                 finally:
                     trace.update(output="".join(parts))
             yield "data: [DONE]\n\n"
@@ -237,10 +301,19 @@ async def chat_completions(
             output=result.get("final"),
             metadata={
                 "agent_id": result.get("agent_id"),
+                "workflow_id": result.get("workflow_id"),
+                "sandbox_id": result.get("sandbox_id"),
+                "config_version": result.get("config_version"),
                 "route": result.get("route"),
                 "status": result.get("status"),
                 "citations": result.get("citations", []),
             },
+        )
+
+    if result.get("status") == "stale_config":
+        return JSONResponse(
+            status_code=409,
+            content={"error": "configuration changed; start a new conversation"},
         )
 
     if result.get("status") == "forbidden":
@@ -257,15 +330,27 @@ async def chat_completions(
         return JSONResponse(status_code=403, content={"error": "forbidden"})
 
     card = registry.get(result.get("agent_id")) if result.get("agent_id") else None
-    if card is None:
+    workflow_card = (
+        workflows.get(result.get("workflow_id"))
+        if workflows is not None and result.get("workflow_id")
+        else None
+    )
+    if card is not None:
+        model_name = card.model.name or card.id
+    elif workflow_card is not None:
+        model_name = workflow_card.model.name or workflow_card.id
+    else:
         return JSONResponse(status_code=503, content={"error": "no agents registered"})
-
-    agent_result = (result.get("agent_results") or [{}])[-1]
+    if result.get("workflow_id"):
+        result_list = result.get("workflow_results") or result.get("agent_results")
+    else:
+        result_list = result.get("agent_results") or result.get("workflow_results")
+    agent_result = (result_list or [{}])[-1]
     return {
         "id": request_id,
         "object": "chat.completion",
         "created": int(time.time()),
-        "model": card.model.name or card.id,
+        "model": model_name,
         "choices": [
             {
                 "index": 0,
@@ -276,6 +361,7 @@ async def chat_completions(
         "usage": agent_result.get("usage", {}),
         "brass": {
             "conversation_id": conversation_id,
+            "workflow_id": result.get("workflow_id"),
             "route": result.get("route"),
             "citations": result.get("citations", []),
         },

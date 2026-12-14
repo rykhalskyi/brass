@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,12 +25,15 @@ class PromptRef(BaseModel):
 class ModelRef(BaseModel):
     provider: str = "litellm"
     name: str | None = None
+    context_tokens: int | None = None
+    max_output_tokens: int | None = None
 
 
 class Execution(BaseModel):
     max_iterations: int = 5
     timeout_seconds: int = 120
     allow_delegation: bool = False
+    citations: Literal["inline", "footer", "off"] = "inline"
 
 
 class Resources(BaseModel):
@@ -43,6 +46,7 @@ class Resources(BaseModel):
 
     mcp: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
+    sandbox: str | None = None
 
 
 class AgentCard(BaseModel):

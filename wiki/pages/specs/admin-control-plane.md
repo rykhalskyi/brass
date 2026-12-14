@@ -46,8 +46,9 @@ once registries are DB-backed.
   `UserContext`; shaped so OIDC can feed it later.
 - **Authorization**: is this user allowed to use this agent / MCP tool / RAG
   source? Enforced in the request path *before* tool execution or retrieval.
-- Today: identity would be forwarded, but Brass enforces nothing yet
-  (`app/security/*` are stubs; any bearer is accepted).
+- Today: request-time bearer auth + agent/tool policy are implemented (Phase 4.5,
+  see [`../plans/phase-4-knowledge-tools.md`](../plans/phase-4-knowledge-tools.md));
+  admin RBAC/Admin API (§2.2/§3) are still planned.
 
 ### 2.2 Control plane (admin/operator)
 - **Authentication**: admin clients present a bearer token (later OIDC).

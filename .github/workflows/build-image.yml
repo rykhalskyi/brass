@@ -4,15 +4,15 @@ name: Build image
 # "Build image" -> "Run workflow" (optionally with an extra tag). Nothing is
 # built automatically on push, so deploys stay deliberate.
 #
-# Pushes ghcr.io/rykhalskyi/brass:sha-<commit> (plus :latest, the project
-# version from pyproject.toml, and an optional extra tag) and prints the digest
+# Pushes ghcr.io/rykhalskyi/brass:sha-<commit> (plus the project version from
+# pyproject.toml and an optional extra tag) and prints the digest
 # to pin in the homelab repo (apps/brass/deployment.yaml).
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Optional extra tag to push (e.g. 0.1.0). sha-<commit> and latest are always pushed."
+        description: "Optional extra tag to push (e.g. 0.1.0). sha-<commit> and version are always pushed."
         required: false
         type: string
 
@@ -54,10 +54,15 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
           set -euo pipefail
+          if [ -n "${EXTRA_TAG:-}" ]; then
+            if ! printf '%s' "${EXTRA_TAG}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'; then
+              echo "Invalid EXTRA_TAG: must be a valid Docker tag without newlines" >&2
+              exit 1
+            fi
+          fi
           {
             echo "tags<<EOF"
             echo "${IMAGE}:sha-${GITHUB_SHA}"
-            echo "${IMAGE}:latest"
             echo "${IMAGE}:${VERSION}"
             if [ -n "${EXTRA_TAG:-}" ]; then
               echo "${IMAGE}:${EXTRA_TAG}"

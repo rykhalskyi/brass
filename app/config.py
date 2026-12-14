@@ -20,6 +20,7 @@ class RoutingSettings(BaseSettings):
 
     k: int = 3  # candidates to consider (top-1 accepted)
     sim_threshold: float = 0.35  # Tier-1 accept / fallthrough
+    abs_min: float = 0.5  # multi-agent workflow confidence floor (D-21)
 
 
 class Settings(BaseSettings):
@@ -44,13 +45,25 @@ class Settings(BaseSettings):
     brass_api_token: str | None = None
     brass_api_tokens: str | None = None
     brass_forwarded_identity_clients: str | None = None
+    approval_url: str | None = None
+    approval_token: str | None = None
 
     # Paths
     config_dir: Path = BASE_DIR / "config"
     security_policy_file: Path = BASE_DIR / "config" / "security.yaml"
     agents_dir: Path = BASE_DIR / "config" / "agents"
+    workflows_dir: Path = BASE_DIR / "config" / "workflows"
     prompts_dir: Path = BASE_DIR / "config" / "prompts"
     registries_dir: Path = BASE_DIR / "config" / "registries"
+    sandbox_config_file: Path = BASE_DIR / "config" / "sandbox.yaml"
+
+    # Sandbox overrides for Kubernetes deployments (config/sandbox.yaml defaults).
+    sandbox_backend: str | None = None
+    sandbox_allow_local_backend: bool | None = None
+    sandbox_namespace: str | None = None
+    sandbox_image: str | None = None
+    sandbox_runner_port: int | None = None
+    sandbox_startup_timeout_seconds: int | None = None
 
     # Defaults
     default_model: str = "llama3.2-3b-cpp"

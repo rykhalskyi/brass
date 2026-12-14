@@ -153,3 +153,19 @@ async def test_streaming_timeout_emits_best_effort_sources_footer():
     assert "Sources:\n- [S1] doc.md" in result["output"]
     assert chunks[0]["choices"][0]["delta"]["content"].startswith("Sources:\n- [S1]")
     assert chunks[1]["choices"][0]["finish_reason"] == "length"
+
+
+async def test_streaming_timeout_omits_sources_footer_when_citations_off():
+    card = AgentCard(
+        id="a",
+        name="A",
+        execution={"timeout_seconds": 0, "citations": "off"},
+    )
+    chunks: list[dict] = []
+
+    result = await run_agent(card, SlowCitationsAgent(), [], on_chunk=chunks.append)
+
+    assert result["status"] == "timeout"
+    assert result["citations"][0]["id"] == "S1"
+    assert "Sources:" not in result["output"]
+    assert chunks[0]["choices"][0]["finish_reason"] == "length"

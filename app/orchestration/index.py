@@ -12,6 +12,7 @@ from typing import Protocol
 
 from ..agents.registry import AgentCard, AgentRegistry
 from ..services.embeddings import Embeddings
+from .workflows import WorkflowCard, WorkflowRegistry
 
 
 @dataclass(frozen=True)
@@ -26,10 +27,10 @@ class EmbeddingIndex(Protocol):
     def __len__(self) -> int: ...
 
 
-def activation_text(card: AgentCard) -> str:
+def activation_text(card: AgentCard | WorkflowCard) -> str:
     return "\n".join(
         [
-            card.name,
+            card.name or card.id,
             card.activation.description,
             "keywords: " + ", ".join(card.activation.keywords),
             "intents: " + ", ".join(card.activation.intent_categories),
@@ -52,8 +53,8 @@ class InMemoryIndex:
         self._vectors: dict[str, list[float]] = {}
 
     async def build(self, items: Mapping[str, str]) -> None:
-        self._vectors.clear()
         if not items:
+            self._vectors = {}
             return
         ids = list(items)
         vectors = await self._embeddings.embed_documents([items[item_id] for item_id in ids])
@@ -72,8 +73,13 @@ class InMemoryIndex:
 
 
 async def index_registry(
-    registry: AgentRegistry, embeddings: Embeddings, index: EmbeddingIndex
+    registry: AgentRegistry,
+    embeddings: Embeddings,
+    index: EmbeddingIndex,
+    workflows: WorkflowRegistry | None = None,
 ) -> None:
-    """Embed every enabled card's activation text under ``agent:<id>`` (D-10)."""
+    """Embed agent cards under ``agent:<id>`` and workflow cards by bare id (D-10)."""
     items = {f"agent:{card.id}": activation_text(card) for card in registry.all()}
+    if workflows is not None:
+        items.update({card.id: activation_text(card) for card in workflows.all()})
     await index.build(items)

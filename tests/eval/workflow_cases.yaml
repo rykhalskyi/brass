@@ -1,0 +1,14 @@
+- id: workflow_infra_remediation_complex
+  prompt: "Analyze the crash-looping pod and then produce a root cause postmortem and remediation playbook"
+  expected: infra_remediation
+  split: train
+
+- id: workflow_gate_keeps_simple_infra_agent
+  prompt: "explain the pod crash"
+  expected: infrastructure_expert
+  split: train
+
+- id: workflow_gate_keeps_general_summary
+  prompt: "summarize this article"
+  expected: general_assistant
+  split: train

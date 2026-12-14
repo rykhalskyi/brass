@@ -1,0 +1,1038 @@
+"""Multi-agent workflow cards, validation, compilation and execution (Phase 4.5 / 3-C).
+
+Workflow cards live in `config/workflows/*.yaml` and use a closed node
+vocabulary (`agent | branch | parallel | approval | transform`). Cards are
+validated fail-closed and compiled to LangGraph subgraphs; a manager keeps the
+last-good registry when a reload fails.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from operator import add
+from pathlib import Path
+from typing import Annotated, Any, Literal, Protocol, TypedDict
+
+import yaml
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..agents.factory import AgentFactory
+from ..agents.registry import Activation, AgentRegistry, ModelRef
+from ..agents.resolver import resolve_dependencies
+from ..agents.runtime import emit_event, run_agent
+from ..registries.mcp_registry import McpRegistry
+from ..registries.skill_registry import SkillRegistry
+from ..security.approval import ApprovalDecision, ApprovalRequest, Approver
+from ..security.context import UserContext
+from ..security.policy import Authorizer
+from ..services.audit import audit_security_event
+from ..services.sandbox import SandboxConfig, SandboxSession
+from ..services.tracing import span
+from .expressions import (
+    ExpressionError,
+    evaluate_condition,
+    render_template,
+    render_value,
+    validate_expression,
+)
+
+logger = logging.getLogger(__name__)
+
+START_ID = "START"
+END_ID = "END"
+
+
+class BranchCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    when: str
+    to: str
+
+
+class WorkflowEdge(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    from_: str = Field(alias="from")
+    to: str
+    when: str | None = None
+
+
+class WorkflowExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_steps: int = 8
+    timeout_seconds: int = 300
+
+
+class WorkflowNode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    kind: Literal["agent", "branch", "parallel", "approval", "transform"]
+    ref: str | None = None
+    refs: list[str] = Field(default_factory=list)
+    when: str | None = None
+    set: dict[str, Any] = Field(default_factory=dict)
+    template: str | None = None
+    cases: list[BranchCase] = Field(default_factory=list)
+    default: str | None = None
+    reason: str | None = None
+    read_only: bool = False
+
+
+class WorkflowCard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    kind: Literal["workflow"] = "workflow"
+    name: str = ""
+    description: str = ""
+    enabled: bool = True
+    activation: Activation = Field(default_factory=Activation)
+    model: ModelRef = Field(default_factory=ModelRef)
+    sandbox: str | None = None
+    nodes: list[WorkflowNode]
+    edges: list[WorkflowEdge] = Field(default_factory=list)
+    execution: WorkflowExecution = Field(default_factory=WorkflowExecution)
+
+
+def _merge_dicts(left: dict[str, Any] | None, right: dict[str, Any] | None) -> dict[str, Any]:
+    return {**(left or {}), **(right or {})}
+
+
+class WorkflowState(TypedDict, total=False):
+    request_id: str
+    conversation_id: str
+    messages: list[dict[str, Any]]
+    workflow_id: str
+    nodes_state: Annotated[dict[str, Any], _merge_dicts]
+    agent_results: Annotated[list[dict[str, Any]], add]
+    citations: Annotated[list[dict[str, Any]], add]
+    status: str
+    final: str | None
+    approval_denied: bool
+
+
+class _WorkflowGraph(Protocol):
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None) -> Any: ...
+
+
+@dataclass(frozen=True)
+class CompiledWorkflow:
+    card: WorkflowCard
+    graph: _WorkflowGraph
+
+
+def workflow_agent_ids(card: WorkflowCard) -> set[str]:
+    ids: set[str] = set()
+    for node in card.nodes:
+        if node.kind == "agent" and node.ref:
+            ids.add(node.ref)
+        elif node.kind == "parallel":
+            ids.update(node.refs)
+    return ids
+
+
+def workflow_sandbox_profile(card: WorkflowCard, agents: AgentRegistry) -> str | None:
+    if card.sandbox:
+        return card.sandbox
+    for node in card.nodes:
+        refs = [node.ref] if node.kind == "agent" and node.ref else node.refs
+        for ref in refs:
+            agent = agents.get(ref)
+            if agent is not None and agent.resources.sandbox:
+                return agent.resources.sandbox
+    return None
+
+
+def _expression_root(state: dict[str, Any] | WorkflowState) -> dict[str, Any]:
+    root: dict[str, Any] = dict(state.get("nodes_state") or {})
+    for key in (
+        "messages",
+        "status",
+        "final",
+        "workflow_id",
+        "approval_denied",
+        "request_id",
+        "conversation_id",
+    ):
+        root.setdefault(key, state.get(key))
+    return root
+
+
+def _edge_targets(
+    card: WorkflowCard,
+) -> tuple[list[str], dict[str, list[str]], dict[str, list[str]]]:
+    node_ids = {node.id for node in card.nodes}
+    outgoing: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
+    incoming: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
+    start_targets: list[str] = []
+
+    def add_edge(source: str, target: str) -> None:
+        if target == END_ID:
+            return
+        if source == START_ID:
+            start_targets.append(target)
+            incoming[target].append(START_ID)
+        else:
+            outgoing[source].append(target)
+            incoming[target].append(source)
+
+    for edge in card.edges:
+        add_edge(edge.from_, edge.to)
+    for node in card.nodes:
+        if node.kind != "branch":
+            continue
+        for case in node.cases:
+            add_edge(node.id, case.to)
+        if node.default:
+            add_edge(node.id, node.default)
+    return start_targets, outgoing, incoming
+
+
+def _validate_graph(card: WorkflowCard) -> None:
+    node_ids = {node.id for node in card.nodes}
+    if not card.nodes:
+        raise ValueError(f"workflow {card.id!r} has no nodes")
+    if len(node_ids) != len(card.nodes):
+        raise ValueError(f"workflow {card.id!r} has duplicate node ids")
+    if len(card.nodes) > card.execution.max_steps:
+        raise ValueError(
+            f"workflow {card.id!r} has {len(card.nodes)} nodes but max_steps="
+            f"{card.execution.max_steps}"
+        )
+
+    node_by_id = {node.id: node for node in card.nodes}
+    for node in card.nodes:
+        if not node.id or not node.id.strip():
+            raise ValueError(f"workflow {card.id!r} has an empty node id")
+        if node.id in (START_ID, END_ID):
+            raise ValueError(f"workflow {card.id!r} node id {node.id!r} is reserved")
+        if node.kind == "agent" and not node.ref:
+            raise ValueError(f"workflow {card.id!r} agent node {node.id!r} needs ref")
+        if node.kind == "parallel" and not node.refs:
+            raise ValueError(f"workflow {card.id!r} parallel node {node.id!r} needs refs")
+        if node.kind == "branch" and not node.cases and not node.default:
+            raise ValueError(
+                f"workflow {card.id!r} branch node {node.id!r} needs cases or default"
+            )
+        if node.when is not None:
+            try:
+                validate_expression(node.when)
+            except ExpressionError as exc:
+                raise ValueError(str(exc)) from exc
+        for case in node.cases:
+            try:
+                validate_expression(case.when)
+            except ExpressionError as exc:
+                raise ValueError(str(exc)) from exc
+        if node.kind == "branch":
+            targets = [case.to for case in node.cases]
+            if node.default:
+                targets.append(node.default)
+            for target in targets:
+                if target not in node_ids and target != END_ID:
+                    raise ValueError(
+                        f"workflow {card.id!r} branch {node.id!r} targets unknown node {target!r}"
+                    )
+
+    for edge in card.edges:
+        if edge.from_ == END_ID:
+            raise ValueError(f"workflow {card.id!r} has edge from END")
+        if edge.to == START_ID:
+            raise ValueError(f"workflow {card.id!r} has edge to START")
+        if edge.from_ == START_ID and edge.to == END_ID and card.nodes:
+            raise ValueError(
+                f"workflow {card.id!r} cannot have an unconditional START -> END edge"
+            )
+        if edge.from_ != START_ID and edge.from_ not in node_ids:
+            raise ValueError(f"workflow {card.id!r} edge from unknown node {edge.from_!r}")
+        if edge.to != END_ID and edge.to not in node_ids:
+            raise ValueError(f"workflow {card.id!r} edge to unknown node {edge.to!r}")
+        if edge.from_ in node_by_id and node_by_id[edge.from_].kind == "branch":
+            raise ValueError(
+                f"workflow {card.id!r} branch {edge.from_!r} must use cases/default, "
+                "not explicit edges"
+            )
+        if edge.from_ == edge.to:
+            raise ValueError(f"workflow {card.id!r} has self-loop on {edge.from_!r}")
+        if edge.when is not None:
+            try:
+                validate_expression(edge.when)
+            except ExpressionError as exc:
+                raise ValueError(str(exc)) from exc
+
+    start_targets, outgoing, incoming = _edge_targets(card)
+    roots = list(dict.fromkeys(start_targets))
+    if not roots:
+        roots = [node.id for node in card.nodes if not incoming[node.id]]
+    if not roots:
+        raise ValueError(f"workflow {card.id!r} has no reachable entry node")
+
+    seen: set[str] = set()
+    stack = list(roots)
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        stack.extend(outgoing.get(current, []))
+    missing = sorted(node_ids - seen)
+    if missing:
+        raise ValueError(f"workflow {card.id!r} has unreachable nodes: {', '.join(missing)}")
+
+    reverse: dict[str, list[str]] = {node_id: [] for node_id in node_ids}
+    for source, targets in outgoing.items():
+        for target in targets:
+            reverse[target].append(source)
+    can_end = {
+        node.id
+        for node in card.nodes
+        if not outgoing[node.id]
+        or any(
+            edge.from_ == node.id and edge.to == END_ID
+            for edge in card.edges
+        )
+    }
+    queue = list(can_end)
+    while queue:
+        current = queue.pop()
+        for previous in reverse.get(current, []):
+            if previous not in can_end:
+                can_end.add(previous)
+                queue.append(previous)
+    dead_ends = sorted(node_ids - can_end)
+    if dead_ends:
+        raise ValueError(f"workflow {card.id!r} nodes cannot reach END: {', '.join(dead_ends)}")
+
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(node_id: str) -> None:
+        if node_id in visiting:
+            raise ValueError(f"workflow {card.id!r} contains a cycle at {node_id!r}")
+        if node_id in visited:
+            return
+        visiting.add(node_id)
+        for target in outgoing[node_id]:
+            visit(target)
+        visiting.remove(node_id)
+        visited.add(node_id)
+
+    for node_id in node_ids:
+        visit(node_id)
+
+
+def _validate_refs(
+    card: WorkflowCard,
+    agents: AgentRegistry,
+    sandbox_config: SandboxConfig | None = None,
+) -> None:
+    missing: list[str] = []
+    for node in card.nodes:
+        if node.kind == "agent" and node.ref and agents.get(node.ref) is None:
+            missing.append(node.ref)
+        if node.kind == "parallel":
+            missing.extend(ref for ref in node.refs if agents.get(ref) is None)
+    if missing:
+        raise ValueError(
+            f"workflow {card.id!r} references unknown/disabled agents: "
+            f"{', '.join(sorted(set(missing)))}"
+        )
+    profile = workflow_sandbox_profile(card, agents)
+    if sandbox_config is not None and profile and profile not in sandbox_config.profiles:
+        raise ValueError(
+            f"workflow {card.id!r} references unknown sandbox profile {profile!r}"
+        )
+    if profile:
+        for node in card.nodes:
+            if node.kind == "parallel" and not node.read_only:
+                raise ValueError(
+                    f"workflow {card.id!r} parallel node {node.id!r} in a sandboxed "
+                    "workflow must be read_only or use isolated sandboxes"
+                )
+        start_targets, outgoing, incoming = _edge_targets(card)
+        roots = list(dict.fromkeys(start_targets))
+        if not roots:
+            roots = [node.id for node in card.nodes if not incoming[node.id]]
+        if len(roots) > 1:
+            raise ValueError(
+                f"workflow {card.id!r} has multiple entry nodes in a sandboxed workflow; "
+                "concurrent mutation is not allowed"
+            )
+        for node in card.nodes:
+            if node.kind == "branch":
+                continue
+            targets = list(dict.fromkeys(outgoing.get(node.id, [])))
+            if len(targets) > 1:
+                raise ValueError(
+                    f"workflow {card.id!r} node {node.id!r} fans out to multiple nodes "
+                    "in a sandboxed workflow; concurrent mutation is not allowed"
+                )
+
+
+def _user_from_config(config: RunnableConfig | None) -> UserContext:
+    configurable = (config or {}).get("configurable") or {}
+    return UserContext.from_dict(configurable.get("user"))
+
+
+def _brief_result(value: Any, *, limit: int = 2000) -> str:
+    if not isinstance(value, dict):
+        return ""
+    parts: list[str] = []
+    output = value.get("output")
+    if isinstance(output, str) and output.strip():
+        parts.append(output[:limit])
+    structured = value.get("structured")
+    if isinstance(structured, dict) and structured:
+        parts.append("structured: " + json.dumps(structured, default=str)[:1000])
+    outputs = value.get("outputs")
+    if isinstance(outputs, dict) and outputs:
+        parts.append(
+            "\n".join(f"{name}: {str(text)[:1000]}" for name, text in outputs.items())
+        )
+    return "\n".join(parts)
+
+
+def _context_messages(
+    base: list[dict[str, Any]],
+    nodes_state: dict[str, Any],
+    *,
+    exclude: set[str] | None = None,
+    max_chars: int = 6000,
+) -> list[dict[str, Any]]:
+    exclude = exclude or set()
+    sections: list[str] = []
+    used = 0
+    for node_id, value in nodes_state.items():
+        if node_id in exclude:
+            continue
+        brief = _brief_result(value)
+        if not brief.strip():
+            continue
+        section = f"[{node_id}]\n{brief}"
+        if used + len(section) > max_chars:
+            remaining = max_chars - used
+            if remaining > 200:
+                sections.append(section[:remaining] + "\n...[truncated]")
+            break
+        sections.append(section)
+        used += len(section)
+    if not sections:
+        return base
+    context = (
+        "Workflow context from previous steps:\n"
+        + "\n\n".join(sections)
+        + "\n\nUse this context together with the original request."
+    )
+    return [*base, {"role": "user", "content": context}]
+
+
+def _normalize_result(card_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(result)
+    normalized.setdefault("agent_id", card_id)
+    normalized.setdefault("output", "")
+    normalized.setdefault("status", "ok")
+    normalized.setdefault("usage", {})
+    normalized.setdefault("citations", [])
+    return normalized
+
+
+class _AgentRunner:
+    def __init__(
+        self,
+        *,
+        agents: AgentRegistry,
+        factory: AgentFactory | None,
+        mcp_registry: McpRegistry | None,
+        skill_registry: SkillRegistry | None,
+        authorizer: Authorizer | None,
+        approver: Approver | None,
+    ) -> None:
+        self._agents = agents
+        self._factory = factory
+        self._mcp_registry = mcp_registry
+        self._skill_registry = skill_registry
+        self._authorizer = authorizer
+        self._approver = approver
+
+    async def run(
+        self,
+        agent_id: str,
+        messages: list[dict[str, Any]],
+        state: WorkflowState,
+        config: RunnableConfig | None,
+        *,
+        node_id: str,
+        read_only: bool = False,
+    ) -> dict[str, Any]:
+        card = self._agents.get(agent_id)
+        if card is None:
+            return {
+                "agent_id": agent_id,
+                "output": f"Agent {agent_id!r} is not available.",
+                "status": "failed",
+                "usage": {},
+                "citations": [],
+            }
+        user = _user_from_config(config)
+        if self._authorizer is not None and not self._authorizer.can_use_agent(user, card.id):
+            audit_security_event(
+                event="authorization_denial",
+                outcome="denied",
+                user=user,
+                agent_id=card.id,
+                resource="agent",
+                reason="agent_not_authorized",
+                request_id=state.get("request_id"),
+                conversation_id=state.get("conversation_id"),
+                workflow_id=state.get("workflow_id"),
+                node_id=node_id,
+            )
+            return {
+                "agent_id": card.id,
+                "output": "You are not authorized to use this agent.",
+                "status": "forbidden",
+                "usage": {},
+                "citations": [],
+            }
+        if self._factory is None:
+            raise RuntimeError("workflow execution requires an agent factory")
+        with span(
+            "workflow.agent",
+            metadata={"agent_id": card.id, "node_id": node_id},
+        ) as agent_span:
+            bundle = resolve_dependencies(card, self._mcp_registry, self._skill_registry)
+            configurable = (config or {}).get("configurable") or {}
+            sandbox = configurable.get("sandbox_session")
+            sandbox_id = None
+            if isinstance(sandbox, SandboxSession):
+                bundle = replace(bundle, sandbox=sandbox, sandbox_read_only=read_only)
+                sandbox_id = sandbox.id
+            agent = self._factory.build(
+                card,
+                bundle,
+                user=user,
+                request_id=state.get("request_id"),
+                conversation_id=state.get("conversation_id"),
+                authorizer=self._authorizer,
+                approver=self._approver,
+                sandbox_id=sandbox_id,
+                workflow_id=state.get("workflow_id"),
+                node_id=node_id,
+            )
+            result = _normalize_result(
+                card.id,
+                await run_agent(card, agent, messages, on_chunk=None),
+            )
+            agent_span.update(
+                output=result["output"],
+                metadata={"status": result["status"], "citations": result.get("citations", [])},
+            )
+            return result
+
+
+_STOP_STATUSES = {"failed", "forbidden", "timeout", "error"}
+
+
+def _should_stop(state: WorkflowState, node_id: str | None) -> bool:
+    if state.get("approval_denied"):
+        return True
+    if node_id is None:
+        return False
+    entry = (state.get("nodes_state") or {}).get(node_id)
+    if isinstance(entry, dict) and entry.get("status") in _STOP_STATUSES:
+        return True
+    return False
+
+
+def _conditional_path(edges: list[WorkflowEdge], node_id: str | None = None):
+    edges = list(edges)
+
+    def path(state: WorkflowState) -> str | list[str]:
+        if _should_stop(state, node_id):
+            return END
+        root = _expression_root(state)
+        matches: list[str] = []
+        for edge in edges:
+            if edge.when is None or evaluate_condition(edge.when, root):
+                target = END if edge.to == END_ID else edge.to
+                if target not in matches:
+                    matches.append(target)
+        if not matches:
+            return END
+        if len(matches) == 1:
+            return matches[0]
+        return matches
+
+    return path
+
+
+def _compile_workflow(
+    card: WorkflowCard,
+    runner: _AgentRunner,
+    approver: Approver | None,
+) -> CompiledWorkflow:
+    builder = StateGraph(WorkflowState)
+
+    for node in card.nodes:
+
+        async def run_node(
+            state: WorkflowState,
+            config: RunnableConfig,
+            node: WorkflowNode = node,
+        ) -> dict[str, Any]:
+            root = _expression_root(state)
+            if state.get("approval_denied"):
+                return {"nodes_state": {node.id: {"status": "skipped"}}}
+            if node.when is not None and not evaluate_condition(node.when, root):
+                return {"nodes_state": {node.id: {"status": "skipped"}}}
+
+            if node.kind == "agent":
+                messages = _context_messages(
+                    state.get("messages", []), state.get("nodes_state") or {}, exclude={node.id}
+                )
+                result = await runner.run(
+                    node.ref or "",
+                    messages,
+                    state,
+                    config,
+                    node_id=node.id,
+                    read_only=node.read_only,
+                )
+                return {
+                    "nodes_state": {node.id: result},
+                    "agent_results": [result],
+                    "citations": result.get("citations") or [],
+                }
+
+            if node.kind == "parallel":
+                messages = _context_messages(
+                    state.get("messages", []), state.get("nodes_state") or {}, exclude={node.id}
+                )
+                tasks = [
+                    asyncio.create_task(
+                        runner.run(
+                            ref,
+                            messages,
+                            state,
+                            config,
+                            node_id=f"{node.id}:{ref}",
+                            read_only=node.read_only,
+                        )
+                    )
+                    for ref in node.refs
+                ]
+                try:
+                    results = await asyncio.gather(*tasks)
+                except BaseException:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
+                citations: list[dict[str, Any]] = []
+                for result in results:
+                    citations.extend(result.get("citations") or [])
+                status = "ok" if all(result["status"] == "ok" for result in results) else "failed"
+                payload = {
+                    "status": status,
+                    "results": results,
+                    "outputs": {result["agent_id"]: result["output"] for result in results},
+                    "output": "\n\n".join(result["output"] for result in results),
+                }
+                return {
+                    "nodes_state": {node.id: payload},
+                    "agent_results": results,
+                    "citations": citations,
+                }
+
+            if node.kind == "approval":
+                if approver is None:
+                    decision = ApprovalDecision(allowed=False, reason="approver unavailable")
+                else:
+                    emit_event(
+                        "approval_requested",
+                        workflow_id=card.id,
+                        node_id=node.id,
+                    )
+                    user = _user_from_config(config)
+                    request = ApprovalRequest(
+                        actor=user.actor,
+                        agent_id=card.id,
+                        server="workflow",
+                        tool=node.id,
+                        arguments={
+                            "workflow_id": card.id,
+                            "node_id": node.id,
+                            "reason": node.reason,
+                        },
+                        request_id=state.get("request_id"),
+                        conversation_id=state.get("conversation_id"),
+                        workflow_id=card.id,
+                        node_id=node.id,
+                    )
+                    try:
+                        decision = await approver.approve(request)
+                    except Exception as exc:  # noqa: BLE001 - fail closed
+                        decision = ApprovalDecision(
+                            allowed=False,
+                            reason=f"approver error: {type(exc).__name__}",
+                        )
+                emit_event(
+                    "approval_decided",
+                    workflow_id=card.id,
+                    node_id=node.id,
+                    allowed=decision.allowed,
+                )
+                if not decision.allowed:
+                    return {
+                        "nodes_state": {
+                            node.id: {
+                                "status": "denied",
+                                "reason": decision.reason or node.reason or "approval required",
+                            }
+                        },
+                        "status": "approval_required",
+                        "approval_denied": True,
+                    }
+                return {
+                    "nodes_state": {
+                        node.id: {"status": "approved", "reason": decision.reason}
+                    },
+                    "status": "ok",
+                }
+
+            if node.kind == "transform":
+                rendered_set = render_value(node.set, root) if node.set else {}
+                if node.template is not None:
+                    rendered_template = render_template(node.template, root)
+                    output = {**rendered_set, "output": rendered_template}
+                elif rendered_set:
+                    output = rendered_set
+                else:
+                    output = {"output": ""}
+                return {"nodes_state": {node.id: output}}
+
+            if node.kind == "branch":
+                selected = next(
+                    (case.to for case in node.cases if evaluate_condition(case.when, root)),
+                    node.default or END_ID,
+                )
+                return {"nodes_state": {node.id: {"selected": selected}}}
+
+            raise ValueError(f"unsupported workflow node kind: {node.kind!r}")
+
+        builder.add_node(node.id, run_node)
+
+    start_edges = [edge for edge in card.edges if edge.from_ == START_ID]
+    start_targets, _, incoming = _edge_targets(card)
+    if start_edges and len(start_edges) == 1 and start_edges[0].when is None:
+        target = END if start_edges[0].to == END_ID else start_edges[0].to
+        builder.add_edge(START, target)
+    elif start_edges:
+        builder.add_conditional_edges(START, _conditional_path(start_edges))
+    else:
+        roots = list(dict.fromkeys(start_targets))
+        if not roots:
+            roots = [node.id for node in card.nodes if not incoming[node.id]]
+        if len(roots) == 1:
+            builder.add_edge(START, roots[0])
+        else:
+            builder.add_conditional_edges(START, lambda _state, roots=roots: roots)
+
+    for node in card.nodes:
+        if node.kind == "branch":
+            targets = list(
+                dict.fromkeys(
+                    [*[case.to for case in node.cases], node.default or END_ID]
+                )
+            )
+
+            def branch_path(
+                state: WorkflowState,
+                node: WorkflowNode = node,
+                targets: list[str] = targets,
+            ) -> str:
+                if state.get("approval_denied"):
+                    return END
+                selected = ((state.get("nodes_state") or {}).get(node.id) or {}).get("selected")
+                if selected in targets:
+                    return END if selected == END_ID else selected
+                return END
+
+            builder.add_conditional_edges(node.id, branch_path)
+            continue
+
+        outgoing = [edge for edge in card.edges if edge.from_ == node.id]
+        if not outgoing:
+            builder.add_edge(node.id, END)
+        elif len(outgoing) == 1 and outgoing[0].when is None:
+            target = END if outgoing[0].to == END_ID else outgoing[0].to
+
+            def path_after_node(
+                state: WorkflowState,
+                node_id: str = node.id,
+                target: str = target,
+            ) -> str:
+                if _should_stop(state, node_id):
+                    return END
+                return target
+
+            builder.add_conditional_edges(node.id, path_after_node)
+        else:
+            builder.add_conditional_edges(
+                node.id, _conditional_path(outgoing, node.id)
+            )
+
+    return CompiledWorkflow(card=card, graph=builder.compile())
+
+
+class WorkflowRegistry:
+    def __init__(
+        self,
+        *,
+        cards: list[WorkflowCard],
+        compiled: dict[str, CompiledWorkflow],
+        config_version: str,
+    ) -> None:
+        self._cards = {card.id: card for card in cards}
+        self._compiled = compiled
+        self.config_version = config_version
+
+    @classmethod
+    def empty(cls) -> WorkflowRegistry:
+        return cls(cards=[], compiled={}, config_version=_hash_files([]))
+
+    @classmethod
+    def load(
+        cls,
+        directory: Path,
+        *,
+        agents: AgentRegistry,
+        factory: AgentFactory | None = None,
+        mcp_registry: McpRegistry | None = None,
+        skill_registry: SkillRegistry | None = None,
+        authorizer: Authorizer | None = None,
+        approver: Approver | None = None,
+        sandbox_config: SandboxConfig | None = None,
+    ) -> WorkflowRegistry:
+        files = sorted(directory.glob("*.yaml")) if directory.exists() else []
+        snapshots = [(path, path.read_bytes()) for path in files]
+        digest = hashlib.sha256()
+        for path, raw in snapshots:
+            digest.update(path.name.encode())
+            digest.update(raw)
+        config_version = digest.hexdigest()
+        cards: list[WorkflowCard] = []
+        for path, raw in snapshots:
+            try:
+                data = yaml.safe_load(raw.decode("utf-8")) or {}
+            except (UnicodeDecodeError, yaml.YAMLError) as exc:
+                raise ValueError(f"invalid workflow card {path.name}: {exc}") from exc
+            try:
+                card = WorkflowCard.model_validate(data)
+            except Exception as exc:
+                raise ValueError(f"invalid workflow card {path.name}: {exc}") from exc
+            if card.enabled:
+                cards.append(card)
+        return cls.from_cards(
+            cards,
+            agents=agents,
+            factory=factory,
+            mcp_registry=mcp_registry,
+            skill_registry=skill_registry,
+            authorizer=authorizer,
+            approver=approver,
+            sandbox_config=sandbox_config,
+            config_version=config_version,
+        )
+
+    @classmethod
+    def from_cards(
+        cls,
+        cards: list[WorkflowCard],
+        *,
+        agents: AgentRegistry,
+        factory: AgentFactory | None = None,
+        mcp_registry: McpRegistry | None = None,
+        skill_registry: SkillRegistry | None = None,
+        authorizer: Authorizer | None = None,
+        approver: Approver | None = None,
+        sandbox_config: SandboxConfig | None = None,
+        config_version: str | None = None,
+    ) -> WorkflowRegistry:
+        ids = [card.id for card in cards if card.enabled]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate workflow ids")
+        runner = _AgentRunner(
+            agents=agents,
+            factory=factory,
+            mcp_registry=mcp_registry,
+            skill_registry=skill_registry,
+            authorizer=authorizer,
+            approver=approver,
+        )
+        compiled: dict[str, CompiledWorkflow] = {}
+        enabled_cards: list[WorkflowCard] = []
+        for card in cards:
+            if not card.enabled:
+                continue
+            if not card.id:
+                raise ValueError("workflow id is required")
+            if card.id.startswith("agent:"):
+                raise ValueError(f"workflow id {card.id!r} must not use the agent: namespace")
+            if agents.get(card.id) is not None:
+                raise ValueError(f"workflow id {card.id!r} collides with an agent id")
+            if card.execution.max_steps < 1:
+                raise ValueError(
+                    f"workflow {card.id!r} has invalid max_steps={card.execution.max_steps}"
+                )
+            if card.execution.timeout_seconds <= 0:
+                raise ValueError(
+                    f"workflow {card.id!r} has invalid timeout_seconds="
+                    f"{card.execution.timeout_seconds}"
+                )
+            _validate_refs(card, agents, sandbox_config)
+            try:
+                _validate_graph(card)
+            except (ValueError, ExpressionError) as exc:
+                raise ValueError(str(exc)) from exc
+            compiled[card.id] = _compile_workflow(card, runner, approver)
+            enabled_cards.append(card)
+        version = config_version if config_version is not None else _hash_cards(enabled_cards)
+        return cls(cards=enabled_cards, compiled=compiled, config_version=version)
+
+    def get(self, workflow_id: str) -> WorkflowCard | None:
+        return self._cards.get(workflow_id)
+
+    def get_compiled(self, workflow_id: str) -> CompiledWorkflow | None:
+        return self._compiled.get(workflow_id)
+
+    def all(self) -> list[WorkflowCard]:
+        return list(self._cards.values())
+
+    def compiled(self) -> dict[str, CompiledWorkflow]:
+        return dict(self._compiled)
+
+    def routable(self) -> list[dict[str, Any]]:
+        return [
+            {"id": card.id, "kind": "workflow", "source": "explicit", "workflow_id": card.id}
+            for card in self._cards.values()
+        ]
+
+
+class WorkflowRegistryManager:
+    def __init__(
+        self,
+        *,
+        directory: Path,
+        agents: AgentRegistry,
+        factory: AgentFactory | None = None,
+        mcp_registry: McpRegistry | None = None,
+        skill_registry: SkillRegistry | None = None,
+        authorizer: Authorizer | None = None,
+        approver: Approver | None = None,
+        sandbox_config: SandboxConfig | None = None,
+    ) -> None:
+        self._directory = directory
+        self._agents = agents
+        self._factory = factory
+        self._mcp_registry = mcp_registry
+        self._skill_registry = skill_registry
+        self._authorizer = authorizer
+        self._approver = approver
+        self._sandbox_config = sandbox_config
+        self._registry: WorkflowRegistry | None = None
+        self.last_error: Exception | None = None
+        self.on_reload: Callable[[WorkflowRegistry], None] | None = None
+
+    def _load(self) -> WorkflowRegistry:
+        return WorkflowRegistry.load(
+            self._directory,
+            agents=self._agents,
+            factory=self._factory,
+            mcp_registry=self._mcp_registry,
+            skill_registry=self._skill_registry,
+            authorizer=self._authorizer,
+            approver=self._approver,
+            sandbox_config=self._sandbox_config,
+        )
+
+    def load(self) -> WorkflowRegistry:
+        registry = self._load()
+        self._registry = registry
+        self.last_error = None
+        return registry
+
+    def reload(self) -> WorkflowRegistry:
+        try:
+            registry = self._load()
+        except Exception as exc:
+            self.last_error = exc
+            logger.exception("workflow reload failed; keeping last-good registry")
+            if self._registry is None:
+                raise
+            return self._registry
+        self._registry = registry
+        self.last_error = None
+        if self.on_reload is not None:
+            try:
+                self.on_reload(registry)
+            except Exception:
+                logger.exception("workflow reload hook failed")
+        logger.info(
+            "workflow registry reloaded: %d workflow(s), config_version=%s",
+            len(registry.all()),
+            registry.config_version,
+        )
+        return registry
+
+    @property
+    def current(self) -> WorkflowRegistry:
+        if self._registry is None:
+            raise RuntimeError("workflow registry has not been loaded")
+        return self._registry
+
+
+def resolve_workflow_registry(
+    value: WorkflowRegistry | WorkflowRegistryManager | None,
+) -> WorkflowRegistry | None:
+    if value is None:
+        return None
+    if isinstance(value, WorkflowRegistryManager):
+        try:
+            return value.current
+        except RuntimeError:
+            return None
+    return value
+
+
+def _hash_bytes(parts: list[bytes]) -> str:
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(part)
+    return digest.hexdigest()
+
+
+def _hash_files(files: list[Path]) -> str:
+    parts: list[bytes] = []
+    for path in files:
+        parts.append(path.name.encode())
+        parts.append(path.read_bytes())
+    return _hash_bytes(parts)
+
+
+def _hash_cards(cards: list[WorkflowCard]) -> str:
+    payload = json.dumps(
+        [card.model_dump(mode="json", by_alias=True) for card in cards],
+        sort_keys=True,
+    ).encode()
+    return _hash_bytes([payload])

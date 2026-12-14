@@ -47,6 +47,9 @@ def audit_tool_call(
     latency_ms: float,
     error_type: str | None = None,
     reason: str | None = None,
+    sandbox_id: str | None = None,
+    workflow_id: str | None = None,
+    node_id: str | None = None,
 ) -> dict[str, Any]:
     user = user or UserContext()
     record: dict[str, Any] = {
@@ -66,6 +69,13 @@ def audit_tool_call(
         "outcome": sanitize_text(outcome, _MAX_IDENTIFIER_CHARS),
         "latency_ms": round(latency_ms, 3),
     }
+    for key, value in (
+        ("sandbox_id", sandbox_id),
+        ("workflow_id", workflow_id),
+        ("node_id", node_id),
+    ):
+        if value is not None:
+            record[key] = sanitize_text(value, _MAX_IDENTIFIER_CHARS)
     if error_type:
         record["error_type"] = sanitize_text(error_type, _MAX_IDENTIFIER_CHARS)
     if reason:
@@ -87,6 +97,9 @@ def audit_security_event(
     method: str | None = None,
     request_id: str | None = None,
     conversation_id: str | None = None,
+    sandbox_id: str | None = None,
+    workflow_id: str | None = None,
+    node_id: str | None = None,
 ) -> dict[str, Any]:
     record: dict[str, Any] = {
         "event": sanitize_text(event, _MAX_IDENTIFIER_CHARS),
@@ -101,6 +114,9 @@ def audit_security_event(
         ("method", method),
         ("request_id", request_id),
         ("conversation_id", conversation_id),
+        ("sandbox_id", sandbox_id),
+        ("workflow_id", workflow_id),
+        ("node_id", node_id),
     ):
         if value is not None:
             record[key] = sanitize_text(value, _MAX_IDENTIFIER_CHARS)

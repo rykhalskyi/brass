@@ -8,6 +8,7 @@
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 - [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 - [as-built-architecture](pages/as-built-architecture.md) — As-built architecture — what the code actually wires today, distinct from the target design in architecture-diagrams.md.
+- [workflows-and-sandboxes](pages/workflows-and-sandboxes.md) — Practical guide to Brass multi-agent workflows and sandboxed code execution — workflow cards, sandbox lifecycle, tool calls, context handoffs, sandbox image building, and a bug-fix factory example.
 
 ## Specs
 - [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
@@ -19,6 +20,7 @@
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.
 - [plans/phase-2-registries](pages/plans/phase-2-registries.md) — Phase 2 — MCP (tools + RAG) and Skill registries, typed resources, reference validation and dependency resolution; registry-only, live tool/RAG calls deferred to Phase 4.
 - [plans/phase-3-intelligent-routing](pages/plans/phase-3-intelligent-routing.md) — Phase 3 — Routing foundations (3-A). Rules (explicit/keyword) → in-memory embedding Tier 1 → fallback, with simple stickiness and an eval harness. 3-B (hardening) and 3-C (multi-agent workflows) were split out to the post-Phase-4 deferred track (D-32).
+- [plans/phase-4-5-multiagent-workflows-v1](pages/plans/phase-4-5-multiagent-workflows-v1.md) — Phase 4.5 v1 multi-agent workflows — Brass-side agent loops with a shared ephemeral sandbox workspace, model-aware context budgets, subphase split, and security/audit contract.
 - [plans/phase-4-5-routing-hardening-workflows](pages/plans/phase-4-5-routing-hardening-workflows.md) — Post-Phase-4 deferred track (old 3-B/3-C) — routing hardening (pgvector on CNPG, Kev/Laya classifier, drift/hysteresis/TTL, calibration) and multi-agent workflows (workflow cards, composition, complexity gate, approval, eval), opened by evidence after Phase 4.
 - [plans/phase-4-knowledge-tools](pages/plans/phase-4-knowledge-tools.md) — Phase 4 — Knowledge and tools. Finish skill injection, add the MCP client and tool loop (tools/list + tools/call), serve RAG via MCP (ragatool /mcp), then resource authorization, source attribution and tool-execution auditing.
 
