@@ -30,10 +30,13 @@ from app.agents.registry import AgentRegistry
 from app.config import get_settings
 from app.orchestration.index import InMemoryIndex, index_registry
 from app.orchestration.router import Router
+from app.orchestration.workflows import WorkflowRegistry
 from app.services.embeddings import Embeddings
 from app.services.litellm import make_client
 
-CASES_PATH = Path(__file__).resolve().parent.parent / "tests" / "eval" / "routing_cases.yaml"
+EVAL_DIR = Path(__file__).resolve().parent.parent / "tests" / "eval"
+CASES_PATH = EVAL_DIR / "routing_cases.yaml"
+WORKFLOW_CASES_PATH = EVAL_DIR / "workflow_cases.yaml"
 
 
 def _messages(case: dict) -> list[dict[str, str]]:
@@ -57,6 +60,7 @@ async def evaluate(use_embeddings: bool, threshold: float | None) -> int:
         settings.routing.sim_threshold = threshold
 
     registry = AgentRegistry.load(settings.agents_dir)
+    workflows = WorkflowRegistry.load(settings.workflows_dir, agents=registry)
     client = None
     embeddings = None
     index = None
@@ -66,15 +70,19 @@ async def evaluate(use_embeddings: bool, threshold: float | None) -> int:
         embeddings = Embeddings(client, settings.routing)
         index = InMemoryIndex(embeddings)
         try:
-            await index_registry(registry, embeddings, index)
+            await index_registry(registry, embeddings, index, workflows=workflows)
             print(f"indexed {len(index)} card(s) via {settings.routing.embedding_model}")
         except Exception as exc:  # noqa: BLE001 - report and degrade
             print(f"embeddings unavailable ({exc}); evaluating Tier 0 only")
             embeddings, index = None, None
 
-    router = Router(registry, embeddings, index, settings.routing)
+    router = Router(registry, embeddings, index, settings.routing, workflows=workflows)
     cases = yaml.safe_load(CASES_PATH.read_text()) or []
-    valid_ids = {card.id for card in registry.all()}
+    if WORKFLOW_CASES_PATH.exists():
+        cases.extend(yaml.safe_load(WORKFLOW_CASES_PATH.read_text()) or [])
+    valid_ids = {card.id for card in registry.all()} | {
+        card.id for card in workflows.all()
+    }
 
     correct = 0
     scored = 0
@@ -91,7 +99,11 @@ async def evaluate(use_embeddings: bool, threshold: float | None) -> int:
         decision, _ = await router.route(_messages(case), explicit=None, sticky=case.get("sticky"))
         expected = _expected(case)
         expected_label = "|".join(expected)
-        actual = decision.agent_id or "<none>"
+        actual = (
+            decision.workflow_id
+            if decision.workflow_id and not decision.workflow_id.startswith("agent:")
+            else decision.agent_id or "<none>"
+        )
 
         if case.get("unscored"):
             unscored += 1

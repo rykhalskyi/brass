@@ -302,6 +302,4 @@ def test_chat_completion_returns_source_citations():
     body = response.json()
     assert body["brass"]["citations"][0]["id"] == "S1"
     assert body["brass"]["citations"][0]["document_id"] == "runbook.md_1_3"
-    assert "Sources:\n- [S1] runbook.md (collection: infra, chunk: 3)" in (
-        body["choices"][0]["message"]["content"]
-    )
+    assert body["choices"][0]["message"]["content"] == "Check the runbook."

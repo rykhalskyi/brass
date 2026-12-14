@@ -16,6 +16,15 @@ authenticated:
     - "pullini:list_pages"
     - "pullini:store_artifact"
     - "pullini:update_artifact"
+    - "sandbox:exec"
+    - "sandbox:read_file"
+    - "sandbox:write_file"
+    - "sandbox:apply_patch"
+    - "sandbox:list_dir"
+    - "sandbox:grep"
+    - "sandbox:git_status"
+    - "sandbox:git_diff"
+    - "sandbox:extract_patch"
 
 # roles:
 #   admin:

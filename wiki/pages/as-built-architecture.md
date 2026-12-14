@@ -20,9 +20,11 @@ this page is the honest "today" view used for the external presentation
 - **Router (Phase A):** explicit model id → keyword (latest user turn) →
   in-memory embedding nearest-card → sticky → priority fallback. The LLM
   classifier and pgvector are **not** built (D-20).
-- **Graph:** one LangGraph `route → run_agent → END`; agent "auto-lift" is a
-  view-only dict (`AgentRegistry._lift`), not a compiled multi-agent workflow
-  (D-10/D-32).
+- **Graph:** LangGraph `route → (run_agent | run_workflow → aggregate) → END`;
+  workflow cards in `config/workflows/*.yaml` compile to subgraphs with closed nodes
+  (`agent | branch | parallel | approval | transform`), complexity-gated selection and
+  shared ephemeral sandbox sessions for code tools (`config/sandbox.yaml`; local/docker
+  dev backends or Kubernetes Pod + HTTP runner in the Talos cluster).
 - **Factory/runtime:** `kind: generic` only; `python`/`container` raise.
 - **Resources:** resolver binds prompt (Langfuse → file fallback), model, MCP
   servers and skills; MCP tools + `brass__load_skill` run in a bounded loop.
@@ -87,8 +89,7 @@ The embedding tier only runs when `ROUTING_ENABLED=true`; otherwise the legacy
 ## Not built yet
 
 - LLM classifier, pgvector, drift/hysteresis/TTL (Phase B, D-20/D-30).
-- Multi-agent workflows and complexity-gated semantic selection (D-21/D-32).
-- `python`/`container` agent kinds.
+- `python`/`container` agent kinds (v1 keeps the agent loop in Brass with sandbox tools).
 - Authentication/authorization are implemented but off by default
   (`BRASS_AUTH_ENABLED=false`); homelab still needs the token secret, trusted
   ingress/network policy and image bump (D-13/D-28).

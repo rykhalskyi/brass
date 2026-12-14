@@ -1,5 +1,6 @@
 import re
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -104,11 +105,12 @@ def _agent(
     *,
     mcp: list[McpServer] | None = None,
     skills: list[Skill] | None = None,
+    citations: Literal["inline", "footer", "off"] = "inline",
 ) -> GenericAgent:
     card = AgentCard(
         id="general_assistant",
         name="General",
-        execution=Execution(max_iterations=max_iterations),
+        execution=Execution(max_iterations=max_iterations, citations=citations),
     )
     bundle = ResourceBundle(
         agent_id=card.id,
@@ -719,6 +721,90 @@ async def test_citation_caps_keep_tool_blocks_and_footer_bounded():
     ]
     assert len(footer_lines) == MAX_CITATIONS
     assert len(result["output"]) < 2_000
+
+
+@pytest.mark.asyncio
+async def test_footer_citations_mode_skips_tool_sources_block_but_keeps_footer():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__ping")]),
+            _response(content="Use the runbook."),
+        ],
+        citations="footer",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("chunk body", citations=[_citation()])),
+        ),
+    ):
+        result = await agent.run([{"role": "user", "content": "pod crash"}])
+
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert tool_message["content"] == "chunk body"
+    system = agent._client.chat.completions.calls[0]["messages"][0]["content"]
+    assert "cite the matching id inline like [S1]" not in system
+    assert result["citations"][0]["id"] == "S1"
+    assert result["output"].startswith("Use the runbook.")
+    assert "Sources:\n- [S1] runbook.md (chunk: 3)" in result["output"]
+
+
+@pytest.mark.asyncio
+async def test_citations_off_omits_sources_from_context_and_output():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__ping")]),
+            _response(content="Use the runbook."),
+        ],
+        citations="off",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("chunk body", citations=[_citation()])),
+        ),
+    ):
+        result = await agent.run([{"role": "user", "content": "pod crash"}])
+
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert tool_message["content"] == "chunk body"
+    system = agent._client.chat.completions.calls[0]["messages"][0]["content"]
+    assert "cite the matching id inline like [S1]" not in system
+    assert result["output"] == "Use the runbook."
+    assert "Sources:" not in result["output"]
+    assert result["citations"][0]["id"] == "S1"
+
+
+@pytest.mark.asyncio
+async def test_citations_off_streaming_omits_footer():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__ping")]),
+            _response(content="Final answer"),
+        ],
+        citations="off",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("chunk body", citations=[_citation()])),
+        ),
+    ):
+        frames = [frame async for frame in agent.astream_chunks([])]
+
+    content = "".join(
+        frame["choices"][0]["delta"].get("content", "")
+        for frame in frames
+        if frame["choices"]
+    )
+    assert content == "Final answer"
+    assert "Sources:" not in content
 
 
 @pytest.mark.asyncio

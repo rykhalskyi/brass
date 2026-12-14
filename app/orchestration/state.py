@@ -15,7 +15,12 @@ class OrchestratorState(TypedDict, total=False):
     messages: list[dict[str, Any]]
     route: dict[str, Any] | None
     explicit_agent_id: str | None
+    explicit_workflow_id: str | None
     agent_id: str | None
+    workflow_id: str | None
+    workflow_results: list[dict[str, Any]]
+    config_version: str | None
+    sandbox_id: str | None
     agent_results: Annotated[list[dict[str, Any]], add]
     citations: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]

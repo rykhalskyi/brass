@@ -124,7 +124,7 @@ async def run_agent(
         parts_output = "".join(parts)
         output = parts_output or f"Agent timed out after {timeout}s."
         citations = _agent_citations(agent)
-        footer = _sources_footer(citations)
+        footer = "" if card.execution.citations == "off" else _sources_footer(citations)
         footer_chunk = ""
         if footer:
             footer_chunk = footer if parts_output else footer.lstrip("\n")

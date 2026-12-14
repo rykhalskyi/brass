@@ -13,6 +13,7 @@ from .logging import install_access_log_filters
 from .orchestration.graph import build_graph
 from .orchestration.index import InMemoryIndex, index_registry
 from .orchestration.router import Router
+from .orchestration.workflows import WorkflowRegistryManager
 from .persistence.checkpoints import make_checkpointer
 from .registries.mcp_registry import McpRegistry
 from .registries.skill_registry import SkillRegistry
@@ -20,6 +21,7 @@ from .security.auth import AuthenticationError, build_authenticator
 from .security.policy import Authorizer, SecurityPolicy
 from .services.embeddings import Embeddings
 from .services.litellm import make_client
+from .services.sandbox import SandboxConfig, SandboxManager
 from .services.tracing import shutdown_tracing
 
 logger = logging.getLogger(__name__)
@@ -43,10 +45,11 @@ async def lifespan(app: FastAPI):
         skill_registry=skill_registry,
     )
     client = make_client()
+    factory = AgentFactory(client)
     app.state.registry = registry
     app.state.mcp_registry = mcp_registry
     app.state.skill_registry = skill_registry
-    app.state.factory = AgentFactory(client)
+    app.state.factory = factory
     app.state.authenticator = build_authenticator(settings)
     if not settings.brass_auth_enabled:
         logger.warning(
@@ -57,29 +60,61 @@ async def lifespan(app: FastAPI):
     authorizer = Authorizer(policy, enforce=settings.brass_auth_enabled)
     app.state.authorizer = authorizer
 
+    sandbox_config = SandboxConfig.load(settings.sandbox_config_file).with_overrides(
+        backend=settings.sandbox_backend,
+        namespace=settings.sandbox_namespace,
+        image=settings.sandbox_image,
+        runner_port=settings.sandbox_runner_port,
+        startup_timeout_seconds=settings.sandbox_startup_timeout_seconds,
+    )
+    sandbox_manager = SandboxManager(sandbox_config)
+    app.state.sandbox_manager = sandbox_manager
+    workflow_manager = WorkflowRegistryManager(
+        directory=settings.workflows_dir,
+        agents=registry,
+        factory=factory,
+        mcp_registry=mcp_registry,
+        skill_registry=skill_registry,
+        authorizer=authorizer,
+        sandbox_config=sandbox_manager.config,
+    )
+    workflow_manager.load()
+    app.state.workflow_registry = workflow_manager
+
     router: Router | None = None
     if settings.routing.enabled:
         try:
             embeddings = Embeddings(client, settings.routing)
             index = InMemoryIndex(embeddings)
-            await index_registry(registry, embeddings, index)
-            router = Router(registry, embeddings, index, settings.routing)
+            await index_registry(
+                registry, embeddings, index, workflows=workflow_manager.current
+            )
+            router = Router(
+                registry,
+                embeddings,
+                index,
+                settings.routing,
+                workflows=workflow_manager,
+            )
         except Exception:
             logger.exception("routing index unavailable; falling back to Tier 0")
 
     async with make_checkpointer() as checkpointer:
         app.state.graph = build_graph(
             registry,
-            app.state.factory,
+            factory,
             checkpointer,
             router=router,
             mcp_registry=mcp_registry,
             skill_registry=skill_registry,
             authorizer=authorizer,
+            workflow_registry=workflow_manager,
+            sandbox_manager=sandbox_manager,
         )
         try:
             yield
         finally:
+            await sandbox_manager.close_all()
             await client.close()
             shutdown_tracing()
 

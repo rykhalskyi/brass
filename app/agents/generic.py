@@ -39,6 +39,11 @@ from ..services.citations import (
 )
 from ..services.langfuse import resolve_prompt
 from ..services.mcp import McpTool, McpToolResult, call_tool, list_tools_cached
+from ..services.sandbox import (
+    call_sandbox_tool,
+    sandbox_mcp_tool,
+    sandbox_tool_specs,
+)
 from ..services.tracing import generation, span
 from .registry import AgentCard
 from .resolver import ResourceBundle
@@ -53,6 +58,7 @@ _EMPTY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
 _SKILL_SERVER_ID = "brass"
 _SKILL_TOOL = "load_skill"
 _MAX_SKILL_CHARS = 4_000
+_SANDBOX_SERVER_ID = "sandbox"
 
 
 def _usage_details(usage: Any) -> dict[str, int] | None:
@@ -83,6 +89,7 @@ class _ToolBinding:
     name: str  # namespaced function name exposed to the model
     server: McpServer | None = None
     handler: Callable[[dict[str, Any]], Awaitable[McpToolResult]] | None = None
+    server_id: str | None = None
 
 
 _TOOL_NAME_INVALID = re.compile(r"[^A-Za-z0-9_-]+")
@@ -112,6 +119,8 @@ def _tool_event_fields(binding: _ToolBinding) -> dict[str, Any]:
     fields: dict[str, Any] = {"tool": binding.tool.name}
     if binding.server is not None:
         fields["server"] = binding.server.id
+    elif binding.server_id is not None:
+        fields["server"] = binding.server_id
     return fields
 
 
@@ -184,6 +193,71 @@ class GenericAgent:
             return self.bundle.model
         return self.card.model.name or get_settings().default_model
 
+    def _fit_context(
+        self,
+        messages: list[Any],
+        bindings: list[_ToolBinding] | None = None,
+    ) -> list[Any]:
+        context_tokens = self.card.model.context_tokens
+        if not context_tokens:
+            return messages
+        output_tokens = self.card.model.max_output_tokens or min(
+            1024, max(256, context_tokens // 4)
+        )
+        budget_chars = max(1000, (context_tokens - output_tokens - 100) * 4)
+        if bindings:
+            tool_chars = len(json.dumps(self._tool_schemas(bindings)))
+            budget_chars = max(1000, budget_chars - tool_chars)
+
+        def content_of(message: dict[str, Any]) -> str:
+            content = message.get("content")
+            return content if isinstance(content, str) else json.dumps(content)
+
+        def size(items: list[dict[str, Any]]) -> int:
+            return sum(len(content_of(item)) + 32 for item in items)
+
+        if size(messages) <= budget_chars:
+            return messages
+        fitted = [dict(message) for message in messages]
+        tool_indices = [
+            index
+            for index, message in enumerate(fitted)
+            if message.get("role") == "tool"
+        ]
+        for index in tool_indices[:-1]:
+            if len(content_of(fitted[index])) > 60:
+                fitted[index]["content"] = (
+                    "[older tool result elided to fit context; re-read or re-run if needed]"
+                )
+        if size(fitted) > budget_chars:
+            last_user = 0
+            for index, message in enumerate(fitted):
+                if message.get("role") == "user":
+                    last_user = index
+            keep_system = 1 if fitted and fitted[0].get("role") == "system" else 0
+            if last_user > keep_system:
+                fitted = fitted[:keep_system] + fitted[last_user:]
+        overflow = size(fitted) - budget_chars
+        if overflow > 0:
+            for index in range(len(fitted) - 1, -1, -1):
+                if overflow <= 0:
+                    break
+                if fitted[index].get("role") == "system":
+                    continue
+                content = content_of(fitted[index])
+                if len(content) <= 100:
+                    continue
+                cut = min(overflow, len(content) - 80)
+                fitted[index]["content"] = f"{content[: len(content) - cut]}\n...[truncated]"
+                overflow -= cut
+        emit_event(
+            "context_compacted",
+            agent_id=self.card.id,
+            context_tokens=context_tokens,
+            messages=len(fitted),
+        )
+        return fitted
+
     @property
     def citations(self) -> list[dict[str, Any]]:
         return [citation.to_dict() for citation in self._citations]
@@ -212,7 +286,12 @@ class GenericAgent:
             registered.append(existing)
         return registered
 
+    def _citations_mode(self) -> str:
+        return self.card.execution.citations
+
     def _sources_footer(self, *, has_output: bool) -> str:
+        if self._citations_mode() == "off":
+            return ""
         footer = format_sources_footer(self._citations)
         if footer and not has_output:
             return footer.lstrip("\n")
@@ -228,26 +307,34 @@ class GenericAgent:
         servers: set[str] = set()
         names: list[str] = []
         for binding in bindings:
-            if binding.server is not None:
-                servers.add(binding.server.id)
+            server_id = binding.server.id if binding.server is not None else binding.server_id
+            if server_id is not None:
+                servers.add(server_id)
                 names.append(binding.name)
         if not names:
             return ""
-        return "\n".join(
-            [
-                "## Tools",
-                "You have external MCP tools available through function calling.",
-                f"Servers: {', '.join(sorted(servers))}. Tool names are `<server>__<tool>`.",
-                f"Available tools: {', '.join(names)}",
-                "Use a tool when the request needs external or current data (for example "
-                "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
-                "you do not have access to these tools.",
+        lines = [
+            "## Tools",
+            "You have external MCP tools available through function calling.",
+            f"Servers: {', '.join(sorted(servers))}. Tool names are `<server>__<tool>`.",
+            f"Available tools: {', '.join(names)}",
+            "Use a tool when the request needs external or current data (for example "
+            "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
+            "you do not have access to these tools.",
+        ]
+        if _SANDBOX_SERVER_ID in servers:
+            lines.append(
+                "The sandbox workspace holds the repository; use the sandbox tools for "
+                "files, patches, git status/diff and commands."
+            )
+        if self._citations_mode() == "inline":
+            lines.append(
                 "Tool results may start with a [Sources] block whose entries have ids like "
                 "[S1]. When you use information from a tool result, cite the matching id "
-                "inline like [S1]. Only cite ids that were shown to you.",
-                "Call tools directly without narrating the call.",
-            ]
-        )
+                "inline like [S1]. Only cite ids that were shown to you."
+            )
+        lines.append("Call tools directly without narrating the call.")
+        return "\n".join(lines)
 
     def _chat_messages(
         self,
@@ -264,7 +351,10 @@ class GenericAgent:
         return base
 
     def _has_tools(self) -> bool:
-        return bool(self.bundle is not None and (self.bundle.mcp or self.bundle.skills))
+        return bool(
+            self.bundle is not None
+            and (self.bundle.mcp or self.bundle.skills or self.bundle.sandbox is not None)
+        )
 
     def _skill_binding(self, skills: list[Skill], used: set[str]) -> _ToolBinding:
         assert self._skill_tool_name is not None
@@ -308,9 +398,39 @@ class GenericAgent:
     def _binding_server_id(self, binding: _ToolBinding) -> str | None:
         if binding.server is not None:
             return binding.server.id
+        if binding.server_id is not None:
+            return binding.server_id
         if binding.handler is not None:
             return _SKILL_SERVER_ID
         return None
+
+    def _sandbox_bindings(self, used: set[str]) -> list[_ToolBinding]:
+        sandbox = self.bundle.sandbox if self.bundle is not None else None
+        if sandbox is None:
+            return []
+        read_only = self.bundle.sandbox_read_only if self.bundle is not None else False
+        bindings: list[_ToolBinding] = []
+        for spec in sandbox_tool_specs(read_only=read_only):
+            if not self._tool_authorized(_SANDBOX_SERVER_ID, spec.name):
+                continue
+            name = _expose_name(_SANDBOX_SERVER_ID, spec.name, used)
+
+            async def handler(
+                arguments: dict[str, Any],
+                tool_name: str = spec.name,
+                session: Any = sandbox,
+            ) -> McpToolResult:
+                return await call_sandbox_tool(session, tool_name, arguments)
+
+            bindings.append(
+                _ToolBinding(
+                    tool=sandbox_mcp_tool(spec),
+                    name=name,
+                    handler=handler,
+                    server_id=_SANDBOX_SERVER_ID,
+                )
+            )
+        return bindings
 
     async def _catalog(self) -> list[_ToolBinding]:
         if self._tool_bindings is not None:
@@ -320,6 +440,7 @@ class GenericAgent:
         skills = self.bundle.skills if self.bundle else []
         if skills and self._tool_authorized(_SKILL_SERVER_ID, _SKILL_TOOL):
             bindings.append(self._skill_binding(skills, used))
+        bindings.extend(self._sandbox_bindings(used))
         failed = False
         for server in self.bundle.mcp if self.bundle else []:
             try:
@@ -407,7 +528,7 @@ class GenericAgent:
         return await self._run_with_tools(messages, bindings)
 
     async def _run_plain(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
-        chat_messages = self._chat_messages(messages)
+        chat_messages = self._fit_context(self._chat_messages(messages))
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
         ) as generation_span:
@@ -428,7 +549,7 @@ class GenericAgent:
     async def _run_with_tools(
         self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
     ) -> dict[str, Any]:
-        chat_messages = self._chat_messages(messages, bindings)
+        chat_messages = self._fit_context(self._chat_messages(messages, bindings), bindings)
         usage: dict[str, int] = {}
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
@@ -454,6 +575,7 @@ class GenericAgent:
         by_name = {binding.name: binding for binding in bindings}
         max_steps = max(1, self.card.execution.max_iterations)
         for _ in range(max_steps):
+            chat_messages = self._fit_context(chat_messages, bindings)
             response = await self._client.chat.completions.create(
                 model=self._model(),
                 messages=chat_messages,
@@ -497,6 +619,7 @@ class GenericAgent:
                 },
             )
         )
+        chat_messages = self._fit_context(chat_messages, bindings)
         response = await self._client.chat.completions.create(
             model=self._model(),
             messages=chat_messages,
@@ -664,7 +787,7 @@ class GenericAgent:
             sources=[citation.id for citation in citations],
         )
         text = f"ERROR: {result.text}" if result.is_error else result.text
-        if citations:
+        if citations and self._citations_mode() == "inline":
             text = attach_sources(text, citations)
         return _tool_message(call_id, text)
 
@@ -701,7 +824,7 @@ class GenericAgent:
     async def _astream_with_tools(
         self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
     ):
-        chat_messages = self._chat_messages(messages, bindings)
+        chat_messages = self._fit_context(self._chat_messages(messages, bindings), bindings)
         schemas = self._tool_schemas(bindings)
         by_name = {binding.name: binding for binding in bindings}
         usage: dict[str, int] = {}
@@ -711,6 +834,7 @@ class GenericAgent:
         ) as generation_span:
             output_parts: list[str] = []
             for _ in range(max_steps):
+                chat_messages = self._fit_context(chat_messages, bindings)
                 sink: dict[str, Any] = {}
                 content_parts: list[str] = []
                 async for content in self._astream_turn(
@@ -767,6 +891,7 @@ class GenericAgent:
                     },
                 )
             )
+            chat_messages = self._fit_context(chat_messages, bindings)
             sink = {}
             async for content in self._astream_turn(chat_messages, tools=None, sink=sink):
                 output_parts.append(content)
@@ -829,7 +954,7 @@ class GenericAgent:
                 await close()
 
     async def _astream_plain(self, messages: list[dict[str, Any]]):
-        chat_messages = self._chat_messages(messages)
+        chat_messages = self._fit_context(self._chat_messages(messages))
         parts: list[str] = []
         usage: dict[str, Any] | None = None
         with generation(

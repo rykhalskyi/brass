@@ -1,0 +1,225 @@
+import threading
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app import sandbox_runner
+from app.services import kubernetes_sandbox
+from app.services.kubernetes_sandbox import (
+    KubernetesSandboxSession,
+    build_pod_manifest,
+)
+from app.services.sandbox import SandboxConfig, SandboxProfile
+
+
+def _configure(monkeypatch, root: Path):
+    monkeypatch.setenv("SANDBOX_WORKDIR", str(root))
+    monkeypatch.setenv("BRASS_SANDBOX_TOKEN", "secret-token")
+    monkeypatch.setenv("SANDBOX_MAX_OUTPUT_CHARS", "200")
+    monkeypatch.setenv("SANDBOX_MAX_FILE_CHARS", "1000")
+    monkeypatch.setenv("SANDBOX_MAX_PATCH_CHARS", "2000")
+    monkeypatch.setenv("SANDBOX_TIMEOUT_SECONDS", "2")
+
+
+def test_runner_file_exec_grep_patch_and_confinement(tmp_path, monkeypatch):
+    _configure(monkeypatch, tmp_path)
+    sandbox_runner.write_file("src/app.py", "print('hi')\n")
+    assert "print('hi')" in sandbox_runner.read_file("src/app.py")
+    assert "src/" in sandbox_runner.list_dir(".")
+    assert "print" in sandbox_runner.grep("print", path="src")
+    result = sandbox_runner.exec_command("printf hello")
+    assert result["exit_code"] == 0 and result["stdout"] == "hello"
+    patch = (
+        "--- a/src/app.py\n"
+        "+++ b/src/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-print('hi')\n"
+        "+print('bye')\n"
+    )
+    applied = sandbox_runner.apply_patch(patch)
+    assert applied["exit_code"] == 0
+    assert "print('bye')" in sandbox_runner.read_file("src/app.py")
+    with pytest.raises(sandbox_runner.RunnerError):
+        sandbox_runner.read_file("../outside.txt")
+    with pytest.raises(sandbox_runner.RunnerError):
+        sandbox_runner.write_file("/etc/passwd", "no")
+
+
+def test_runner_timeout_and_git_patch(tmp_path, monkeypatch):
+    _configure(monkeypatch, tmp_path)
+    timed = sandbox_runner.exec_command("sleep 5", timeout_seconds=1)
+    assert timed["timed_out"] is True
+    init = sandbox_runner.exec_command(
+        "git init -q && git config user.email t@example.com && git config user.name T"
+    )
+    assert init["exit_code"] == 0
+    sandbox_runner.write_file("README.md", "one\n")
+    assert sandbox_runner.exec_command("git add -A && git commit -qm init")["exit_code"] == 0
+    sandbox_runner.write_file("README.md", "two\n")
+    patch = sandbox_runner.extract_patch()
+    assert "-one" in patch and "+two" in patch
+
+
+def test_runner_http_auth_and_endpoints(tmp_path, monkeypatch):
+    _configure(monkeypatch, tmp_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), sandbox_runner.SandboxRequestHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with httpx.Client(base_url=base, timeout=5) as client:
+            assert client.get("/health").status_code == 401
+            headers = {"Authorization": "Bearer secret-token"}
+            assert client.get("/health", headers=headers).json() == {"status": "ok"}
+            response = client.post(
+                "/write_file",
+                headers=headers,
+                json={"path": "a.txt", "content": "hello"},
+            )
+            assert response.status_code == 200
+            response = client.post(
+                "/read_file", headers=headers, json={"path": "a.txt"}
+            )
+            assert "hello" in response.json()["content"]
+            response = client.post(
+                "/exec", headers=headers, json={"command": "printf ok"}
+            )
+            assert response.json()["stdout"] == "ok"
+            response = client.post(
+                "/read_file", headers=headers, json={"path": "../escape"}
+            )
+            assert response.status_code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_sandbox_config_overrides_and_validation():
+    config = SandboxConfig().with_overrides(
+        backend="kubernetes",
+        namespace="sandboxes",
+        image="ghcr.io/example/sandbox@sha256:abc",
+        runner_port=9090,
+        startup_timeout_seconds=15,
+    )
+    assert config.backend == "kubernetes"
+    assert config.namespace == "sandboxes"
+    assert config.runner_port == 9090
+    assert config.startup_timeout_seconds == 15
+    assert all(
+        profile.image == "ghcr.io/example/sandbox@sha256:abc"
+        for profile in config.profiles.values()
+    )
+    with pytest.raises(ValueError):
+        SandboxConfig().with_overrides(backend="invalid")
+
+
+def test_pod_manifest_security_and_workspace():
+    config = SandboxConfig(namespace="brass-sandboxes", runner_port=8080)
+    profile = SandboxProfile(
+        image="ghcr.io/rykhalskyi/brass-sandbox:sha-x@sha256:y",
+        network=True,
+        session_timeout_seconds=600,
+    )
+    manifest = build_pod_manifest(
+        session_id="abc123", profile=profile, token="tok", config=config
+    )
+    assert manifest["metadata"]["name"] == "brass-sbx-abc123"
+    assert manifest["metadata"]["namespace"] == "brass-sandboxes"
+    assert manifest["metadata"]["labels"]["brass-network"] == "enabled"
+    spec = manifest["spec"]
+    assert spec["restartPolicy"] == "Never"
+    assert spec["activeDeadlineSeconds"] == 600
+    assert spec["automountServiceAccountToken"] is False
+    container = spec["containers"][0]
+    assert container["command"] == ["python", "/sandbox_runner.py"]
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    env = {item["name"]: item["value"] for item in container["env"]}
+    assert env["BRASS_SANDBOX_TOKEN"] == "tok"
+    assert env["SANDBOX_WORKDIR"] == "/workspace"
+    mounts = {item["name"]: item["mountPath"] for item in container["volumeMounts"]}
+    assert mounts == {"workspace": "/workspace", "tmp": "/tmp"}
+
+
+async def test_kubernetes_session_uses_runner_http_and_deletes_pod(tmp_path, monkeypatch):
+    (tmp_path / "token").write_text("sa-token")
+    monkeypatch.setattr(kubernetes_sandbox, "_SA_DIR", tmp_path)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "6443")
+    calls: dict[str, list] = {"api": [], "runner": [], "deleted": []}
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        calls["api"].append(
+            (request.method, request.url.path, request.headers.get("authorization"))
+        )
+        if request.method == "POST" and request.url.path.endswith("/pods"):
+            return httpx.Response(201, json={"metadata": {"name": "x"}})
+        if request.method == "GET" and "/pods/" in request.url.path:
+            return httpx.Response(
+                200,
+                json={"status": {"phase": "Running", "podIP": "10.2.0.7"}},
+            )
+        if request.method == "DELETE":
+            calls["deleted"].append(request.url.path)
+            return httpx.Response(200, json={})
+        return httpx.Response(404, json={})
+
+    token_holder = {"runner_token": None}
+
+    def runner_handler(request: httpx.Request) -> httpx.Response:
+        calls["runner"].append((request.method, request.url.path))
+        header = request.headers.get("authorization")
+        token_holder["runner_token"] = header
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/exec":
+            return httpx.Response(
+                200,
+                json={
+                    "exit_code": 0,
+                    "stdout": "ok",
+                    "stderr": "",
+                    "timed_out": False,
+                    "truncated": False,
+                    "duration_ms": 1.0,
+                },
+            )
+        if request.url.path == "/read_file":
+            return httpx.Response(200, json={"content": "1: hello"})
+        if request.url.path == "/write_file":
+            return httpx.Response(200, json={"message": "wrote"})
+        if request.url.path == "/extract_patch":
+            return httpx.Response(200, json={"patch": "diff"})
+        return httpx.Response(200, json={"output": "ok", "exit_code": 0})
+
+    config = SandboxConfig(
+        backend="kubernetes",
+        namespace="brass-sandboxes",
+        runner_port=8080,
+        startup_timeout_seconds=5,
+    )
+    session = KubernetesSandboxSession(
+        profile_name="default",
+        profile=config.profile("default"),
+        config=config,
+        api_transport=httpx.MockTransport(api_handler),
+        runner_transport=httpx.MockTransport(runner_handler),
+    )
+    await session.start()
+    assert session._token in (token_holder["runner_token"] or "")
+    result = await session.exec("echo ok")
+    assert result.exit_code == 0 and result.stdout == "ok"
+    assert "hello" in await session.read_file("a.txt")
+    assert await session.write_file("a.txt", "hello") == "wrote"
+    assert await session.extract_patch() == "diff"
+    assert calls["deleted"] == []
+    await session.stop()
+    assert calls["deleted"]
+    assert any(call[2] == "Bearer sa-token" for call in calls["api"])
+    assert any(
+        call[1].startswith("/api/v1/namespaces/brass-sandboxes/pods")
+        for call in calls["api"]
+    )

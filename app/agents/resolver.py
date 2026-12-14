@@ -11,6 +11,7 @@ from ..config import get_settings
 from ..registries.mcp_registry import McpRegistry, McpServer
 from ..registries.skill_registry import Skill, SkillRegistry
 from ..services.langfuse import resolve_prompt
+from ..services.sandbox import SandboxSession
 from ..services.tracing import span
 from .registry import AgentCard
 
@@ -24,6 +25,8 @@ class ResourceBundle:
     model: str
     mcp: list[McpServer] = field(default_factory=list)
     skills: list[Skill] = field(default_factory=list)
+    sandbox: SandboxSession | None = None
+    sandbox_read_only: bool = False
 
 
 def resolve_dependencies(

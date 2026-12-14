@@ -1,0 +1,49 @@
+# Sandbox profiles for Brass-side agent loops with code tools (Phase 4.5 v1).
+# backend: local (dev/tests ephemeral workspace), docker (container per run via
+# Docker CLI) or kubernetes (Pod per run with the HTTP sandbox runner).
+# Kubernetes deployment overrides backend/namespace/image via SANDBOX_* env vars.
+backend: local
+namespace: brass-sandboxes
+runner_port: 8080
+startup_timeout_seconds: 60
+default_profile: default
+profiles:
+  default:
+    image: ghcr.io/rykhalskyi/brass-sandbox:latest
+    workdir: /workspace
+    timeout_seconds: 30
+    session_timeout_seconds: 900
+    max_output_chars: 8000
+    max_file_chars: 20000
+    max_patch_chars: 50000
+    network: false
+    cpu_request: 100m
+    cpu_limit: "1"
+    memory_request: 128Mi
+    memory_limit: 512Mi
+  python-dev:
+    image: ghcr.io/rykhalskyi/brass-sandbox:latest
+    workdir: /workspace
+    timeout_seconds: 60
+    session_timeout_seconds: 1800
+    max_output_chars: 12000
+    max_file_chars: 30000
+    max_patch_chars: 100000
+    network: true
+    cpu_request: 250m
+    cpu_limit: "2"
+    memory_request: 256Mi
+    memory_limit: 1Gi
+  review:
+    image: ghcr.io/rykhalskyi/brass-sandbox:latest
+    workdir: /workspace
+    timeout_seconds: 30
+    session_timeout_seconds: 900
+    max_output_chars: 12000
+    max_file_chars: 30000
+    max_patch_chars: 100000
+    network: false
+    cpu_request: 100m
+    cpu_limit: "1"
+    memory_request: 128Mi
+    memory_limit: 512Mi

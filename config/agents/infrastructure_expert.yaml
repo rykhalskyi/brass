@@ -34,6 +34,8 @@ prompt:
 model:
   provider: litellm
   name: llama3.2-3b-cpp
+  context_tokens: 4096
+  max_output_tokens: 600
 
 resources:
   mcp:
@@ -46,3 +48,4 @@ execution:
   max_iterations: 5
   timeout_seconds: 120
   allow_delegation: false
+  citations: "off"
