@@ -41,12 +41,16 @@ class _ChatStream(StreamingResponse):
             first = await anext(iterator)
         except StopAsyncIteration:
             first = None
-        except _Forbidden:
-            body = json.dumps({"error": "forbidden"}).encode()
+        except (_Forbidden, _Conflict) as exc:
+            status = 403 if isinstance(exc, _Forbidden) else 409
+            error = "forbidden" if status == 403 else (
+                "configuration changed; start a new conversation"
+            )
+            body = json.dumps({"error": error}).encode()
             await send(
                 {
                     "type": "http.response.start",
-                    "status": 403,
+                    "status": status,
                     "headers": [
                         (b"content-type", b"application/json"),
                         (b"content-length", str(len(body)).encode()),
@@ -103,6 +107,10 @@ class ChatRequest(BaseModel):
 
 
 class _Forbidden(Exception):
+    pass
+
+
+class _Conflict(Exception):
     pass
 
 
@@ -195,20 +203,29 @@ async def chat_completions(
         "messages": body.messages,
         "explicit_agent_id": explicit_agent,
         "explicit_workflow_id": explicit_workflow,
-        "config_version": config_version,
     }
     config = {"configurable": {"thread_id": thread_id, "user": user.to_dict()}}
     if config_version:
-        try:
-            snapshot = await request.app.state.graph.aget_state(config)
-        except Exception:
-            snapshot = None
-        previous_version = (snapshot.values or {}).get("config_version") if snapshot else None
-        if previous_version and previous_version != config_version:
-            return JSONResponse(
-                status_code=409,
-                content={"error": "configuration changed; start a new conversation"},
+        aget_state = getattr(request.app.state.graph, "aget_state", None)
+        if aget_state is not None:
+            try:
+                snapshot = await aget_state(config)
+            except Exception:
+                logger.exception(
+                    "failed to read checkpoint state for config version check"
+                )
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": "checkpoint state unavailable"},
+                )
+            previous_version = (
+                (snapshot.values or {}).get("config_version") if snapshot else None
             )
+            if previous_version and previous_version != config_version:
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": "configuration changed; start a new conversation"},
+                )
 
     if body.stream:
 
@@ -264,6 +281,8 @@ async def chat_completions(
                         trace.update(**updates)
                         if values.get("status") == "forbidden" and not started:
                             raise _Forbidden()
+                        if values.get("status") == "stale_config" and not started:
+                            raise _Conflict()
                 finally:
                     trace.update(output="".join(parts))
             yield "data: [DONE]\n\n"
@@ -289,6 +308,12 @@ async def chat_completions(
                 "status": result.get("status"),
                 "citations": result.get("citations", []),
             },
+        )
+
+    if result.get("status") == "stale_config":
+        return JSONResponse(
+            status_code=409,
+            content={"error": "configuration changed; start a new conversation"},
         )
 
     if result.get("status") == "forbidden":

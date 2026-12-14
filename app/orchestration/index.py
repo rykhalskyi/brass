@@ -53,8 +53,8 @@ class InMemoryIndex:
         self._vectors: dict[str, list[float]] = {}
 
     async def build(self, items: Mapping[str, str]) -> None:
-        self._vectors.clear()
         if not items:
+            self._vectors = {}
             return
         ids = list(items)
         vectors = await self._embeddings.embed_documents([items[item_id] for item_id in ids])

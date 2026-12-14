@@ -16,15 +16,23 @@ this page is the honest "today" view used for the external presentation
 ## What is actually wired
 
 - **Entry:** FastAPI `app.main`, OpenAI-compatible `POST /v1/chat/completions`
-  (SSE or JSON) and `GET /v1/models` (`brass` gateway + agent ids).
+  (SSE or JSON) and `GET /v1/models` (`brass` gateway + authorized agent and
+  workflow ids).
 - **Router (Phase A):** explicit model id → keyword (latest user turn) →
   in-memory embedding nearest-card → sticky → priority fallback. The LLM
   classifier and pgvector are **not** built (D-20).
 - **Graph:** LangGraph `route → (run_agent | run_workflow → aggregate) → END`;
   workflow cards in `config/workflows/*.yaml` compile to subgraphs with closed nodes
   (`agent | branch | parallel | approval | transform`), complexity-gated selection and
-  shared ephemeral sandbox sessions for code tools (`config/sandbox.yaml`; local/docker
-  dev backends or Kubernetes Pod + HTTP runner in the Talos cluster).
+  shared ephemeral sandbox sessions for code tools. Sandboxed workflows stop on
+  failed/forbidden/timeout nodes and reject implicit fan-out mutation. Stale
+  checkpoint `config_version` values are rejected.
+- **Sandbox:** `config/sandbox.yaml`; local backend is disabled unless
+  `allow_local_backend=true` (dev/tests only). Docker runs hardened containers with
+  CPU/memory/PID limits, dropped capabilities, read-only root and matching UID;
+  Kubernetes creates one Pod plus an egress-deny NetworkPolicy and talks to the
+  stdlib HTTP runner over the pod network. Destructive sandbox tools require
+  approval; an optional webhook approver is wired via `APPROVAL_URL`.
 - **Factory/runtime:** `kind: generic` only; `python`/`container` raise.
 - **Resources:** resolver binds prompt (Langfuse → file fallback), model, MCP
   servers and skills; MCP tools + `brass__load_skill` run in a bounded loop.
@@ -46,12 +54,14 @@ flowchart TB
         API --> R["Router<br/>explicit → keyword → embedding → sticky → fallback"]
         R --> AR["Agent Registry<br/>config/agents/*.yaml"]
         R --> IDX[("In-memory card index<br/>Phase A")]
-        R --> G["LangGraph<br/>route → run_agent"]
+        R --> G["LangGraph<br/>route → run_agent / run_workflow → aggregate"]
         G --> RES["Resolver<br/>prompt · mcp · skills"]
         G --> FAC["Agent Factory / Runtime<br/>kind: generic"]
         RES --> SR["Skill Registry<br/>markdown bodies"]
         RES --> MR["MCP Registry<br/>ragatool · pullini"]
         G --> CP[("PostgreSQL checkpoints<br/>optional · MemorySaver fallback")]
+        G --> SBX["Sandbox<br/>local (dev gate) · Docker hardened · K8s Pod + runner"]
+        SBX --> APR["Approval seam<br/>optional webhook approver"]
     end
 
     LLM["LiteLLM gateway"]

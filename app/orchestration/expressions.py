@@ -137,9 +137,6 @@ def resolve_path(state: Mapping[str, Any], raw: str) -> Any:
                 value = structured[segment]
                 continue
             return _MISSING
-        if hasattr(value, segment):
-            value = getattr(value, segment)
-            continue
         return _MISSING
     return value
 

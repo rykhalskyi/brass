@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -17,6 +18,7 @@ from .orchestration.workflows import WorkflowRegistryManager
 from .persistence.checkpoints import make_checkpointer
 from .registries.mcp_registry import McpRegistry
 from .registries.skill_registry import SkillRegistry
+from .security.approval import build_approver
 from .security.auth import AuthenticationError, build_authenticator
 from .security.policy import Authorizer, SecurityPolicy
 from .services.embeddings import Embeddings
@@ -59,6 +61,8 @@ async def lifespan(app: FastAPI):
     policy = SecurityPolicy.load(settings.security_policy_file)
     authorizer = Authorizer(policy, enforce=settings.brass_auth_enabled)
     app.state.authorizer = authorizer
+    approver = build_approver(settings.approval_url, settings.approval_token)
+    app.state.approver = approver
 
     sandbox_config = SandboxConfig.load(settings.sandbox_config_file).with_overrides(
         backend=settings.sandbox_backend,
@@ -77,12 +81,15 @@ async def lifespan(app: FastAPI):
         mcp_registry=mcp_registry,
         skill_registry=skill_registry,
         authorizer=authorizer,
+        approver=approver,
         sandbox_config=sandbox_manager.config,
     )
     workflow_manager.load()
     app.state.workflow_registry = workflow_manager
 
     router: Router | None = None
+    embeddings: Embeddings | None = None
+    index: InMemoryIndex | None = None
     if settings.routing.enabled:
         try:
             embeddings = Embeddings(client, settings.routing)
@@ -98,7 +105,29 @@ async def lifespan(app: FastAPI):
                 workflows=workflow_manager,
             )
         except Exception:
+            embeddings = None
+            index = None
             logger.exception("routing index unavailable; falling back to Tier 0")
+    if embeddings is not None and index is not None:
+
+        def _reindex_workflows(updated) -> None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            task = loop.create_task(
+                index_registry(registry, embeddings, index, workflows=updated)
+            )
+
+            def _log_failure(done) -> None:
+                try:
+                    done.result()
+                except Exception:
+                    logger.exception("workflow index rebuild failed")
+
+            task.add_done_callback(_log_failure)
+
+        workflow_manager.on_reload = _reindex_workflows
 
     async with make_checkpointer() as checkpointer:
         app.state.graph = build_graph(
@@ -109,6 +138,7 @@ async def lifespan(app: FastAPI):
             mcp_registry=mcp_registry,
             skill_registry=skill_registry,
             authorizer=authorizer,
+            approver=approver,
             workflow_registry=workflow_manager,
             sandbox_manager=sandbox_manager,
         )

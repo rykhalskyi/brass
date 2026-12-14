@@ -44,3 +44,4 @@ approval_required:
   - "sandbox:exec"
   - "sandbox:write_file"
   - "sandbox:apply_patch"
+  - "sandbox:extract_patch"

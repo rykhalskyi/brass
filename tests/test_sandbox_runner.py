@@ -11,7 +11,7 @@ from app.services.kubernetes_sandbox import (
     KubernetesSandboxSession,
     build_pod_manifest,
 )
-from app.services.sandbox import SandboxConfig, SandboxProfile
+from app.services.sandbox import SandboxConfig, SandboxError, SandboxProfile
 
 
 def _configure(monkeypatch, root: Path):
@@ -146,6 +146,7 @@ def test_pod_manifest_security_and_workspace():
 
 async def test_kubernetes_session_uses_runner_http_and_deletes_pod(tmp_path, monkeypatch):
     (tmp_path / "token").write_text("sa-token")
+    (tmp_path / "ca.crt").write_text("dummy-ca")
     monkeypatch.setattr(kubernetes_sandbox, "_SA_DIR", tmp_path)
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
     monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "6443")
@@ -157,6 +158,8 @@ async def test_kubernetes_session_uses_runner_http_and_deletes_pod(tmp_path, mon
         )
         if request.method == "POST" and request.url.path.endswith("/pods"):
             return httpx.Response(201, json={"metadata": {"name": "x"}})
+        if request.method == "POST" and request.url.path.endswith("/networkpolicies"):
+            return httpx.Response(201, json={"metadata": {"name": "np"}})
         if request.method == "GET" and "/pods/" in request.url.path:
             return httpx.Response(
                 200,
@@ -216,10 +219,111 @@ async def test_kubernetes_session_uses_runner_http_and_deletes_pod(tmp_path, mon
     assert await session.write_file("a.txt", "hello") == "wrote"
     assert await session.extract_patch() == "diff"
     assert calls["deleted"] == []
+    assert any(
+        path.endswith("/networkpolicies") for _, path, _ in calls["api"]
+    )
     await session.stop()
     assert calls["deleted"]
+    assert any("/networkpolicies/" in path for path in calls["deleted"])
     assert any(call[2] == "Bearer sa-token" for call in calls["api"])
     assert any(
         call[1].startswith("/api/v1/namespaces/brass-sandboxes/pods")
         for call in calls["api"]
     )
+
+
+def test_kubernetes_api_requires_ca(tmp_path, monkeypatch):
+    (tmp_path / "token").write_text("sa-token")
+    monkeypatch.setattr(kubernetes_sandbox, "_SA_DIR", tmp_path)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    with pytest.raises(SandboxError) as exc:
+        kubernetes_sandbox.KubernetesApi()
+    assert "CA certificate" in str(exc.value)
+
+
+async def test_kubernetes_start_cancel_cleans_up_pod(tmp_path, monkeypatch):
+    (tmp_path / "token").write_text("sa-token")
+    (tmp_path / "ca.crt").write_text("dummy-ca")
+    monkeypatch.setattr(kubernetes_sandbox, "_SA_DIR", tmp_path)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "6443")
+    deleted: list[str] = []
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={})
+        if request.method == "DELETE":
+            deleted.append(request.url.path)
+            return httpx.Response(200, json={})
+        return httpx.Response(404, json={})
+
+    config = SandboxConfig(
+        backend="kubernetes",
+        namespace="brass-sandboxes",
+        runner_port=8080,
+        startup_timeout_seconds=5,
+    )
+    session = KubernetesSandboxSession(
+        profile_name="default",
+        profile=config.profile("default"),
+        config=config,
+        api_transport=httpx.MockTransport(api_handler),
+        runner_transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={})
+        ),
+    )
+
+    async def cancel_wait():
+        raise __import__("asyncio").CancelledError
+
+    session._wait_for_pod = cancel_wait  # type: ignore[method-assign]
+    with pytest.raises(__import__("asyncio").CancelledError):
+        await session.start()
+    assert deleted
+
+
+async def test_kubernetes_stop_is_exception_isolated(tmp_path, monkeypatch):
+    (tmp_path / "token").write_text("sa-token")
+    (tmp_path / "ca.crt").write_text("dummy-ca")
+    monkeypatch.setattr(kubernetes_sandbox, "_SA_DIR", tmp_path)
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "6443")
+    deleted: list[str] = []
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={})
+        if request.method == "DELETE":
+            deleted.append(request.url.path)
+            return httpx.Response(200, json={})
+        return httpx.Response(404, json={})
+
+    config = SandboxConfig(
+        backend="kubernetes",
+        namespace="brass-sandboxes",
+        runner_port=8080,
+        startup_timeout_seconds=5,
+    )
+    session = KubernetesSandboxSession(
+        profile_name="default",
+        profile=config.profile("default"),
+        config=config,
+        api_transport=httpx.MockTransport(api_handler),
+        runner_transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={})
+        ),
+    )
+
+    class BrokenHTTP:
+        async def aclose(self):
+            raise RuntimeError("close failed")
+
+    session._api = kubernetes_sandbox.KubernetesApi(
+        transport=httpx.MockTransport(api_handler)
+    )
+    session._http = BrokenHTTP()  # type: ignore[assignment]
+    session._created = True
+    session._policy_created = True
+    await session.stop()
+    assert any(path.endswith("/pods/brass-sbx-" + session.id) for path in deleted)
+    assert any("/networkpolicies/" in path for path in deleted)

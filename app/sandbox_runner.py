@@ -4,6 +4,7 @@ Stdlib-only so the sandbox image stays small. Exposes bounded exec/file/git
 operations over HTTP, authenticated with the per-session bearer token.
 """
 
+import hmac
 import json
 import os
 import re
@@ -45,6 +46,72 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return f"{text[:limit]}\n... [truncated {len(text) - limit} chars]", True
+
+
+_MAX_REGEX_CHARS = 512
+
+
+def safe_regex(pattern: str) -> re.Pattern[str]:
+    if len(pattern) > _MAX_REGEX_CHARS:
+        raise RunnerError("regex too long")
+    if re.search(r"\\[1-9]", pattern) or "(?P=" in pattern:
+        raise RunnerError("regex backreferences are not supported")
+    # Conservative ReDoS guard: reject nested quantifiers and quantified
+    # alternation groups. Some safe patterns are rejected by design.
+    stack: list[dict[str, bool]] = []
+    escaped = False
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if char == "\\":
+            escaped = True
+            i += 1
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+            i += 1
+            continue
+        if char == "[":
+            in_class = True
+            i += 1
+            continue
+        if char == "(":
+            stack.append({"quant": False, "alt": False})
+            if i + 1 < len(pattern) and pattern[i + 1] == "?":
+                i += 2
+                if i < len(pattern) and pattern[i] in "=!<":
+                    i += 1
+                continue
+            i += 1
+            continue
+        if char == ")":
+            group = stack.pop() if stack else {"quant": False, "alt": False}
+            j = i + 1
+            if j < len(pattern) and pattern[j] in "*+?{":
+                if group["quant"] or group["alt"]:
+                    raise RunnerError("nested or ambiguous regex quantifiers are not allowed")
+            i += 1
+            continue
+        if char == "|" and stack:
+            stack[-1]["alt"] = True
+            i += 1
+            continue
+        if char in "*+?{":
+            if stack:
+                stack[-1]["quant"] = True
+            i += 1
+            continue
+        i += 1
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        raise RunnerError(f"invalid regex: {exc}") from exc
 
 
 def resolve_path(raw: str | Path, root: Path | None = None) -> Path:
@@ -214,8 +281,10 @@ def _read_line_range(
             scanned += len(raw)
             line_no += 1
             if len(raw) > max_line_bytes and not raw.endswith(b"\n"):
-                while True:
-                    tail = handle.readline(65536)
+                while scanned < max_scan_bytes:
+                    tail = handle.readline(
+                        min(65536, max_scan_bytes - scanned + 1)
+                    )
                     scanned += len(tail)
                     if not tail or tail.endswith(b"\n"):
                         break
@@ -303,6 +372,10 @@ def write_file(path: str, content: str, *, root: Path | None = None) -> str:
 def apply_patch(patch: str, *, root: Path | None = None) -> dict[str, Any]:
     if not isinstance(patch, str) or not patch.strip():
         raise RunnerError("patch is required")
+    if len(patch) > max_patch_chars():
+        raise RunnerError(
+            f"patch too large ({len(patch)} chars; max {max_patch_chars()})"
+        )
     root = (root or workdir_root()).resolve()
     return _run_process(
         ["git", "apply", "--whitespace=nowarn", "--recount", "-"],
@@ -331,16 +404,18 @@ def grep(
     max_hits: int = 50,
     root: Path | None = None,
 ) -> str:
-    try:
-        regex = re.compile(pattern)
-    except re.error as exc:
-        raise RunnerError(f"invalid regex: {exc}") from exc
+    regex = safe_regex(pattern)
     root = (root or workdir_root()).resolve()
     target = resolve_path(path, root)
     max_hits = max(1, min(int(max_hits), 200))
     files: list[Path] = []
     if target.is_file():
-        files = [target]
+        try:
+            info = target.stat()
+        except OSError:
+            info = None
+        if info is not None and stat.S_ISREG(info.st_mode) and info.st_size <= 200_000:
+            files = [target]
     elif target.is_dir():
         for current, dirs, names in os.walk(target):
             dirs[:] = sorted(
@@ -376,7 +451,7 @@ def grep(
         except OSError:
             continue
         for number, line in enumerate(lines, start=1):
-            if regex.search(line):
+            if regex.search(line[:10_000]):
                 relative = file_path.relative_to(root).as_posix()
                 hits.append(f"{relative}:{number}:{line[:240]}")
                 if len(hits) >= max_hits:
@@ -426,6 +501,32 @@ def extract_patch(*, root: Path | None = None) -> str:
     return patch + ("\n... [patch truncated]" if truncated else "")
 
 
+class SandboxHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def __init__(self, *args: Any, max_workers: int = 16, **kwargs: Any) -> None:
+        self._slots = threading.BoundedSemaphore(max_workers)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class SandboxRequestHandler(BaseHTTPRequestHandler):
     server_version = "BrassSandbox/1.0"
 
@@ -440,15 +541,32 @@ class SandboxRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    timeout = 30
+
+    def setup(self) -> None:
+        super().setup()
+        if self.connection is not None:
+            self.connection.settimeout(self.timeout)
+
     def _authorized(self) -> bool:
         token = os.environ.get("BRASS_SANDBOX_TOKEN", "")
         if not token:
             return False
         header = self.headers.get("Authorization", "")
-        return header == f"Bearer {token}"
+        return hmac.compare_digest(header, f"Bearer {token}")
 
     def _read_json(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or "0")
+        if self.headers.get("Transfer-Encoding"):
+            raise RunnerError("chunked transfer encoding is not supported")
+        raw_length = self.headers.get("Content-Length")
+        if raw_length is None:
+            raise RunnerError("Content-Length is required")
+        try:
+            length = int(raw_length)
+        except ValueError as exc:
+            raise RunnerError("invalid Content-Length") from exc
+        if length < 0:
+            raise RunnerError("invalid Content-Length")
         if length > 5_000_000:
             raise RunnerError("request body too large")
         raw = self.rfile.read(length) if length else b"{}"
@@ -543,7 +661,7 @@ def main() -> None:
     root = workdir_root()
     root.mkdir(parents=True, exist_ok=True)
     port = int(os.environ.get("SANDBOX_PORT", "8080"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), SandboxRequestHandler)
+    server = SandboxHTTPServer(("0.0.0.0", port), SandboxRequestHandler)
     server.serve_forever()
 
 

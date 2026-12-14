@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
+from ..orchestration.workflows import resolve_workflow_registry, workflow_agent_ids
 from ..security.auth import require_user
 from ..security.context import UserContext
 
@@ -25,7 +26,23 @@ async def list_models(
     authorizer = getattr(request.app.state, "authorizer", None)
     if authorizer is not None:
         cards = [card for card in cards if authorizer.can_use_agent(user, card.id)]
-    model_ids = [BRASS_MODEL_ID, *(card.id for card in cards)] if cards else []
+    workflows = resolve_workflow_registry(
+        getattr(request.app.state, "workflow_registry", None)
+    )
+    workflow_cards = []
+    if workflows is not None:
+        for workflow in workflows.all():
+            if authorizer is not None and not all(
+                authorizer.can_use_agent(user, agent_id)
+                for agent_id in workflow_agent_ids(workflow)
+            ):
+                continue
+            workflow_cards.append(workflow)
+    model_ids = (
+        [BRASS_MODEL_ID, *(card.id for card in cards), *(w.id for w in workflow_cards)]
+        if cards or workflow_cards
+        else []
+    )
     return {
         "object": "list",
         "data": [

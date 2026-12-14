@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -481,6 +482,17 @@ def test_workflow_eval_cases_are_valid():
         expected = case["expected"]
         expected_ids = [expected] if isinstance(expected, str) else list(expected)
         assert set(expected_ids) <= valid
+        decision = select_basic(
+            [{"role": "user", "content": case["prompt"]}],
+            agents,
+            workflows,
+        )
+        actual = (
+            decision.workflow_id
+            if decision.workflow_id and not decision.workflow_id.startswith("agent:")
+            else decision.agent_id
+        )
+        assert actual in expected_ids, case["id"]
 
 
 def test_registry_load_validates_sandbox_profile_and_parallel(tmp_path):
@@ -751,9 +763,22 @@ async def test_workflow_node_authz_denial_is_audited(caplog):
     workflows = _workflow_registry(
         _base_workflow(), agents, factory, authorizer=authorizer
     )
-    build_graph(agents, factory, workflow_registry=workflows)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
     with caplog.at_level(logging.INFO, logger="brass.audit"):
-        result = await _run_graph(agents, factory, workflows)
+        result = await graph.ainvoke(
+            {
+                "request_id": "req-wf",
+                "conversation_id": "conv-wf",
+                "messages": [{"role": "user", "content": "do the task"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={
+                "configurable": {
+                    "thread_id": "conv-wf",
+                    "user": {"user_id": "alice", "auth_method": "forwarded"},
+                }
+            },
+        )
     # The graph above had no outer authorizer, but the registry runner denied the
     # reviewer node and emitted an audited security event.
     assert result["status"] == "forbidden"
@@ -768,3 +793,266 @@ async def test_workflow_node_authz_denial_is_audited(caplog):
         and record.get("node_id") == "review"
         for record in records
     )
+
+
+def test_workflow_models_reject_unknown_keys_and_empty_node_ids():
+    agents = _agents("developer")
+    factory = ScriptedFactory({})
+    with pytest.raises(ValueError):
+        _workflow_registry(
+            {
+                "id": "unknown_key",
+                "nodes": [{"id": "a", "kind": "agent", "ref": "developer"}],
+                "unexpected": True,
+            },
+            agents,
+            factory,
+        )
+    with pytest.raises(ValueError):
+        _workflow_registry(
+            {"id": "empty_node", "nodes": [{"id": "  ", "kind": "agent", "ref": "developer"}]},
+            agents,
+            factory,
+        )
+
+
+def test_expression_resolve_path_does_not_expose_object_attributes():
+    assert not evaluate_condition(
+        "$state.x.__class__ == 'str'", {"x": "abc"}
+    )
+    assert evaluate_condition("$state.x == 'abc'", {"x": "abc"})
+
+
+async def test_workflow_runtime_expression_error_is_contained():
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory(
+        {
+            "developer": {"output": "dev", "structured": {"risk": "high"}},
+            "reviewer": "reviewed",
+        }
+    )
+    workflow = {
+        "id": "dev_review",
+        "nodes": [
+            {"id": "develop", "kind": "agent", "ref": "developer"},
+            {
+                "id": "route",
+                "kind": "branch",
+                "cases": [{"when": "$state.develop.risk > 1", "to": "review"}],
+                "default": "END",
+            },
+            {"id": "review", "kind": "agent", "ref": "reviewer"},
+        ],
+        "edges": [{"from": "develop", "to": "route"}],
+    }
+    workflows = _workflow_registry(workflow, agents, factory)
+    result = await _run_graph(agents, factory, workflows)
+    assert result["status"] == "failed"
+    assert "expression failed" in result["final"]
+
+
+async def test_workflow_stops_after_forbidden_node():
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory(
+        {
+            "developer": {
+                "output": "no",
+                "status": "forbidden",
+            },
+            "reviewer": "should not run",
+        }
+    )
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    result = await _run_graph(agents, factory, workflows)
+    assert result["status"] == "forbidden"
+    assert [agent.card.id for agent in factory.agents] == ["developer"]
+
+
+async def test_parallel_gather_cancels_siblings_on_failure():
+    agents = _agents("developer", "reviewer")
+    slow_cancelled = {"value": False}
+
+    class RaisingAgent:
+        def __init__(self, card, bundle=None):
+            self.card = card
+
+        async def run(self, messages):
+            raise RuntimeError("boom")
+
+        async def astream_chunks(self, messages):
+            raise RuntimeError("boom")
+            yield {}
+
+    class SlowAgent:
+        def __init__(self, card, bundle=None):
+            self.card = card
+
+        async def run(self, messages):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                slow_cancelled["value"] = True
+                raise
+            return {"output": "late", "agent_id": self.card.id, "status": "ok"}
+
+        async def astream_chunks(self, messages):
+            result = await self.run(messages)
+            yield result
+
+    class Factory:
+        def build(self, card, bundle=None, **kwargs):
+            if card.id == "developer":
+                return RaisingAgent(card, bundle)
+            return SlowAgent(card, bundle)
+
+    workflow = {
+        "id": "dev_review",
+        "nodes": [
+            {
+                "id": "both",
+                "kind": "parallel",
+                "refs": ["developer", "reviewer"],
+                "read_only": True,
+            }
+        ],
+    }
+    workflows = _workflow_registry(workflow, agents, Factory())
+    graph = build_graph(agents, Factory(), workflow_registry=workflows)
+    with pytest.raises(RuntimeError):
+        await graph.ainvoke(
+            {
+                "request_id": "req-par",
+                "conversation_id": "conv-par",
+                "messages": [{"role": "user", "content": "go"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={"configurable": {"thread_id": "conv-par"}},
+        )
+    assert slow_cancelled["value"] is True
+
+
+async def test_workflow_approval_exception_fails_closed():
+    agents = _agents("developer", "reviewer")
+
+    class BrokenApprover:
+        async def approve(self, request):
+            raise RuntimeError("approver down")
+
+    factory = ScriptedFactory({"developer": "dev", "reviewer": "rev"})
+    workflow = {
+        "id": "dev_review",
+        "nodes": [
+            {"id": "develop", "kind": "agent", "ref": "developer"},
+            {"id": "approve", "kind": "approval", "reason": "needs signoff"},
+            {"id": "review", "kind": "agent", "ref": "reviewer"},
+        ],
+        "edges": [
+            {"from": "develop", "to": "approve"},
+            {"from": "approve", "to": "review"},
+        ],
+    }
+    workflows = _workflow_registry(
+        workflow, agents, factory, approver=BrokenApprover()
+    )
+    result = await _run_graph(agents, factory, workflows)
+    assert result["status"] == "approval_required"
+    assert [agent.card.id for agent in factory.agents] == ["developer"]
+
+
+async def test_stale_config_checkpoint_is_rejected():
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory({"developer": "dev", "reviewer": "rev"})
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    workflows.config_version = "v1"
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    config = {"configurable": {"thread_id": "conv-stale"}}
+    first = await graph.ainvoke(
+        {
+            "request_id": "req-stale-1",
+            "conversation_id": "conv-stale",
+            "messages": [{"role": "user", "content": "run"}],
+            "explicit_workflow_id": "dev_review",
+        },
+        config=config,
+    )
+    assert first["config_version"] == "v1"
+    workflows.config_version = "v2"
+    second = await graph.ainvoke(
+        {
+            "request_id": "req-stale-2",
+            "conversation_id": "conv-stale",
+            "messages": [{"role": "user", "content": "again"}],
+        },
+        config=config,
+    )
+    assert second["status"] == "stale_config"
+    assert "Configuration changed" in second["final"]
+
+
+async def test_workflow_stream_has_terminal_and_usage_frames():
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory(
+        {
+            "developer": {
+                "output": "dev",
+                "status": "ok",
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            },
+            "reviewer": {
+                "output": "rev",
+                "status": "ok",
+                "usage": {"prompt_tokens": 4, "completion_tokens": 1},
+            },
+        }
+    )
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-stream-wf",
+                "conversation_id": "conv-stream-wf",
+                "stream": True,
+                "messages": [{"role": "user", "content": "run"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={"configurable": {"thread_id": "conv-stream-wf"}},
+            stream_mode="custom",
+        )
+    ]
+    assert any(
+        chunk.get("choices")
+        and chunk["choices"][0].get("finish_reason") == "stop"
+        for chunk in chunks
+    )
+    usage = [chunk["usage"] for chunk in chunks if "usage" in chunk]
+    assert usage and usage[0]["prompt_tokens"] == 7
+    assert usage[0]["completion_tokens"] == 3
+
+
+async def test_workflow_citation_edge_cases_rewrite_result_ids():
+    agents = _agents("developer", "reviewer")
+    citation_a = {
+        "id": "S1",
+        "server": "",
+        "tool": "",
+        "document_id": "",
+        "title": "A",
+        "source": "a",
+        "url": None,
+        "metadata": {},
+    }
+    citation_b = {**citation_a, "title": "B", "source": "b"}
+    factory = ScriptedFactory(
+        {
+            "developer": {"output": "One [S1].", "citations": [citation_a]},
+            "reviewer": {"output": "Two [S1].", "citations": [citation_b]},
+        }
+    )
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    result = await _run_graph(agents, factory, workflows)
+    assert [citation["id"] for citation in result["citations"]] == ["S1", "S2"]
+    assert result["workflow_results"][0]["citations"][0]["id"] == "S1"
+    assert result["workflow_results"][1]["citations"][0]["id"] == "S2"
+    assert "Two [S2]." in result["final"]

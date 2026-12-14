@@ -6,6 +6,7 @@ on runs/checkpoints.
 """
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import asdict, replace
@@ -30,6 +31,7 @@ from ..services.audit import audit_security_event
 from ..services.citations import citation_from_dict, format_sources_footer
 from ..services.sandbox import SandboxManager
 from ..services.tracing import span
+from .expressions import ExpressionError
 from .router import Router, RoutingDecision, select_basic
 from .state import OrchestratorState
 from .workflows import (
@@ -52,19 +54,30 @@ def _route_dict(decision: RoutingDecision) -> dict[str, Any]:
     return asdict(decision)
 
 
-def _citation_key(citation: dict[str, Any]) -> tuple[Any, Any, Any]:
-    return (citation.get("server"), citation.get("tool"), citation.get("document_id"))
+def _citation_key(citation: dict[str, Any]) -> tuple[Any, ...]:
+    server = citation.get("server")
+    tool = citation.get("tool")
+    document_id = citation.get("document_id")
+    if server or tool or document_id:
+        return (server, tool, document_id)
+    return (
+        "__fallback__",
+        citation.get("title"),
+        citation.get("source"),
+        citation.get("url"),
+        json.dumps(citation.get("metadata") or {}, sort_keys=True, default=str),
+    )
 
 
 def _merge_citations(
     results: list[dict[str, Any]], citations: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    source = citations or [
+    source = [
         citation
         for result in results
         for citation in (result.get("citations") or [])
         if isinstance(citation, dict)
-    ]
+    ] + [citation for citation in citations if isinstance(citation, dict)]
     merged: list[dict[str, Any]] = []
     seen: set[tuple[Any, Any, Any]] = set()
     for citation in source:
@@ -98,13 +111,19 @@ def _rewrite_result_outputs(
     for result in results:
         entry = dict(result)
         local_map: dict[str, str] = {}
+        rewritten_citations: list[dict[str, Any]] = []
         for citation in result.get("citations") or []:
             if not isinstance(citation, dict):
                 continue
+            updated = dict(citation)
             local_id = citation.get("id")
             global_id = global_by_key.get(_citation_key(citation))
             if isinstance(local_id, str) and global_id is not None:
                 local_map[local_id] = global_id
+            if global_id is not None:
+                updated["id"] = global_id
+            rewritten_citations.append(updated)
+        entry["citations"] = rewritten_citations
         output = result.get("output")
         if isinstance(output, str) and output:
             text = _strip_sources_footer(output)
@@ -131,22 +150,62 @@ def _reset_run_fields() -> dict[str, Any]:
     }
 
 
-def _workflow_chunks(workflow_id: str, content: str) -> list[dict[str, Any]]:
-    if not content:
-        return []
-    pieces = [
-        content[index : index + 200] for index in range(0, len(content), 200)
-    ]
-    return [
+def _workflow_chunks(
+    workflow_id: str,
+    content: str,
+    usage: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    chunks: list[dict[str, Any]] = []
+    if content:
+        pieces = [
+            content[index : index + 200] for index in range(0, len(content), 200)
+        ]
+        chunks.extend(
+            {
+                "id": f"chatcmpl-{workflow_id}",
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {"index": 0, "delta": {"content": piece}, "finish_reason": None}
+                ],
+            }
+            for piece in pieces
+        )
+    chunks.append(
         {
             "id": f"chatcmpl-{workflow_id}",
             "object": "chat.completion.chunk",
-            "choices": [
-                {"index": 0, "delta": {"content": piece}, "finish_reason": None}
-            ],
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
         }
-        for piece in pieces
-    ]
+    )
+    if usage:
+        chunks.append(
+            {
+                "id": f"chatcmpl-{workflow_id}",
+                "object": "chat.completion.chunk",
+                "choices": [],
+                "usage": usage,
+            }
+        )
+    return chunks
+
+
+def _workflow_usage(results: list[dict[str, Any]]) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for result in results:
+        usage = result.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = usage.get(key)
+            if isinstance(value, int):
+                totals[key] = totals.get(key, 0) + value
+    if totals and "total_tokens" not in totals and (
+        "prompt_tokens" in totals or "completion_tokens" in totals
+    ):
+        totals["total_tokens"] = totals.get("prompt_tokens", 0) + totals.get(
+            "completion_tokens", 0
+        )
+    return totals
 
 
 def build_graph(
@@ -177,6 +236,24 @@ def build_graph(
                 explicit_workflow = explicit_workflow or explicit_agent
                 explicit_agent = None
         config_version = workflows.config_version if workflows is not None else None
+        prior_version = state.get("config_version")
+        if config_version and prior_version and prior_version != config_version:
+            route = {
+                "agent_id": None,
+                "workflow_id": None,
+                "reason": "config_changed",
+                "confidence": 0.0,
+            }
+            return {
+                **_reset_run_fields(),
+                "route": route,
+                "agent_id": None,
+                "workflow_id": None,
+                "explicit_agent_id": None,
+                "explicit_workflow_id": None,
+                "config_version": prior_version,
+                "status": "stale_config",
+            }
 
         allowed_agents: set[str] | None = None
         allowed_workflows: set[str] | None = None
@@ -329,6 +406,17 @@ def build_graph(
         user = _user_from_config(config)
         span_name = "agent.stream" if state.get("stream") else "agent.run"
         with span(span_name, metadata={"agent_id": agent_id}) as agent_span:
+            if state.get("status") == "stale_config":
+                message = "Configuration changed; start a new conversation."
+                agent_span.update(output=message)
+                return {
+                    "status": "stale_config",
+                    "final": message,
+                    "citations": [],
+                    "workflow_results": [],
+                    "agent_results": [],
+                    "sandbox_id": None,
+                }
             if state.get("status") == "forbidden" or (
                 authorizer is not None
                 and card is not None
@@ -435,6 +523,19 @@ def build_graph(
                 "citations": [],
             }
         card = compiled.card
+        if (
+            workflows is not None
+            and state.get("config_version")
+            and state.get("config_version") != workflows.config_version
+        ):
+            return {
+                "status": "stale_config",
+                "final": "Configuration changed; start a new conversation.",
+                "workflow_results": [],
+                "citations": [],
+                "agent_results": [],
+                "sandbox_id": None,
+            }
         user = _user_from_config(config)
         if authorizer is not None and any(
             not authorizer.can_use_agent(user, agent_id)
@@ -532,6 +633,21 @@ def build_graph(
                         "citations": [],
                         "sandbox_id": sandbox_id,
                     }
+                except ExpressionError:
+                    message = "Workflow expression failed."
+                    emit_event(
+                        "workflow_completed",
+                        workflow_id=card.id,
+                        status="error",
+                    )
+                    workflow_span.update(output=message)
+                    return {
+                        "status": "failed",
+                        "final": message,
+                        "workflow_results": [],
+                        "citations": [],
+                        "sandbox_id": sandbox_id,
+                    }
             finally:
                 if sandbox is not None and sandbox_manager is not None:
                     await sandbox_manager.close(sandbox)
@@ -623,9 +739,11 @@ def build_graph(
         )
         if footer:
             final = f"{final}{footer}" if final else footer.lstrip("\n")
-        if state.get("stream") and final:
+        if state.get("stream"):
             writer = _stream_writer()
-            for chunk in _workflow_chunks(workflow_id, final):
+            for chunk in _workflow_chunks(
+                workflow_id, final, _workflow_usage(results)
+            ):
                 writer(chunk)
         return {
             "final": final,
@@ -635,7 +753,7 @@ def build_graph(
         }
 
     def _after_route(state: OrchestratorState) -> str:
-        if state.get("status") == "forbidden":
+        if state.get("status") in ("forbidden", "stale_config"):
             return "run_agent"
         workflows = _workflows()
         workflow_id = state.get("workflow_id")

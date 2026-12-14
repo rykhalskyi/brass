@@ -12,7 +12,7 @@ startup_timeout_seconds: 60
 default_profile: default
 profiles:
   default:
-    image: ghcr.io/rykhalskyi/brass-sandbox:latest
+    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
     workdir: /workspace
     timeout_seconds: 30
     session_timeout_seconds: 900
@@ -25,7 +25,7 @@ profiles:
     memory_request: 128Mi
     memory_limit: 512Mi
   python-dev:
-    image: ghcr.io/rykhalskyi/brass-sandbox:latest
+    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
     workdir: /workspace
     timeout_seconds: 60
     session_timeout_seconds: 1800
@@ -38,7 +38,7 @@ profiles:
     memory_request: 256Mi
     memory_limit: 1Gi
   review:
-    image: ghcr.io/rykhalskyi/brass-sandbox:latest
+    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
     workdir: /workspace
     timeout_seconds: 30
     session_timeout_seconds: 900

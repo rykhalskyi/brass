@@ -135,14 +135,46 @@ def build_pod_manifest(
     }
 
 
+def build_network_policy_manifest(
+    *,
+    session_id: str,
+    namespace: str,
+    profile: SandboxProfile,
+) -> dict[str, Any]:
+    return {
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {
+            "name": f"brass-sbx-{session_id}-netpol",
+            "namespace": namespace,
+            "labels": {
+                "app": "brass-sandbox",
+                "brass-session": session_id,
+            },
+        },
+        "spec": {
+            "podSelector": {
+                "matchLabels": {
+                    "app": "brass-sandbox",
+                    "brass-session": session_id,
+                }
+            },
+            # Sandbox commands need no network access when network=false.
+            "policyTypes": ["Egress"],
+            "egress": [] if not profile.network else [{}],
+        },
+    }
+
+
 class KubernetesApi:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         token = _service_account_token()
         ca_path = _SA_DIR / "ca.crt"
-        verify: bool | str = str(ca_path) if ca_path.exists() else False
+        if not ca_path.exists():
+            raise SandboxError("Kubernetes CA certificate is not available")
         self._client = httpx.AsyncClient(
             base_url=_api_base_url(),
-            verify=verify,
+            verify=str(ca_path),
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
@@ -185,6 +217,31 @@ class KubernetesApi:
                 f"{_kube_message(response)}"
             )
 
+    async def create_network_policy(
+        self, namespace: str, name: str, manifest: dict[str, Any]
+    ) -> None:
+        response = await self._client.post(
+            f"/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies",
+            json=manifest,
+        )
+        if response.status_code >= 400:
+            raise SandboxError(
+                f"failed to create sandbox network policy: HTTP {response.status_code} "
+                f"{_kube_message(response)}"
+            )
+
+    async def delete_network_policy(self, namespace: str, name: str) -> None:
+        response = await self._client.request(
+            "DELETE",
+            f"/apis/networking.k8s.io/v1/namespaces/{namespace}/networkpolicies/{name}",
+            json={"gracePeriodSeconds": 0, "propagationPolicy": "Background"},
+        )
+        if response.status_code not in (200, 202, 404):
+            raise SandboxError(
+                f"failed to delete sandbox network policy: HTTP {response.status_code} "
+                f"{_kube_message(response)}"
+            )
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
@@ -222,6 +279,7 @@ class KubernetesSandboxSession(SandboxSession):
         self._api: KubernetesApi | None = None
         self._http: httpx.AsyncClient | None = None
         self._created = False
+        self._policy_created = False
         self._api_transport = api_transport
         self._runner_transport = runner_transport
 
@@ -239,9 +297,24 @@ class KubernetesSandboxSession(SandboxSession):
             token=self._token,
             config=self._config,
         )
+        self._created = True
         try:
+            if (
+                not self.profile.network
+                and self._config.manage_network_policy
+            ):
+                policy_name = f"brass-sbx-{self.id}-netpol"
+                self._policy_created = True
+                await self._api.create_network_policy(
+                    self._config.namespace,
+                    policy_name,
+                    build_network_policy_manifest(
+                        session_id=self.id,
+                        namespace=self._config.namespace,
+                        profile=self.profile,
+                    ),
+                )
             await self._api.create_pod(self._config.namespace, manifest)
-            self._created = True
             pod_ip = await self._wait_for_pod()
             self._http = httpx.AsyncClient(
                 base_url=f"http://{pod_ip}:{self._config.runner_port}",
@@ -250,8 +323,11 @@ class KubernetesSandboxSession(SandboxSession):
                 transport=self._runner_transport,
             )
             await self._wait_for_runner()
-        except Exception:
-            await self.stop()
+        except BaseException:
+            try:
+                await self.stop()
+            except Exception:
+                logger.exception("failed to clean up sandbox pod after start failure")
             raise
         self._started = True
 
@@ -299,21 +375,36 @@ class KubernetesSandboxSession(SandboxSession):
         )
 
     async def stop(self) -> None:
-        if self._http is not None:
+        http = self._http
+        self._http = None
+        if http is not None:
             try:
-                await self._http.aclose()
-            finally:
-                self._http = None
-        if self._api is not None:
-            try:
-                if self._created:
-                    await self._api.delete_pod(self._config.namespace, self._pod_name)
+                await http.aclose()
             except Exception:
-                logger.exception("failed to delete sandbox pod %s", self._pod_name)
-            finally:
-                await self._api.aclose()
-                self._api = None
+                logger.exception("failed to close sandbox HTTP client for %s", self._pod_name)
+        api = self._api
+        self._api = None
+        if api is not None:
+            if self._created:
+                try:
+                    await api.delete_pod(self._config.namespace, self._pod_name)
+                except Exception:
+                    logger.exception("failed to delete sandbox pod %s", self._pod_name)
+            if self._policy_created:
+                try:
+                    await api.delete_network_policy(
+                        self._config.namespace, f"brass-sbx-{self.id}-netpol"
+                    )
+                except Exception:
+                    logger.exception(
+                        "failed to delete sandbox network policy for %s", self._pod_name
+                    )
+            try:
+                await api.aclose()
+            except Exception:
+                logger.exception("failed to close Kubernetes API client")
         self._created = False
+        self._policy_created = False
         self._started = False
         self.root = None
 
@@ -396,6 +487,12 @@ class KubernetesSandboxSession(SandboxSession):
         return str(data.get("message", ""))
 
     async def apply_patch(self, patch: str) -> SandboxExecResult:
+        if not isinstance(patch, str) or not patch.strip():
+            raise SandboxError("patch is required")
+        if len(patch) > self.profile.max_patch_chars:
+            raise SandboxError(
+                f"patch too large ({len(patch)} chars; max {self.profile.max_patch_chars})"
+            )
         data = await self._post("/apply_patch", {"patch": patch})
         return _exec_result(data, self.profile)
 

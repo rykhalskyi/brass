@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from operator import add
 from pathlib import Path
@@ -49,12 +50,14 @@ END_ID = "END"
 
 
 class BranchCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     when: str
     to: str
 
 
 class WorkflowEdge(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     from_: str = Field(alias="from")
     to: str
@@ -62,11 +65,15 @@ class WorkflowEdge(BaseModel):
 
 
 class WorkflowExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     max_steps: int = 8
     timeout_seconds: int = 300
 
 
 class WorkflowNode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     kind: Literal["agent", "branch", "parallel", "approval", "transform"]
     ref: str | None = None
@@ -81,6 +88,8 @@ class WorkflowNode(BaseModel):
 
 
 class WorkflowCard(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     kind: Literal["workflow"] = "workflow"
     name: str = ""
@@ -202,6 +211,8 @@ def _validate_graph(card: WorkflowCard) -> None:
 
     node_by_id = {node.id: node for node in card.nodes}
     for node in card.nodes:
+        if not node.id or not node.id.strip():
+            raise ValueError(f"workflow {card.id!r} has an empty node id")
         if node.id in (START_ID, END_ID):
             raise ValueError(f"workflow {card.id!r} node id {node.id!r} is reserved")
         if node.kind == "agent" and not node.ref:
@@ -528,11 +539,25 @@ class _AgentRunner:
             return result
 
 
-def _conditional_path(edges: list[WorkflowEdge]):
+_STOP_STATUSES = {"failed", "forbidden", "timeout", "error"}
+
+
+def _should_stop(state: WorkflowState, node_id: str | None) -> bool:
+    if state.get("approval_denied"):
+        return True
+    if node_id is None:
+        return False
+    entry = (state.get("nodes_state") or {}).get(node_id)
+    if isinstance(entry, dict) and entry.get("status") in _STOP_STATUSES:
+        return True
+    return False
+
+
+def _conditional_path(edges: list[WorkflowEdge], node_id: str | None = None):
     edges = list(edges)
 
     def path(state: WorkflowState) -> str | list[str]:
-        if state.get("approval_denied"):
+        if _should_stop(state, node_id):
             return END
         root = _expression_root(state)
         matches: list[str] = []
@@ -592,8 +617,8 @@ def _compile_workflow(
                 messages = _context_messages(
                     state.get("messages", []), state.get("nodes_state") or {}, exclude={node.id}
                 )
-                results = await asyncio.gather(
-                    *(
+                tasks = [
+                    asyncio.create_task(
                         runner.run(
                             ref,
                             messages,
@@ -602,9 +627,17 @@ def _compile_workflow(
                             node_id=f"{node.id}:{ref}",
                             read_only=node.read_only,
                         )
-                        for ref in node.refs
                     )
-                )
+                    for ref in node.refs
+                ]
+                try:
+                    results = await asyncio.gather(*tasks)
+                except BaseException:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
                 citations: list[dict[str, Any]] = []
                 for result in results:
                     citations.extend(result.get("citations") or [])
@@ -631,19 +664,28 @@ def _compile_workflow(
                         node_id=node.id,
                     )
                     user = _user_from_config(config)
-                    decision = await approver.approve(
-                        ApprovalRequest(
-                            actor=user.actor,
-                            agent_id=card.id,
-                            server="workflow",
-                            tool=node.id,
-                            arguments={"workflow_id": card.id, "node_id": node.id},
-                            request_id=state.get("request_id"),
-                            conversation_id=state.get("conversation_id"),
-                            workflow_id=card.id,
-                            node_id=node.id,
-                        )
+                    request = ApprovalRequest(
+                        actor=user.actor,
+                        agent_id=card.id,
+                        server="workflow",
+                        tool=node.id,
+                        arguments={
+                            "workflow_id": card.id,
+                            "node_id": node.id,
+                            "reason": node.reason,
+                        },
+                        request_id=state.get("request_id"),
+                        conversation_id=state.get("conversation_id"),
+                        workflow_id=card.id,
+                        node_id=node.id,
                     )
+                    try:
+                        decision = await approver.approve(request)
+                    except Exception as exc:  # noqa: BLE001 - fail closed
+                        decision = ApprovalDecision(
+                            allowed=False,
+                            reason=f"approver error: {type(exc).__name__}",
+                        )
                 emit_event(
                     "approval_decided",
                     workflow_id=card.id,
@@ -655,7 +697,7 @@ def _compile_workflow(
                         "nodes_state": {
                             node.id: {
                                 "status": "denied",
-                                "reason": decision.reason or "approval required",
+                                "reason": decision.reason or node.reason or "approval required",
                             }
                         },
                         "status": "approval_required",
@@ -732,15 +774,23 @@ def _compile_workflow(
         outgoing = [edge for edge in card.edges if edge.from_ == node.id]
         if not outgoing:
             builder.add_edge(node.id, END)
-        elif (
-            len(outgoing) == 1
-            and outgoing[0].when is None
-            and node.kind != "approval"
-        ):
+        elif len(outgoing) == 1 and outgoing[0].when is None:
             target = END if outgoing[0].to == END_ID else outgoing[0].to
-            builder.add_edge(node.id, target)
+
+            def path_after_node(
+                state: WorkflowState,
+                node_id: str = node.id,
+                target: str = target,
+            ) -> str:
+                if _should_stop(state, node_id):
+                    return END
+                return target
+
+            builder.add_conditional_edges(node.id, path_after_node)
         else:
-            builder.add_conditional_edges(node.id, _conditional_path(outgoing))
+            builder.add_conditional_edges(
+                node.id, _conditional_path(outgoing, node.id)
+            )
 
     return CompiledWorkflow(card=card, graph=builder.compile())
 
@@ -775,10 +825,18 @@ class WorkflowRegistry:
         sandbox_config: SandboxConfig | None = None,
     ) -> WorkflowRegistry:
         files = sorted(directory.glob("*.yaml")) if directory.exists() else []
-        config_version = _hash_files(files)
+        snapshots = [(path, path.read_bytes()) for path in files]
+        digest = hashlib.sha256()
+        for path, raw in snapshots:
+            digest.update(path.name.encode())
+            digest.update(raw)
+        config_version = digest.hexdigest()
         cards: list[WorkflowCard] = []
-        for path in files:
-            data = yaml.safe_load(path.read_text()) or {}
+        for path, raw in snapshots:
+            try:
+                data = yaml.safe_load(raw.decode("utf-8")) or {}
+            except (UnicodeDecodeError, yaml.YAMLError) as exc:
+                raise ValueError(f"invalid workflow card {path.name}: {exc}") from exc
             try:
                 card = WorkflowCard.model_validate(data)
             except Exception as exc:
@@ -894,6 +952,7 @@ class WorkflowRegistryManager:
         self._sandbox_config = sandbox_config
         self._registry: WorkflowRegistry | None = None
         self.last_error: Exception | None = None
+        self.on_reload: Callable[[WorkflowRegistry], None] | None = None
 
     def _load(self) -> WorkflowRegistry:
         return WorkflowRegistry.load(
@@ -924,6 +983,11 @@ class WorkflowRegistryManager:
             return self._registry
         self._registry = registry
         self.last_error = None
+        if self.on_reload is not None:
+            try:
+                self.on_reload(registry)
+            except Exception:
+                logger.exception("workflow reload hook failed")
         logger.info(
             "workflow registry reloaded: %d workflow(s), config_version=%s",
             len(registry.all()),

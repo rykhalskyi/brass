@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     brass_api_token: str | None = None
     brass_api_tokens: str | None = None
     brass_forwarded_identity_clients: str | None = None
+    approval_url: str | None = None
+    approval_token: str | None = None
 
     # Paths
     config_dir: Path = BASE_DIR / "config"

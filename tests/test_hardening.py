@@ -17,7 +17,16 @@ from app.security.context import UserContext
 from app.security.policy import Authorizer, SecurityPolicy
 from app.services.audit import audit_security_event, audit_tool_call
 from app.services.mcp import McpTool
-from app.services.sandbox import SandboxConfig, SandboxError, SandboxManager
+from app.services.sandbox import (
+    DockerSandboxBackend,
+    LocalSandboxBackend,
+    RawExecResult,
+    SandboxConfig,
+    SandboxError,
+    SandboxManager,
+    SandboxProfile,
+    SandboxSession,
+)
 
 
 def test_expression_scanner_handles_brackets_literals_and_boundaries():
@@ -102,7 +111,7 @@ def test_runner_grep_skips_symlinks_and_reads_are_bounded(tmp_path, monkeypatch)
 def test_shipped_security_policy_requires_approval_for_destructive_sandbox_tools():
     policy = SecurityPolicy.load(get_settings().security_policy_file)
     authz = Authorizer(policy)
-    for tool in ("exec", "write_file", "apply_patch"):
+    for tool in ("exec", "write_file", "apply_patch", "extract_patch"):
         assert authz.requires_approval("sandbox", tool)
     for tool in ("read_file", "list_dir", "grep", "git_status", "git_diff"):
         assert not authz.requires_approval("sandbox", tool)
@@ -247,3 +256,328 @@ async def test_context_budget_truncates_old_message_before_latest_tool_result():
     fitted = agent._fit_context(messages)
     assert "truncated" in fitted[2]["content"]
     assert fitted[-1]["content"] == "LATEST"
+
+
+@pytest.mark.asyncio
+async def test_docker_backend_hardening_flags_and_timeout_wrapper(tmp_path):
+    profile = SandboxProfile(cpu_limit="500m", memory_limit="512Mi")
+    backend = DockerSandboxBackend("sid", profile)
+    calls: list[list[str]] = []
+
+    async def fake_run(args, *, stdin=None, timeout=60.0):
+        calls.append(list(args))
+        if "exec" in args:
+            return RawExecResult(124, "", "")
+        return RawExecResult(0, "", "")
+
+    backend._run = fake_run  # type: ignore[method-assign]
+    root = tmp_path / "ws"
+    root.mkdir(mode=0o700)
+    await backend.start("sid", profile, root)
+    start_args = calls[0]
+    for flag in (
+        "--user",
+        "--read-only",
+        "--cap-drop",
+        "--security-opt",
+        "--pids-limit",
+        "--cpus",
+        "--memory",
+    ):
+        assert flag in start_args
+    assert "0.5" in start_args
+    assert "512m" in start_args
+    backend._started = True
+    with pytest.raises(TimeoutError):
+        await backend.exec(
+            "sleep 5", cwd=None, timeout_seconds=1, env={}, stdin=None
+        )
+    exec_args = calls[-1]
+    assert "timeout" in " ".join(exec_args)
+
+
+@pytest.mark.asyncio
+async def test_sandbox_cancel_during_start_cleans_temp_root(monkeypatch):
+    async def cancelled_start(self, session_id, profile, root):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(LocalSandboxBackend, "start", cancelled_start)
+    session = SandboxSession(
+        profile_name="default",
+        profile=SandboxProfile(),
+        backend_name="local",
+        allow_local_backend=True,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await session.start()
+    assert session.root is None
+    assert not session._started
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_size_limit_and_regex_backtracking_rejected():
+    config = SandboxConfig(
+        allow_local_backend=True,
+        profiles={
+            "default": {
+                "max_patch_chars": 50,
+                "max_output_chars": 200,
+            }
+        },
+    )
+    manager = SandboxManager(config)
+    async with manager.session() as sandbox:
+        with pytest.raises(SandboxError):
+            await sandbox.apply_patch("x" * 100)
+        with pytest.raises(SandboxError):
+            await sandbox.grep("(a+)+$")
+
+
+def test_runner_patch_limit_and_regex_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("SANDBOX_WORKDIR", str(tmp_path))
+    monkeypatch.setenv("BRASS_SANDBOX_TOKEN", "token")
+    monkeypatch.setenv("SANDBOX_MAX_PATCH_CHARS", "20")
+    with pytest.raises(sandbox_runner.RunnerError):
+        sandbox_runner.apply_patch("x" * 100)
+    with pytest.raises(sandbox_runner.RunnerError):
+        sandbox_runner.grep("(a+)+$")
+
+
+@pytest.mark.asyncio
+async def test_webhook_approver_parses_and_fails_closed():
+    import httpx
+
+    from app.security.approval import ApprovalRequest, WebhookApprover
+
+    request = ApprovalRequest(
+        actor="user:alice",
+        agent_id="a",
+        server="sandbox",
+        tool="exec",
+        arguments={},
+    )
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"allowed": True, "reason": "ok"})
+
+    approver = WebhookApprover(
+        "https://approvals.test/approve",
+        transport=httpx.MockTransport(handler),
+    )
+    decision = await approver.approve(request)
+    assert decision.allowed is True and decision.reason == "ok"
+
+    async def bad_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"allowed": "yes"})
+
+    bad = WebhookApprover(
+        "https://approvals.test/approve",
+        transport=httpx.MockTransport(bad_handler),
+    )
+    decision = await bad.approve(request)
+    assert decision.allowed is False
+    assert "invalid approval" in decision.reason
+
+
+def test_chat_config_version_mismatch_returns_409_and_models_include_workflows():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client_mock = MagicMock()
+    client_mock.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
+            usage=None,
+        )
+    )
+    client_mock.close = AsyncMock()
+    with (
+        patch("app.main.make_client", return_value=client_mock),
+        patch("app.agents.generic.resolve_prompt", return_value="system"),
+    ):
+        with TestClient(app) as client:
+            first = client.post(
+                "/v1/chat/completions",
+                json={
+                    "conversation_id": "conv-409",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+            assert first.status_code == 200
+            models = client.get("/v1/models").json()["data"]
+            assert any(item["id"] == "infra_remediation" for item in models)
+            app.state.workflow_registry.current.config_version = "changed"
+            second = client.post(
+                "/v1/chat/completions",
+                json={
+                    "conversation_id": "conv-409",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+            assert second.status_code == 409
+
+
+def test_chat_checkpoint_read_failure_fails_closed():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client_mock = MagicMock()
+    client_mock.chat.completions.create = AsyncMock()
+    client_mock.close = AsyncMock()
+    with (
+        patch("app.main.make_client", return_value=client_mock),
+        patch("app.agents.generic.resolve_prompt", return_value="system"),
+    ):
+        with TestClient(app) as client:
+            original = app.state.graph
+
+            class FailingStateGraph:
+                async def aget_state(self, config):
+                    raise RuntimeError("checkpoint unavailable")
+
+                async def ainvoke(self, *args, **kwargs):
+                    return await original.ainvoke(*args, **kwargs)
+
+                async def astream(self, *args, **kwargs):
+                    async for chunk in original.astream(*args, **kwargs):
+                        yield chunk
+
+            app.state.graph = FailingStateGraph()
+            response = client.post(
+                "/v1/chat/completions",
+                json={"messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert response.status_code == 503
+
+
+async def test_checkpoints_drop_messages_and_compact_long_payloads():
+    from langgraph.checkpoint.memory import MemorySaver
+
+    from app.agents.registry import AgentRegistry
+    from app.orchestration.graph import build_graph
+    from app.persistence.checkpoints import CompactingCheckpointer
+    from tests.test_graph import FakeAgent, FakeFactory
+
+    registry = AgentRegistry([AgentCard(id="general_assistant", name="General")])
+
+    class CompactingFactory(FakeFactory):
+        def build(self, card, bundle=None, **kwargs):
+            agent = FakeAgent(card, bundle)
+            original_run = agent.run
+
+            async def _run(messages):
+                result = await original_run(messages)
+                result["structured"] = {"note": "N" * 5000}
+                return result
+
+            agent.run = _run  # type: ignore[method-assign]
+            return agent
+
+    graph = build_graph(
+        registry,
+        CompactingFactory(),
+        CompactingCheckpointer(MemorySaver()),
+    )
+    config = {"configurable": {"thread_id": "conv-compact"}}
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-compact",
+            "conversation_id": "conv-compact",
+            "messages": [{"role": "user", "content": "M" * 5000}],
+            "explicit_agent_id": "general_assistant",
+        },
+        config=config,
+    )
+    assert result["final"] == "fake reply"
+    snapshot = await graph.aget_state(config)
+    assert "messages" not in snapshot.values
+    stored = snapshot.values["agent_results"][0]["structured"]["note"]
+    assert "checkpoint truncated" in stored
+    assert len(stored) < 2100
+
+
+@pytest.mark.asyncio
+async def test_grep_direct_file_size_cap_and_long_line_scan_cap(tmp_path):
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    async with manager.session() as sandbox:
+        (sandbox.workspace / "large.txt").write_text("NEEDLE\n" + "x" * 250_000)
+        assert await sandbox.grep("NEEDLE", path="large.txt") == "(no matches)"
+        (sandbox.workspace / "huge-line.txt").write_text("y" * (9 * 1024 * 1024))
+        rendered = await sandbox.read_file("huge-line.txt")
+        assert len(rendered) < 30_000
+
+
+def test_runner_grep_direct_file_cap_and_named_backref_rejected(tmp_path, monkeypatch):
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / "large.txt").write_text("NEEDLE\n" + "x" * 250_000)
+    monkeypatch.setenv("SANDBOX_WORKDIR", str(workspace))
+    monkeypatch.setenv("BRASS_SANDBOX_TOKEN", "token")
+    assert sandbox_runner.grep("NEEDLE", path="large.txt") == "(no matches)"
+    with pytest.raises(sandbox_runner.RunnerError):
+        sandbox_runner.grep(r"(?P<x>a)(?P=x)")
+
+
+def test_streaming_stale_config_race_returns_409(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client_mock = MagicMock()
+    client_mock.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))],
+            usage=None,
+        )
+    )
+    client_mock.close = AsyncMock()
+    with (
+        patch("app.main.make_client", return_value=client_mock),
+        patch("app.agents.generic.resolve_prompt", return_value="system"),
+    ):
+        with TestClient(app) as client:
+            first = client.post(
+                "/v1/chat/completions",
+                json={
+                    "conversation_id": "conv-stream-race",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+            assert first.status_code == 200
+            original_graph = app.state.graph
+            original_aget = original_graph.aget_state
+
+            class RacingGraph:
+                async def aget_state(self, config):
+                    snapshot = await original_aget(config)
+                    app.state.workflow_registry.current.config_version = "raced"
+                    return snapshot
+
+                async def ainvoke(self, *args, **kwargs):
+                    return await original_graph.ainvoke(*args, **kwargs)
+
+                async def astream(self, *args, **kwargs):
+                    async for chunk in original_graph.astream(*args, **kwargs):
+                        yield chunk
+
+            app.state.graph = RacingGraph()
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "conversation_id": "conv-stream-race",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+            assert response.status_code == 409
+            assert response.json() == {
+                "error": "configuration changed; start a new conversation"
+            }

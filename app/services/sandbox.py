@@ -41,7 +41,7 @@ BackendName = Literal["local", "docker", "kubernetes"]
 
 
 class SandboxProfile(BaseModel):
-    image: str = "ghcr.io/rykhalskyi/brass-sandbox:latest"
+    image: str = "ghcr.io/rykhalskyi/brass-sandbox:0.2.3"
     backend: BackendName | None = None
     workdir: str = "/workspace"
     timeout_seconds: int = 30
@@ -61,6 +61,7 @@ class SandboxProfile(BaseModel):
 class SandboxConfig(BaseModel):
     backend: BackendName = "local"
     allow_local_backend: bool = False
+    manage_network_policy: bool = True
     namespace: str = "brass-sandboxes"
     runner_port: int = 8080
     startup_timeout_seconds: int = 60
@@ -144,6 +145,92 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
     return f"{text[:limit]}\n... [truncated {len(text) - limit} chars]", True
+
+
+_MAX_REGEX_CHARS = 512
+
+
+def _safe_regex(pattern: str, error_cls: type[Exception]) -> re.Pattern[str]:
+    if len(pattern) > _MAX_REGEX_CHARS:
+        raise error_cls("regex too long")
+    if re.search(r"\\[1-9]", pattern) or "(?P=" in pattern:
+        raise error_cls("regex backreferences are not supported")
+    # Conservative ReDoS guard: reject nested quantifiers and quantified
+    # alternation groups. Some safe patterns are rejected by design.
+    stack: list[dict[str, bool]] = []
+    escaped = False
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if char == "\\":
+            escaped = True
+            i += 1
+            continue
+        if in_class:
+            if char == "]":
+                in_class = False
+            i += 1
+            continue
+        if char == "[":
+            in_class = True
+            i += 1
+            continue
+        if char == "(":
+            stack.append({"quant": False, "alt": False})
+            # Skip group prefixes such as (?:, (?=, (?!, (?<=, (?<!
+            if i + 1 < len(pattern) and pattern[i + 1] == "?":
+                i += 2
+                if i < len(pattern) and pattern[i] in "=!<":
+                    i += 1
+                continue
+            i += 1
+            continue
+        if char == ")":
+            group = stack.pop() if stack else {"quant": False, "alt": False}
+            j = i + 1
+            if j < len(pattern) and pattern[j] in "*+?{":
+                if group["quant"] or group["alt"]:
+                    raise error_cls("nested or ambiguous regex quantifiers are not allowed")
+            i += 1
+            continue
+        if char == "|" and stack:
+            stack[-1]["alt"] = True
+            i += 1
+            continue
+        if char in "*+?{":
+            if stack:
+                stack[-1]["quant"] = True
+            i += 1
+            continue
+        i += 1
+    try:
+        return re.compile(pattern)
+    except re.error as exc:
+        raise error_cls(f"invalid regex: {exc}") from exc
+
+
+def _docker_cpu_limit(value: str) -> str:
+    text = str(value).strip()
+    if text.endswith("m"):
+        try:
+            return str(max(1, int(text[:-1])) / 1000)
+        except ValueError:
+            pass
+    return text
+
+
+def _docker_memory_limit(value: str) -> str:
+    text = str(value).strip()
+    suffixes = {"Ki": "k", "Mi": "m", "Gi": "g", "Ti": "t"}
+    for suffix, replacement in suffixes.items():
+        if text.endswith(suffix):
+            return f"{text[: -len(suffix)]}{replacement}"
+    return text
 
 
 def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
@@ -276,8 +363,10 @@ def _read_line_range(
             scanned += len(raw)
             line_no += 1
             if len(raw) > max_line_bytes and not raw.endswith(b"\n"):
-                while True:
-                    tail = handle.readline(65536)
+                while scanned < max_scan_bytes:
+                    tail = handle.readline(
+                        min(65536, max_scan_bytes - scanned + 1)
+                    )
                     scanned += len(tail)
                     if not tail or tail.endswith(b"\n"):
                         break
@@ -406,17 +495,41 @@ class DockerSandboxBackend:
         self._name = f"brass-sbx-{session_id}"
         self._root = root
         self._profile = profile
+        uid = os.getuid()
+        gid = os.getgid()
+        if uid == 0:
+            try:
+                os.chown(root, 10001, 10001)
+            except OSError:
+                pass
+            uid, gid = 10001, 10001
         args = [
             "docker",
             "run",
             "--rm",
             "-d",
+            "--init",
             "--name",
             self._name,
+            "--user",
+            f"{uid}:{gid}",
             "--workdir",
             profile.workdir,
             "--mount",
             f"type=bind,source={root},target={profile.workdir}",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=64m",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--pids-limit",
+            "256",
+            "--cpus",
+            _docker_cpu_limit(profile.cpu_limit),
+            "--memory",
+            _docker_memory_limit(profile.memory_limit),
         ]
         if not profile.network:
             args.extend(["--network", "none"])
@@ -457,13 +570,24 @@ class DockerSandboxBackend:
         args = ["docker", "exec", "-i", "-w", container_cwd]
         for key, value in env.items():
             args.extend(["-e", f"{key}={value}"])
-        args.extend([self._name, "sh", "-lc", command])
+        quoted = shlex.quote(command)
+        inner = (
+            f"if command -v timeout >/dev/null 2>&1; then "
+            f"exec timeout -k 1 -s TERM {int(timeout_seconds)}s /bin/sh -lc {quoted}; "
+            f"else exec /bin/sh -lc {quoted}; fi"
+        )
+        args.extend([self._name, "sh", "-lc", inner])
         try:
-            return await self._run(args, stdin=stdin, timeout=timeout_seconds)
+            result = await self._run(
+                args, stdin=stdin, timeout=float(timeout_seconds) + 2
+            )
         except TimeoutError:
             raise
         except FileNotFoundError as exc:
             raise SandboxError("docker CLI is not available") from exc
+        if result.exit_code == 124:
+            raise TimeoutError
+        return result
 
 
 @dataclass(frozen=True)
@@ -603,7 +727,7 @@ class SandboxSession:
         self._backend = backend
         try:
             await backend.start(self.id, self.profile, root)
-        except Exception:
+        except BaseException:
             shutil.rmtree(root, ignore_errors=True)
             self.root = None
             raise
@@ -701,7 +825,8 @@ class SandboxSession:
             raise SandboxError(f"file not found: {path}")
         offset = max(1, int(offset))
         limit = max(1, min(int(limit), 1000))
-        selected, more = _read_line_range(
+        selected, more = await asyncio.to_thread(
+            _read_line_range,
             target,
             offset=offset,
             limit=limit,
@@ -730,6 +855,10 @@ class SandboxSession:
     async def apply_patch(self, patch: str) -> SandboxExecResult:
         if not isinstance(patch, str) or not patch.strip():
             raise SandboxError("patch is required")
+        if len(patch) > self.profile.max_patch_chars:
+            raise SandboxError(
+                f"patch too large ({len(patch)} chars; max {self.profile.max_patch_chars})"
+            )
         if self._backend is None or not self._started:
             raise SandboxError("sandbox is not running")
         try:
@@ -773,17 +902,19 @@ class SandboxSession:
         return "\n".join(lines) if lines else "(empty directory)"
 
     async def grep(self, pattern: str, *, path: str | Path = ".", max_hits: int = 50) -> str:
-        try:
-            regex = re.compile(pattern)
-        except re.error as exc:
-            raise SandboxError(f"invalid regex: {exc}") from exc
+        regex = _safe_regex(pattern, SandboxError)
         target = self._resolve(path)
         max_hits = max(1, min(int(max_hits), 200))
         hits: list[str] = []
         files: list[Path] = []
         root = self.workspace.resolve()
         if target.is_file():
-            files = [target]
+            try:
+                info = target.stat()
+            except OSError:
+                info = None
+            if info is not None and stat.S_ISREG(info.st_mode) and info.st_size <= 200_000:
+                files = [target]
         elif target.is_dir():
             for current, dirs, names in os.walk(target):
                 dirs[:] = sorted(
@@ -810,21 +941,26 @@ class SandboxSession:
                         files.append(resolved)
         else:
             raise SandboxError(f"path not found: {path}")
-        for file_path in files:
-            try:
-                if file_path.is_symlink() or not file_path.is_file():
+        def scan_files() -> list[str]:
+            found: list[str] = []
+            for file_path in files:
+                try:
+                    if file_path.is_symlink() or not file_path.is_file():
+                        continue
+                    lines = file_path.read_text(errors="replace").splitlines()
+                except OSError:
                     continue
-                lines = file_path.read_text(errors="replace").splitlines()
-            except OSError:
-                continue
-            for number, line in enumerate(lines, start=1):
-                if regex.search(line):
-                    relative = file_path.relative_to(self.workspace.resolve()).as_posix()
-                    hits.append(f"{relative}:{number}:{line[:240]}")
-                    if len(hits) >= max_hits:
-                        break
-            if len(hits) >= max_hits:
-                break
+                for number, line in enumerate(lines, start=1):
+                    if regex.search(line[:10_000]):
+                        relative = file_path.relative_to(root).as_posix()
+                        found.append(f"{relative}:{number}:{line[:240]}")
+                        if len(found) >= max_hits:
+                            break
+                if len(found) >= max_hits:
+                    break
+            return found
+
+        hits = await asyncio.to_thread(scan_files)
         if not hits:
             return "(no matches)"
         if len(hits) == max_hits:
@@ -907,7 +1043,10 @@ class SandboxManager:
         sessions = list(self._sessions.values())
         self._sessions.clear()
         for session in sessions:
-            await session.stop()
+            try:
+                await session.stop()
+            except Exception:
+                logger.exception("failed to stop sandbox session %s", session.id)
 
 
 async def call_sandbox_tool(
