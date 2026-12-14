@@ -12,6 +12,9 @@ Visual companion to [`architecture.md`](architecture.md) and
 parts are), **interaction** (how a request flows), and **routing** (how the agent is
 chosen and kept).
 
+> These are the **target** diagrams. For what the code actually wires today, see
+> [`as-built-architecture.md`](as-built-architecture.md).
+
 ## 1. Structural chart
 
 ```mermaid

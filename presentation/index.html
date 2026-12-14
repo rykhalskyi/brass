@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brass Section — Different specialists, one coordinated intelligence</title>
+<style>
+  :root{
+    --bg:#0b0d12;
+    --panel:#151a24;
+    --panel2:#1b222f;
+    --ink:#eef1f6;
+    --muted:#93a0b4;
+    --line:#242c3a;
+    --accent:#f9a825;
+    --accent2:#ffc95c;
+    --radius:18px;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:
+      radial-gradient(1200px 600px at 82% -10%, rgba(249,168,37,.12), transparent 60%),
+      radial-gradient(900px 500px at -5% 110%, rgba(249,168,37,.07), transparent 55%),
+      var(--bg);
+    color:var(--ink);
+    font-family:var(--font);
+    overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  .progress{position:fixed;top:0;left:0;right:0;height:3px;background:rgba(255,255,255,.06);z-index:40}
+  .progress > i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .3s ease}
+
+  .slide{
+    position:absolute;inset:0;display:none;
+    padding:clamp(26px,4.4vw,64px) clamp(26px,6vw,96px) clamp(72px,8vw,96px);
+    flex-direction:column;justify-content:center;
+  }
+  .slide.active{display:flex;animation:rise .38s ease both}
+  @keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:10px;
+    font-size:clamp(11px,1.1vw,14px);letter-spacing:.18em;text-transform:uppercase;
+    color:var(--accent);font-weight:700;margin:0 0 14px;
+  }
+  .eyebrow::before{content:"";width:26px;height:2px;background:var(--accent);border-radius:2px}
+  h1{font-size:clamp(30px,4.6vw,62px);line-height:1.05;margin:0 0 18px;letter-spacing:-.02em;font-weight:800}
+  h2{font-size:clamp(26px,3.7vw,48px);line-height:1.08;margin:0 0 14px;letter-spacing:-.02em;font-weight:800}
+  .lead{font-size:clamp(16px,1.7vw,23px);line-height:1.45;color:#c7d0de;max-width:60ch;margin:0 0 26px}
+  .muted{color:var(--muted)}
+  .accent{color:var(--accent)}
+  strong{color:#fff}
+
+  .title-slide{align-items:flex-start}
+  .logo-lg{width:clamp(78px,9vw,120px);height:auto;margin-bottom:22px;filter:drop-shadow(0 10px 30px rgba(249,168,37,.28))}
+  .title-slide h1{max-width:22ch}
+  .title-slide .lead{max-width:52ch}
+  .presenter{margin-top:30px;font-size:14px;letter-spacing:.04em;color:var(--muted)}
+  .hint{margin-top:10px;font-size:12.5px;letter-spacing:.06em;color:#5f6b7d}
+  .hint kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;color:#9aa6b8;background:var(--panel)}
+
+  .grid{display:grid;gap:16px}
+  .grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .grid.five{grid-template-columns:repeat(5,minmax(0,1fr))}
+  @media (max-width:900px){
+    .grid.two,.grid.three,.grid.five{grid-template-columns:1fr}
+    .slide{justify-content:flex-start;overflow:auto}
+  }
+
+  .card{
+    background:linear-gradient(180deg,var(--panel),#12161e);
+    border:1px solid var(--line);border-radius:var(--radius);
+    padding:clamp(14px,1.5vw,22px);
+  }
+  .card .tag{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);font-weight:700}
+  .card h3{font-size:clamp(15px,1.35vw,19px);margin:6px 0 6px;font-weight:700;line-height:1.25}
+  .card p{font-size:clamp(12.5px,1.05vw,15px);line-height:1.45;color:var(--muted);margin:0}
+  .card .ref{display:block;margin-top:10px;font-family:var(--mono);font-size:10.5px;color:#5c6a80;letter-spacing:.02em}
+
+  .num{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:rgba(249,168,37,.14);color:var(--accent);font-size:13px;font-weight:800;margin-bottom:8px}
+
+  .principle{
+    background:radial-gradient(120% 140% at 0% 0%,rgba(249,168,37,.16),transparent 55%),linear-gradient(180deg,var(--panel),#12161e);
+    border:1px solid rgba(249,168,37,.35);border-radius:24px;padding:clamp(20px,2.4vw,34px);
+    box-shadow:0 24px 60px -30px rgba(249,168,37,.45);
+  }
+  .principle .quote{font-size:clamp(17px,1.9vw,26px);line-height:1.35;font-weight:700;letter-spacing:-.01em;margin:0 0 14px}
+  .tagline{display:inline-block;font-weight:800;color:var(--accent);font-size:clamp(14px,1.4vw,18px);letter-spacing:.01em}
+
+  .bullets{list-style:none;padding:0;margin:0;display:grid;gap:12px}
+  .bullets li{display:flex;gap:12px;align-items:flex-start;font-size:clamp(14px,1.25vw,17px);line-height:1.4;color:#cfd7e3}
+  .bullets li::before{content:"";flex:0 0 auto;width:8px;height:8px;margin-top:8px;border-radius:2px;background:var(--accent);transform:rotate(45deg)}
+
+  .diagram{display:flex;align-items:stretch;gap:clamp(8px,1.4vw,20px);flex-wrap:wrap;margin-top:8px}
+  .dg-col{display:flex;flex-direction:column;gap:10px;flex:1 1 0;min-width:150px}
+  .dg-box{
+    background:linear-gradient(180deg,var(--panel2),#141a24);
+    border:1px solid var(--line);border-radius:14px;padding:14px 16px;
+    font-weight:700;font-size:clamp(12px,1.1vw,15px);line-height:1.3;
+  }
+  .dg-box span{display:block;font-weight:500;color:var(--muted);font-size:.82em;margin-top:4px;font-family:var(--mono)}
+  .dg-box.core{border-color:rgba(249,168,37,.5);background:linear-gradient(180deg,rgba(249,168,37,.14),#141a24)}
+  .dg-box.res{border-style:dashed}
+  .dg-arrow{align-self:center;color:var(--accent);font-size:22px;font-weight:800;flex:0 0 auto}
+  .caption{margin-top:16px;font-size:13px;color:var(--muted)}
+  .mermaid-wrap{width:100%;margin-top:6px}
+  .mermaid-target{width:100%}
+  .mermaid-wrap svg{display:block;width:100%;height:auto;max-width:100%;max-height:54vh;margin:0 auto}
+  .mermaid-wrap.routing svg{max-height:40vh}
+  .lifecycle{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:10px;font-size:clamp(12px,1.05vw,14px);color:var(--muted)}
+  .lifecycle b{color:var(--ink)}
+  .mermaid-fallback{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:pre-wrap;text-align:left;max-height:50vh;overflow:auto}
+
+  .ladder{display:grid;gap:10px}
+  .rung{display:flex;align-items:center;gap:14px;background:linear-gradient(180deg,var(--panel2),#141a24);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+  .rung .idx{font-family:var(--mono);color:var(--accent);font-weight:700;font-size:13px;width:22px}
+  .rung .lbl{font-weight:700;font-size:clamp(13px,1.15vw,16px)}
+  .rung .sub{color:var(--muted);font-size:.85em;font-weight:400}
+
+  .note-strip{margin-top:16px;border-left:3px solid var(--accent);padding:10px 16px;background:rgba(249,168,37,.06);border-radius:0 12px 12px 0;font-size:clamp(12px,1.1vw,15px);color:#c3cddb;line-height:1.45}
+  .note-strip b{color:var(--accent)}
+
+  .timeline{display:flex;gap:0;margin:8px 0 22px;flex-wrap:wrap}
+  .tl{flex:1 1 0;min-width:140px;padding:14px 16px;border-top:3px solid var(--line);position:relative}
+  .tl.done{border-top-color:var(--accent)}
+  .tl.current{border-top-color:var(--accent2)}
+  .tl .st{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:700}
+  .tl .nm{font-weight:700;margin-top:5px;font-size:clamp(13px,1.15vw,16px)}
+  .tl .dd{color:var(--muted);font-size:12px;margin-top:3px}
+  .tl.done .st,.tl.current .st{color:var(--accent)}
+
+  .kbd-row{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:14px;color:var(--muted)}
+  .kbd-row span{display:inline-flex;align-items:center;gap:8px}
+  .kbd-row kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line);border-radius:6px;padding:2px 7px;background:var(--panel);color:#c7d0de}
+
+  footer.bar{
+    position:fixed;left:0;right:0;bottom:0;z-index:30;
+    display:flex;align-items:center;justify-content:space-between;
+    padding:14px clamp(20px,4vw,48px);
+    background:linear-gradient(180deg,transparent,rgba(11,13,18,.85) 40%);
+    pointer-events:none;
+  }
+  .brand{display:flex;align-items:center;gap:10px;font-size:12.5px;letter-spacing:.12em;text-transform:uppercase;color:#6b788c;font-weight:700}
+  .brand img{width:20px;height:20px;opacity:.9}
+  .controls{display:flex;align-items:center;gap:10px;pointer-events:auto}
+  .controls button{
+    width:38px;height:38px;border-radius:10px;border:1px solid var(--line);
+    background:rgba(21,26,36,.85);color:var(--ink);font-size:20px;line-height:1;cursor:pointer;
+    display:grid;place-items:center;transition:.15s;
+  }
+  .controls button:hover{border-color:var(--accent);color:var(--accent)}
+  #counter{font-family:var(--mono);font-size:12px;color:var(--muted);min-width:56px;text-align:center}
+
+  .notes-panel{
+    position:fixed;left:0;right:0;bottom:0;z-index:50;
+    transform:translateY(100%);transition:transform .28s ease;
+    background:#0d1118;border-top:1px solid var(--line);
+    padding:20px clamp(20px,4vw,48px) 26px;max-height:44vh;overflow:auto;
+  }
+  .notes-panel.show{transform:none}
+  .notes-label{font-size:10.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:10px}
+  #notes-body{font-size:14.5px;line-height:1.55;color:#c7d0de;max-width:90ch}
+  #notes-body .notes{display:block}
+
+  .slide .notes{display:none}
+
+  @media print{
+    body{overflow:visible;background:#fff}
+    .slide{position:relative;display:flex !important;inset:auto;page-break-after:always;min-height:100vh;color:#111}
+    .progress,footer.bar,.notes-panel{display:none}
+    .card,.dg-box,.principle,.note-strip{background:#fff;border-color:#ddd}
+    h1,h2,.principle .quote{color:#111}
+    .lead,.card p,.muted{color:#444}
+  }
+</style>
+</head>
+<body>
+  <div class="progress"><i id="progress"></i></div>
+
+  <main class="deck" id="deck">
+
+    <!-- 1 — Title -->
+    <section class="slide title-slide active">
+      <img class="logo-lg" src="logo.svg" alt="Brass Section logo">
+      <span class="eyebrow">Brass Section</span>
+      <h1>Different specialists. One coordinated intelligence.</h1>
+      <p class="lead">A self-hosted, modular platform that turns a pile of AI infrastructure into one orchestrated system — specialists do the work, the platform owns the wiring.</p>
+      <div class="presenter">Presenter · Team · 2026</div>
+      <div class="hint">Press <kbd>→</kbd> or <kbd>Space</kbd> to start · <kbd>N</kbd> for notes</div>
+      <aside class="notes">
+        <p>Open with the brass-section metaphor: many instruments, one conductor. Conductor = router/orchestrator; instruments = specialist agents.</p>
+        <p>One breath, then: “The problem is not that we lack models. It’s that every use case re-wires the same pile of parts.”</p>
+      </aside>
+    </section>
+
+    <!-- 2 — Problem -->
+    <section class="slide">
+      <span class="eyebrow">Why it exists</span>
+      <h2>The problem: a pile of parts</h2>
+      <p class="lead">Local AI infrastructure works — until you add the second use case.</p>
+      <div class="grid five">
+        <div class="card"><span class="tag">01</span><h3>Fragmented modules</h3><p>LLMs, embeddings, RAG, tools, prompts and skills are configured and wired separately.</p></div>
+        <div class="card"><span class="tag">02</span><h3>Glue per project</h3><p>Every new use case adds new code and config drift.</p></div>
+        <div class="card"><span class="tag">03</span><h3>One model for all</h3><p>A general model is asked to do everything, with no routing to specialists.</p></div>
+        <div class="card"><span class="tag">04</span><h3>Scattered knowledge</h3><p>Domains and branches have no consistent path to collect, manage or transform knowledge.</p></div>
+        <div class="card"><span class="tag">05</span><h3>No front door</h3><p>Clients depend on internals, and changes are guesswork without traces.</p></div>
+      </div>
+      <aside class="notes">
+        <p>Concrete homelab picture: llama.cpp here, an embedding server there, a RAG index, tools, prompts copy-pasted into configs. It works until the second use case — then every case re-does the wiring and the front door leaks internals.</p>
+        <p>Brass is the integration and control layer, not another model.</p>
+      </aside>
+    </section>
+
+    <!-- 3 — Idea + principle -->
+    <section class="slide">
+      <span class="eyebrow">The idea</span>
+      <h2>From pile to system</h2>
+      <div class="grid two" style="align-items:start">
+        <ul class="bullets">
+          <li>One system that <strong>integrates</strong> those modules instead of replacing them.</li>
+          <li><strong>Centralized entry points:</strong> an OpenAI-compatible API plus Open WebUI.</li>
+          <li><strong>Specialist agents</strong> bound to the right prompt, model, tools and knowledge.</li>
+          <li><strong>Per-domain knowledge</strong> that can be collected, managed and transformed.</li>
+          <li><strong>Observable and reproducible</strong> by default.</li>
+        </ul>
+        <div class="principle">
+          <p class="quote">“Capabilities stay decentralized and composable; orchestration, identity, and configuration stay centralized.”</p>
+          <span class="tagline">Specialize the work, centralize the wiring.</span>
+        </div>
+      </div>
+      <aside class="notes">
+        <p>Name what is centralized (the control plane): orchestration, identity, configuration. That sets up per-request authorization and explains why agents are logical units, not services.</p>
+      </aside>
+    </section>
+
+    <!-- 4 — Architecture -->
+    <section class="slide">
+      <span class="eyebrow">Architecture</span>
+      <h2>At a glance</h2>
+      <div class="mermaid-wrap"><div class="mermaid-target" data-src="m-structural"></div></div>
+      <p class="caption">As-built. Agents are logical units inside one runtime; every resource is registered once and referenced by logical id.</p>
+      <aside class="notes">
+        <p>This is the as-built view from wiki/pages/as-built-architecture.md; the target design is in architecture-diagrams.md.</p>
+        <p>Walk one request path: client → router → graph → agent → LiteLLM, with MCP as the one tool/RAG surface and Langfuse observing it. The server-side pieces are existing infrastructure Brass binds, not replaces.</p>
+      </aside>
+    </section>
+
+    <!-- 5 — Building blocks -->
+    <section class="slide">
+      <span class="eyebrow">Capabilities</span>
+      <h2>Building blocks</h2>
+      <div class="grid two">
+        <div class="card">
+          <div class="num">A</div><h3>Agents</h3>
+          <p>A YAML card is the source of truth behind one Agent protocol. <code>generic</code> is implemented today; <code>python</code> and <code>container</code> are planned.</p>
+          <span class="ref">D-01, D-04</span>
+        </div>
+        <div class="card">
+          <div class="num">B</div><h3>Workflows</h3>
+          <p>The routable unit. Each card lifts into a single-node workflow view today; multi-agent graphs are additive and deferred.</p>
+          <span class="ref">D-10, D-32</span>
+        </div>
+        <div class="card">
+          <div class="num">C</div><h3>Registries</h3>
+          <p>Agent, MCP (tools + RAG) and skill registries. Registration, assignment and authorization are separate; authorization is planned.</p>
+          <span class="ref">D-07, D-25, D-26</span>
+        </div>
+        <div class="card">
+          <div class="num">D</div><h3>Skills</h3>
+          <p>Markdown instruction packs exposed as a compact catalog and loaded on demand.</p>
+          <span class="ref">D-26, D-33</span>
+        </div>
+      </div>
+      <aside class="notes">
+        <p>One line per card: what it is, why it exists, one example. Don’t read the refs aloud — they’re for the curious.</p>
+      </aside>
+    </section>
+
+    <!-- 6 — Dataflow -->
+    <section class="slide">
+      <span class="eyebrow">Dataflow</span>
+      <h2>Routing, then one lifecycle</h2>
+      <div class="mermaid-wrap routing"><div class="mermaid-target" data-src="m-routing"></div></div>
+      <div class="lifecycle">
+        <span><b>Route</b> pick agent</span>
+        <span><b>Resolve</b> prompt · tools · skills</span>
+        <span><b>Run</b> LangGraph lifecycle</span>
+        <span><b>Stream</b> OpenAI chunks over SSE</span>
+        <span><b>Trace</b> Langfuse</span>
+      </div>
+      <div class="note-strip"><b>Today:</b> rules → in-memory embedding → fallback. The classifier and pgvector land only when the eval shows misroutes (D-20).</div>
+      <aside class="notes">
+        <p>This is where the control-plane principle becomes concrete: routing is centralized, capabilities are just cards.</p>
+        <p>Be honest about Phase A: the full ladder is designed, but shipping it is evidence-gated.</p>
+      </aside>
+    </section>
+
+    <!-- 7 — Knowledge & tools -->
+    <section class="slide">
+      <span class="eyebrow">Knowledge &amp; tools</span>
+      <h2>Registered once, used on demand</h2>
+      <div class="grid two">
+        <div class="card">
+          <span class="tag">Tools + retrieval</span>
+          <h3>MCP is the one vocabulary</h3>
+          <p>Tools and RAG are both MCP servers exposing search/fetch tools; agents reference them by id. One registry, one client surface.</p>
+          <span class="ref">D-25</span>
+        </div>
+        <div class="card">
+          <span class="tag">Skills</span>
+          <h3>Progressive disclosure</h3>
+          <p>A compact catalog (id + description) lives in the prompt; the body loads on demand through a local tool.</p>
+          <span class="ref">D-33 · built for a 4K window</span>
+        </div>
+      </div>
+      <p class="caption">This is the homelab constraint turning into architecture: small always-on cost, full detail only when needed.</p>
+      <aside class="notes">
+        <p>Explain why progressive disclosure exists: the local model has a 4K context window. Eagerly injecting every skill body would blow it. This is a feature born from the constraint.</p>
+      </aside>
+    </section>
+
+    <!-- 8 — State & observability -->
+    <section class="slide">
+      <span class="eyebrow">State &amp; observability</span>
+      <h2>Observable and reproducible by default</h2>
+      <div class="grid two">
+        <div class="card">
+          <span class="tag">PostgreSQL</span>
+          <h3>State that survives the request</h3>
+          <p>Conversation state and LangGraph checkpoints (PostgreSQL, or in-memory when unset). Card embeddings are in memory today; pgvector is deferred.</p>
+          <span class="ref">D-18 · D-20</span>
+        </div>
+        <div class="card">
+          <span class="tag">Langfuse</span>
+          <h3>Prompts, traces, evals</h3>
+          <p>Versioned prompts as an agent resource, one trace per conversation, and evals that gate changes.</p>
+          <span class="ref">D-12, D-05</span>
+        </div>
+      </div>
+      <p class="caption">Together they turn “it felt worse after the change” into a diff you can read.</p>
+      <aside class="notes">
+        <p>This is the slide that makes the demo legible: after the live request, show the trace. Prompt version, retrieval span, model call, latency.</p>
+      </aside>
+    </section>
+
+    <!-- 9 — Demo -->
+    <section class="slide">
+      <span class="eyebrow">Demo</span>
+      <h2>From request to trace</h2>
+      <div class="grid two">
+        <div class="card">
+          <span class="tag">Demo 1 · anchor · low risk</span>
+          <h3>Specialist agent with RAG + skills</h3>
+          <p>Ask in Open WebUI → router picks the domain agent → it loads its skill → retrieves over MCP → answers from the retrieved text → open the trace.</p>
+          <span class="ref">success: right agent · retrieval/tool spans · one trace</span>
+        </div>
+        <div class="card">
+          <span class="tag">Demo 2 · stretch · preview</span>
+          <h3>Multi-agent code / review / fix</h3>
+          <p>A tiny bounded task through code → review → fix nodes. Multi-agent is deferred (D&#8209;32), so this is a preview, not shipped behavior.</p>
+          <span class="ref">fallback: live → pre-computed → recorded trace</span>
+        </div>
+      </div>
+      <div class="note-strip"><b>If the local model stalls:</b> switch to the recorded trace and narrate the graph. The trace is the proof, not the live latency.</div>
+      <aside class="notes">
+        <p>Pre-seed 3–5 questions, warm the index, keep the domain narrow. For Demo 2, tiny deterministic task, low temperature, capped iterations, recorded fallback ready.</p>
+      </aside>
+    </section>
+
+    <!-- 10 — Status / roadmap / lessons -->
+    <section class="slide">
+      <span class="eyebrow">Status &amp; lessons</span>
+      <h2>Complexity is earned, not assumed</h2>
+      <div class="timeline">
+        <div class="tl done"><div class="st">Shipped</div><div class="nm">Phase 1</div><div class="dd">Walking skeleton · routing · SSE · tracing</div></div>
+        <div class="tl done"><div class="st">Shipped</div><div class="nm">3-A</div><div class="dd">Routing foundations</div></div>
+        <div class="tl current"><div class="st">Current</div><div class="nm">Phase 4</div><div class="dd">Knowledge &amp; tools</div></div>
+        <div class="tl"><div class="st">Deferred</div><div class="nm">Hardening</div><div class="dd">Classifier · pgvector · hysteresis</div></div>
+        <div class="tl"><div class="st">Deferred</div><div class="nm">Multi-agent</div><div class="dd">After tools exist</div></div>
+      </div>
+      <ul class="bullets">
+        <li><strong>Superseded decisions</strong> show scope being corrected by evidence, not defended (D-03→D-20, D-11→D-21, D-15→D-22).</li>
+        <li><strong>Eval gates</strong> block complexity that the current evidence doesn’t justify (D-20, D-22, D-30, D-32).</li>
+        <li><strong>One write path</strong> for agents and resources keeps the system GitOps-friendly and auditable (D-07, D-28).</li>
+      </ul>
+      <aside class="notes">
+        <p>For a peer team, this is the credibility slide. The honest story is: we built the boring core first, and we let evaluations decide when to add the clever parts.</p>
+      </aside>
+    </section>
+
+    <!-- 11 — Takeaway -->
+    <section class="slide title-slide">
+      <img class="logo-lg" src="logo.svg" alt="Brass Section logo">
+      <span class="eyebrow">Takeaway</span>
+      <h2 style="max-width:24ch">Specialists do the work.<br><span class="accent">The platform owns the wiring.</span></h2>
+      <p class="lead">Homelab-first, containerized and k8s-ready — portable beyond it. One front door, many specialists, every request traceable.</p>
+      <div class="kbd-row">
+        <span><strong style="color:var(--ink)">Try it</strong> — OpenAI-compatible API + Open WebUI</span>
+        <span><strong style="color:var(--ink)">Extend it</strong> — add an agent card, a skill, an MCP server</span>
+        <span><strong style="color:var(--ink)">Trust it</strong> — prompts, traces and evals in Langfuse</span>
+      </div>
+      <div class="presenter">Questions?</div>
+      <aside class="notes">
+        <p>Close on the principle, then invite the external team to plug in: the cheapest way to evaluate Brass is to register one agent card and one skill and run a request through Open WebUI.</p>
+      </aside>
+    </section>
+
+  </main>
+
+  <footer class="bar">
+    <div class="brand"><img src="logo.svg" alt=""> brass section</div>
+    <div class="controls">
+      <button id="prev" aria-label="Previous slide">‹</button>
+      <span id="counter">1 / 11</span>
+      <button id="next" aria-label="Next slide">›</button>
+    </div>
+  </footer>
+
+  <div class="notes-panel" id="notes" aria-hidden="true">
+    <div class="notes-label">Speaker notes</div>
+    <div id="notes-body"></div>
+  </div>
+
+  <script type="text/plain" id="m-structural">
+flowchart LR
+    OW["Open WebUI<br/>conversation_id filter"] -->|"OpenAI API · SSE"| API["Brass API"]
+    API --> R["Router<br/>explicit → keyword → embedding<br/>→ sticky → fallback"]
+    R --> REG["Registries<br/>agents · mcp · skills"]
+    R --> G["LangGraph<br/>route → run_agent"]
+    G --> AG["Resolver + Factory<br/>prompt · tools · skills<br/>kind: generic"]
+    G --> CP[("Postgres checkpoints<br/>optional")]
+    AG --> LLM["LiteLLM"]
+    LLM --> CHAT["llama.cpp<br/>chat"]
+    LLM --> EMB["llama.cpp<br/>embeddings"]
+    AG --> MCP["MCP<br/>ragatool · pullini"]
+    AG --> LF["Langfuse"]
+  </script>
+
+  <script type="text/plain" id="m-routing">
+flowchart LR
+    M["Message"] --> E{"Explicit agent<br/>via model id?"}
+    E -->|yes| SEL["Use that agent"]
+    E -->|no| K{"Keyword hit on<br/>latest user turn?"}
+    K -->|yes| SEL
+    K -->|no| V{"Embedding nearest card<br/>≥ SIM_THRESHOLD?"}
+    V -->|yes| SEL
+    V -->|no| S{"Sticky agent<br/>in checkpoint?"}
+    S -->|yes| KEEP["Keep sticky agent"]
+    S -->|no| FB["Priority fallback"]
+    SEL --> RUN["run_agent"]
+    KEEP --> RUN
+    FB --> RUN
+  </script>
+
+  <script src="vendor/mermaid.min.js"></script>
+<script>
+(function () {
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var counter = document.getElementById('counter');
+  var progress = document.getElementById('progress');
+  var notesPanel = document.getElementById('notes');
+  var notesBody = document.getElementById('notes-body');
+  var prevBtn = document.getElementById('prev');
+  var nextBtn = document.getElementById('next');
+  var idx = 0;
+  var mermaidReady = false;
+
+  function escapeHtml(s) {
+    return s.replace(/[&<>]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c];
+    });
+  }
+
+  function initMermaid() {
+    if (mermaidReady || !window.mermaid) return;
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'dark',
+      themeVariables: {
+        background: '#0b0d12',
+        primaryColor: '#1b222f',
+        primaryTextColor: '#eef1f6',
+        primaryBorderColor: '#f9a825',
+        lineColor: '#5b667a',
+        secondaryColor: '#151a24',
+        tertiaryColor: '#151a24',
+        clusterBkg: '#0f131b',
+        clusterBorder: '#2a3342',
+        edgeLabelBackground: '#0b0d12',
+        fontFamily: '-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif',
+        fontSize: '14px'
+      },
+      flowchart: { htmlLabels: true, curve: 'basis', nodeSpacing: 26, rankSpacing: 32 }
+    });
+    mermaidReady = true;
+  }
+
+  function renderMermaidIn(slide) {
+    if (!slide || !window.mermaid) return;
+    initMermaid();
+    var targets = slide.querySelectorAll('.mermaid-target:not([data-rendered])');
+    Array.prototype.forEach.call(targets, function (target) {
+      var src = document.getElementById(target.getAttribute('data-src'));
+      if (!src) return;
+      target.setAttribute('data-rendered', '1');
+      var id = target.getAttribute('data-src') + '-' + Math.random().toString(36).slice(2, 8);
+      Promise.resolve(window.mermaid.render(id, src.textContent.trim()))
+        .then(function (res) {
+          target.innerHTML = res.svg;
+          if (res.bindFunctions) res.bindFunctions(target);
+        })
+        .catch(function (err) {
+          target.innerHTML = '<pre class="mermaid-fallback">' + escapeHtml(src.textContent.trim()) + '</pre>';
+          console.error('mermaid render failed', err);
+        });
+    });
+  }
+
+  function render() {
+    slides.forEach(function (s, n) {
+      var on = n === idx;
+      s.classList.toggle('active', on);
+      s.setAttribute('aria-hidden', on ? 'false' : 'true');
+    });
+    counter.textContent = (idx + 1) + ' / ' + slides.length;
+    progress.style.width = (((idx + 1) / slides.length) * 100) + '%';
+    var note = slides[idx].querySelector('.notes');
+    notesBody.innerHTML = note ? note.innerHTML : '';
+    renderMermaidIn(slides[idx]);
+    var hash = '#' + (idx + 1);
+    if (location.hash !== hash) {
+      try { history.replaceState(null, '', hash); } catch (err) { /* file:// may block this */ }
+    }
+  }
+
+  function go(n) {
+    idx = Math.max(0, Math.min(slides.length - 1, n));
+    render();
+  }
+
+  function next() { go(idx + 1); }
+  function prev() { go(idx - 1); }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen();
+    }
+  }
+
+  function toggleNotes() {
+    var show = !notesPanel.classList.contains('show');
+    notesPanel.classList.toggle('show', show);
+    notesPanel.setAttribute('aria-hidden', show ? 'false' : 'true');
+  }
+
+  document.addEventListener('keydown', function (e) {
+    switch (e.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+      case ' ':
+      case 'PageDown':
+        e.preventDefault(); next(); break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+      case 'PageUp':
+        e.preventDefault(); prev(); break;
+      case 'Home': e.preventDefault(); go(0); break;
+      case 'End': e.preventDefault(); go(slides.length - 1); break;
+      case 'f': case 'F': toggleFullscreen(); break;
+      case 'n': case 'N': toggleNotes(); break;
+      case 'Escape': notesPanel.classList.remove('show'); notesPanel.setAttribute('aria-hidden', 'true'); break;
+    }
+  });
+
+  prevBtn.addEventListener('click', prev);
+  nextBtn.addEventListener('click', next);
+
+  var start = location.hash ? parseInt(location.hash.slice(1), 10) : 1;
+  if (!isNaN(start)) idx = Math.max(0, Math.min(slides.length - 1, start - 1));
+  render();
+})();
+</script>
+</body>
+</html>

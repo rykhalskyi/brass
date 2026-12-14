@@ -16,7 +16,8 @@ Central principle: **agents specialize, resources are shared, orchestration stay
 centralized.**
 
 Full design (source of truth): [`architecture.md`](architecture.md).
-Diagrams: [`architecture-diagrams.md`](architecture-diagrams.md).
+Diagrams (target): [`architecture-diagrams.md`](architecture-diagrams.md).
+As-built (current code): [`as-built-architecture.md`](as-built-architecture.md).
 Agent testing: [`research/langfuse-evals.md`](research/langfuse-evals.md).
 Self-tuning skills: [`research/self-tuning-skills.md`](research/self-tuning-skills.md).
 Agent onboarding: [`research/agent-registration.md`](research/agent-registration.md).

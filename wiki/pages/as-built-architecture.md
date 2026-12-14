@@ -1,0 +1,108 @@
+---
+created: 2026-12-13
+type: overview
+status: implemented
+summary: As-built architecture — what the code actually wires today, distinct from the target design in architecture-diagrams.md.
+---
+
+# As-built architecture (current implementation)
+
+What the running system actually wires, verified against `app/`, `config/` and
+`.env.example` on 2026-12-13. The target/aspirational design lives in
+[`architecture.md`](architecture.md) and [`architecture-diagrams.md`](architecture-diagrams.md);
+this page is the honest "today" view used for the external presentation
+([`plans/brass-presentation.md`](plans/brass-presentation.md)).
+
+## What is actually wired
+
+- **Entry:** FastAPI `app.main`, OpenAI-compatible `POST /v1/chat/completions`
+  (SSE or JSON) and `GET /v1/models` (`brass` gateway + agent ids).
+- **Router (Phase A):** explicit model id → keyword (latest user turn) →
+  in-memory embedding nearest-card → sticky → priority fallback. The LLM
+  classifier and pgvector are **not** built (D-20).
+- **Graph:** one LangGraph `route → run_agent → END`; agent "auto-lift" is a
+  view-only dict (`AgentRegistry._lift`), not a compiled multi-agent workflow
+  (D-10/D-32).
+- **Factory/runtime:** `kind: generic` only; `python`/`container` raise.
+- **Resources:** resolver binds prompt (Langfuse → file fallback), model, MCP
+  servers and skills; MCP tools + `brass__load_skill` run in a bounded loop.
+- **Models:** LiteLLM → llama.cpp chat (`llama3.2-3b-cpp`) and llama.cpp
+  embeddings (`bge-m3`, 1024-d, alias `embedding-default`) (D-17).
+- **MCP:** `ragatool` (streamable-http, retrieval) and `pullini` (stdio, wiki).
+- **Checkpoints:** PostgreSQL (CNPG) when `DATABASE_URL` is set, else
+  `MemorySaver`.
+- **Observability:** Langfuse prompt versions + explicit tracing (not a callback).
+
+## Structural diagram (as-built)
+
+```mermaid
+flowchart TB
+    U["User"] --> OW["Open WebUI<br/>conversation_id filter"]
+    OW -->|"OpenAI-compatible API · SSE"| API["Brass API · FastAPI"]
+
+    subgraph BRASS["Brass Section — one container"]
+        API --> R["Router<br/>explicit → keyword → embedding → sticky → fallback"]
+        R --> AR["Agent Registry<br/>config/agents/*.yaml"]
+        R --> IDX[("In-memory card index<br/>Phase A")]
+        R --> G["LangGraph<br/>route → run_agent"]
+        G --> RES["Resolver<br/>prompt · mcp · skills"]
+        G --> FAC["Agent Factory / Runtime<br/>kind: generic"]
+        RES --> SR["Skill Registry<br/>markdown bodies"]
+        RES --> MR["MCP Registry<br/>ragatool · pullini"]
+        G --> CP[("PostgreSQL checkpoints<br/>optional · MemorySaver fallback")]
+    end
+
+    LLM["LiteLLM gateway"]
+    R -.->|"embedding-default"| LLM
+    FAC -->|"chat · llama3.2-3b-cpp"| LLM
+    LLM --> CHAT["llama.cpp — chat model"]
+    LLM --> EMB["llama.cpp — bge-m3<br/>1024-d embeddings"]
+    FAC --> RAG["ragatool MCP<br/>streamable-http · retrieval"]
+    FAC --> PUL["pullini MCP<br/>stdio · wiki"]
+    RES --> LF["Langfuse<br/>prompt versions"]
+    G --> LF
+```
+
+## Routing flow (as-built)
+
+```mermaid
+flowchart TD
+    M["Incoming message"] --> E{"Explicit agent<br/>via model id?"}
+    E -->|yes| SEL["Use that agent"]
+    E -->|no| K{"Keyword hit on<br/>latest user turn?"}
+    K -->|yes| SEL
+    K -->|no| V{"Embedding nearest card<br/>≥ SIM_THRESHOLD?"}
+    V -->|yes| SEL
+    V -->|no| S{"Sticky agent<br/>in checkpoint?"}
+    S -->|yes| KEEP["Keep sticky agent"]
+    S -->|no| FB["Priority fallback"]
+    SEL --> RUN["run_agent"]
+    KEEP --> RUN
+    FB --> RUN
+```
+
+The embedding tier only runs when `ROUTING_ENABLED=true`; otherwise the legacy
+`select_agent` path is explicit → keyword → priority fallback.
+
+## Not built yet
+
+- LLM classifier, pgvector, drift/hysteresis/TTL (Phase B, D-20/D-30).
+- Multi-agent workflows and complexity-gated semantic selection (D-21/D-32).
+- `python`/`container` agent kinds.
+- Authentication/authorization: `app/security/` is empty and forwarded identity
+  headers are not consumed (D-13/D-28 are planned).
+- Structured citations: `citations`/`tool_calls` state fields are unused; RAG
+  returns text, not parsed citations.
+
+## Known deviations
+
+- Tracing is explicit instrumentation (`app/services/tracing.py`), not the
+  callback D-12 describes; the module notes this as a Phase-1 shortcut.
+- Agent auto-lift returns metadata only; there is no compiled workflow object.
+
+## How to verify
+
+Read `app/main.py`, `app/orchestration/graph.py`,
+`app/orchestration/router.py`, `app/orchestration/index.py`,
+`app/agents/factory.py`, `app/services/mcp.py`, `app/services/tracing.py`,
+`config/agents/*.yaml`, `config/registries/mcp.yaml`, and `.env.example`.
