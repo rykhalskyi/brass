@@ -8,6 +8,7 @@
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 - [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 - [as-built-architecture](pages/as-built-architecture.md) — As-built architecture — what the code actually wires today, distinct from the target design in architecture-diagrams.md.
+- [workflows-and-sandboxes](pages/workflows-and-sandboxes.md) — Practical guide to Brass multi-agent workflows and sandboxed code execution — workflow cards, sandbox lifecycle, tool calls, context handoffs, sandbox image building, and a bug-fix factory example.
 
 ## Specs
 - [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
