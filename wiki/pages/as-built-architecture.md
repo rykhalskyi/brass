@@ -89,10 +89,9 @@ The embedding tier only runs when `ROUTING_ENABLED=true`; otherwise the legacy
 - LLM classifier, pgvector, drift/hysteresis/TTL (Phase B, D-20/D-30).
 - Multi-agent workflows and complexity-gated semantic selection (D-21/D-32).
 - `python`/`container` agent kinds.
-- Authentication/authorization: `app/security/` is empty and forwarded identity
-  headers are not consumed (D-13/D-28 are planned).
-- Structured citations: `citations`/`tool_calls` state fields are unused; RAG
-  returns text, not parsed citations.
+- Authentication/authorization are implemented but off by default
+  (`BRASS_AUTH_ENABLED=false`); homelab still needs the token secret, trusted
+  ingress/network policy and image bump (D-13/D-28).
 
 ## Known deviations
 

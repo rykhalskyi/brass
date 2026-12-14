@@ -1,0 +1,27 @@
+# Request-time authorization policy (D-28).
+#
+# Subjects: `authenticated` applies to every valid token; roles/users/services
+# add rules for matching identities. Deny patterns win over allow patterns;
+# unmatched resources use `default`. Patterns use glob syntax; tools match as
+# `server:tool`.
+default: deny
+
+authenticated:
+  agents: ["*"]
+  tools: ["*"]
+
+# roles:
+#   admin:
+#     agents: ["*"]
+#     tools: ["*"]
+# users:
+#   alice:
+#     agents: ["general_assistant"]
+#     tools: ["pullini:*"]
+# services:
+#   ci:
+#     agents: ["general_assistant"]
+#     tools: []
+# approval_required:
+#   - "pullini:delete_artifact"
+approval_required: []

@@ -146,13 +146,28 @@ ragatool 8002 and the pullini stdio tool surface.
   at 12; the footer is best-effort on streaming timeout and omitted/without
   leading blanks for empty answers.
 
-### 4.5 — Authorization + auditing
+### 4.5 — Authorization + auditing (implemented 2026-12-14)
 
-- Request-time end-user authorization for agents/tools/RAG (D-28), building on
-  forwarded identity (D-13).
-- Audit every tool call: actor, tool, arguments digest, outcome, latency; never
-  secrets in logs.
-- Approval hook for destructive tools (seam for the later 3-C `approval` node).
+- Request auth (`app/security/auth.py`): `BRASS_AUTH_ENABLED` validates a shared
+  bearer (`BRASS_API_TOKEN`) or per-client tokens (`BRASS_API_TOKENS` =
+  `client_id:token,...`); `BRASS_TRUST_FORWARDED_IDENTITY` maps
+  `X-OpenWebUI-User-*` into a `UserContext` only when trusted. `/health` stays
+  public; `/v1/*` requires a bearer and returns OpenAI-style `401`/`403` before
+  SSE starts.
+- Authorization (`app/security/policy.py`, `config/security.yaml`, D-28):
+  allow-list policy with deny overrides and glob patterns for agents and
+  `server:tool`; default deny. Routing only considers authorized agents; explicit
+  unauthorized agents return `403`; tool discovery hides unauthorized tools and
+  execution re-checks before invoking MCP. Roles/users/services rules apply on
+  top of `authenticated`.
+- Auditing (`app/services/audit.py`): one structured `brass.audit` record per
+  tool-call attempt (actor, auth method, request/conversation, server, tool,
+  `args_digest`, outcome, latency, error type/reason); raw arguments and tokens
+  are never logged.
+- Approval seam (`app/security/approval.py`): policy `approval_required` tools
+  are denied by default; an injectable `Approver` can allow them (seam for the
+  later 3-C `approval` node). Homelab secret/ingress/network-policy wiring and
+  image bump remain the deployment step.
 
 ### 4.6 — Verification
 
@@ -168,7 +183,7 @@ ragatool 8002 and the pullini stdio tool surface.
 - [x] The tool loop respects `max_iterations`, timeouts, and the SSE envelope,
       streaming the final answer token-by-token.
 - [x] ragatool is reachable via MCP and RAG results carry source attribution.
-- [ ] Tool calls are authorized and audited (no secret leakage).
+- [x] Tool calls are authorized and audited (no secret leakage).
 - [x] Lint, types, tests green.
 
 ## Risks & mitigations

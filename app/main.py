@@ -1,7 +1,8 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from . import __version__
 from .agents.factory import AgentFactory
@@ -15,6 +16,8 @@ from .orchestration.router import Router
 from .persistence.checkpoints import make_checkpointer
 from .registries.mcp_registry import McpRegistry
 from .registries.skill_registry import SkillRegistry
+from .security.auth import AuthenticationError, build_authenticator
+from .security.policy import Authorizer, SecurityPolicy
 from .services.embeddings import Embeddings
 from .services.litellm import make_client
 from .services.tracing import shutdown_tracing
@@ -44,6 +47,12 @@ async def lifespan(app: FastAPI):
     app.state.mcp_registry = mcp_registry
     app.state.skill_registry = skill_registry
     app.state.factory = AgentFactory(client)
+    app.state.authenticator = build_authenticator(settings)
+    authorizer: Authorizer | None = None
+    if settings.brass_auth_enabled:
+        policy = SecurityPolicy.load(settings.security_policy_file)
+        authorizer = Authorizer(policy)
+    app.state.authorizer = authorizer
 
     router: Router | None = None
     if settings.routing.enabled:
@@ -63,6 +72,7 @@ async def lifespan(app: FastAPI):
             router=router,
             mcp_registry=mcp_registry,
             skill_registry=skill_registry,
+            authorizer=authorizer,
         )
         try:
             yield
@@ -72,6 +82,17 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Brass Section", version=__version__, lifespan=lifespan)
+
+
+@app.exception_handler(AuthenticationError)
+async def _authentication_error(_: Request, exc: AuthenticationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": exc.message},
+        headers=exc.headers,
+    )
+
+
 app.include_router(health.router)
 app.include_router(models.router)
 app.include_router(chat.router)

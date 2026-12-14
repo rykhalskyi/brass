@@ -53,6 +53,7 @@ def select_rules(
     messages: list[dict[str, Any]],
     registry: AgentRegistry,
     explicit_agent_id: str | None = None,
+    allowed_agent_ids: set[str] | None = None,
 ) -> tuple[AgentCard | None, str | None, float]:
     """Tier-0 rules: explicit id, then keywords on the latest user turn.
 
@@ -62,11 +63,17 @@ def select_rules(
     """
     if explicit_agent_id:
         card = registry.get(explicit_agent_id)
-        if card is not None:
+        if card is not None and (
+            allowed_agent_ids is None or card.id in allowed_agent_ids
+        ):
             return card, "explicit", 1.0
 
     text = _latest_user_text(messages)
-    cards = registry.all()
+    cards = [
+        card
+        for card in registry.all()
+        if allowed_agent_ids is None or card.id in allowed_agent_ids
+    ]
     if not cards:
         return None, None, 0.0
     fallback_id = max(cards, key=_priority).id
@@ -84,12 +91,19 @@ def select_agent(
     messages: list[dict[str, Any]],
     registry: AgentRegistry,
     explicit_agent_id: str | None = None,
+    allowed_agent_ids: set[str] | None = None,
 ) -> tuple[AgentCard | None, dict[str, Any]]:
-    card, reason, confidence = select_rules(messages, registry, explicit_agent_id)
+    card, reason, confidence = select_rules(
+        messages, registry, explicit_agent_id, allowed_agent_ids
+    )
     if card is not None:
         return card, {"agent_id": card.id, "reason": reason, "confidence": confidence}
 
-    cards = registry.all()
+    cards = [
+        card
+        for card in registry.all()
+        if allowed_agent_ids is None or card.id in allowed_agent_ids
+    ]
     if not cards:
         return None, {"agent_id": None, "reason": "no_agents", "confidence": 0.0}
 
@@ -129,16 +143,22 @@ class Router:
         turns_since_route: int = 0,  # Phase B
         centroid: list[float] | None = None,  # Phase B
         last_status: str | None = None,  # Phase B
+        allowed_agents: set[str] | None = None,
     ) -> tuple[RoutingDecision, dict[str, Any]]:
-        if sticky is not None and self._registry.get(sticky) is None:
+        if sticky is not None and (
+            self._registry.get(sticky) is None
+            or (allowed_agents is not None and sticky not in allowed_agents)
+        ):
             sticky = None
 
-        card, reason, confidence = select_rules(messages, self._registry, explicit)
+        card, reason, confidence = select_rules(
+            messages, self._registry, explicit, allowed_agents
+        )
         if card is not None:
             switched = card.id != sticky
             return RoutingDecision(card.id, confidence, reason or "keyword", 0, switched), {}
 
-        vector = await self._vector_choice(messages)
+        vector = await self._vector_choice(messages, allowed_agents)
         if vector is not None:
             agent_id, similarity = vector
             switched = agent_id != sticky
@@ -153,7 +173,11 @@ class Router:
                 {},
             )
 
-        cards = self._registry.all()
+        cards = [
+            card
+            for card in self._registry.all()
+            if allowed_agents is None or card.id in allowed_agents
+        ]
         if not cards:
             return RoutingDecision(None, 0.0, "no_agents", 0, False), {}
 
@@ -163,7 +187,11 @@ class Router:
             {},
         )
 
-    async def _vector_choice(self, messages: list[dict[str, Any]]) -> tuple[str, float] | None:
+    async def _vector_choice(
+        self,
+        messages: list[dict[str, Any]],
+        allowed_agents: set[str] | None = None,
+    ) -> tuple[str, float] | None:
         if self._embeddings is None or self._index is None or len(self._index) == 0:
             return None
         try:
@@ -174,10 +202,13 @@ class Router:
             return None
         if not hits:
             return None
-        best = hits[0]
-        if best.similarity < self._settings.sim_threshold:
-            return None
-        agent_id = best.workflow_id.removeprefix("agent:")
-        if self._registry.get(agent_id) is None:
-            return None
-        return agent_id, best.similarity
+        for hit in hits:
+            if hit.similarity < self._settings.sim_threshold:
+                return None
+            agent_id = hit.workflow_id.removeprefix("agent:")
+            if self._registry.get(agent_id) is None:
+                continue
+            if allowed_agents is not None and agent_id not in allowed_agents:
+                continue
+            return agent_id, hit.similarity
+        return None

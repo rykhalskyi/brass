@@ -2,13 +2,15 @@ import json
 import logging
 import time
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from starlette.types import Send
 
+from ..security.auth import require_user
+from ..security.context import UserContext
 from ..services.tracing import request_trace
 
 router = APIRouter()
@@ -84,7 +86,11 @@ class ChatRequest(BaseModel):
 
 
 @router.post("/v1/chat/completions")
-async def chat_completions(body: ChatRequest, request: Request):
+async def chat_completions(
+    body: ChatRequest,
+    request: Request,
+    user: Annotated[UserContext, Depends(require_user)],
+):
     registry = request.app.state.registry
     request_id = f"chatcmpl-{uuid.uuid4().hex}"
     conversation_id = (
@@ -98,11 +104,22 @@ async def chat_completions(body: ChatRequest, request: Request):
     if not registry.all():
         return JSONResponse(status_code=503, content={"error": "no agents registered"})
 
+    authorizer = getattr(request.app.state, "authorizer", None)
+    if authorizer is not None:
+        if explicit and not authorizer.can_use_agent(user, explicit):
+            return JSONResponse(status_code=403, content={"error": "forbidden"})
+        if not any(authorizer.can_use_agent(user, card.id) for card in registry.all()):
+            return JSONResponse(status_code=403, content={"error": "no authorized agents"})
+
+    trace_user_id = user.user_id or (
+        f"service:{user.service_id}" if user.service_id else None
+    )
     state = {
         "request_id": request_id,
         "conversation_id": conversation_id,
         "stream": body.stream,
         "messages": body.messages,
+        "user": user.to_dict(),
         "explicit_agent_id": explicit,
     }
     config = {"configurable": {"thread_id": conversation_id}}
@@ -117,6 +134,7 @@ async def chat_completions(body: ChatRequest, request: Request):
                 session_id=conversation_id,
                 input=body.messages,
                 tags=["brass", "stream:true"],
+                user_id=trace_user_id,
             ) as trace:
                 try:
                     async for chunk in request.app.state.graph.astream(
@@ -166,6 +184,7 @@ async def chat_completions(body: ChatRequest, request: Request):
         session_id=conversation_id,
         input=body.messages,
         tags=["brass", "stream:false"],
+        user_id=trace_user_id,
     ) as trace:
         result = await request.app.state.graph.ainvoke(state, config=config)
         trace.update(
@@ -177,6 +196,9 @@ async def chat_completions(body: ChatRequest, request: Request):
                 "citations": result.get("citations", []),
             },
         )
+
+    if result.get("status") == "forbidden":
+        return JSONResponse(status_code=403, content={"error": "forbidden"})
 
     card = registry.get(result.get("agent_id")) if result.get("agent_id") else None
     if card is None:

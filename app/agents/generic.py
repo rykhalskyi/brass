@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
@@ -25,6 +26,10 @@ from openai.types.chat import (
 from ..config import get_settings
 from ..registries.mcp_registry import McpServer
 from ..registries.skill_registry import Skill
+from ..security.approval import ApprovalDecision, Approver, maybe_request
+from ..security.context import UserContext
+from ..security.policy import Authorizer
+from ..services.audit import audit_tool_call
 from ..services.citations import (
     MAX_CITATIONS,
     MAX_CITATIONS_PER_RESULT,
@@ -132,10 +137,21 @@ class GenericAgent:
         card: AgentCard,
         client: AsyncOpenAI,
         bundle: ResourceBundle | None = None,
+        *,
+        user: UserContext | None = None,
+        authorizer: Authorizer | None = None,
+        approver: Approver | None = None,
+        request_id: str | None = None,
+        conversation_id: str | None = None,
     ) -> None:
         self.card = card
         self._client = client
         self.bundle = bundle
+        self._user = user
+        self._authorizer = authorizer
+        self._approver = approver
+        self._request_id = request_id
+        self._conversation_id = conversation_id
         self._tool_bindings: list[_ToolBinding] | None = None
         skills = bundle.skills if bundle is not None else []
         self._skills_by_id = {skill.id: skill for skill in skills}
@@ -318,10 +334,44 @@ class GenericAgent:
                     server=server,
                 )
                 for tool in tools
+                if self._tool_authorized(server.id, tool.name)
             )
         if bindings or not failed:
             self._tool_bindings = bindings
         return bindings
+
+    def _tool_authorized(self, server_id: str, tool_name: str) -> bool:
+        if self._authorizer is None:
+            return True
+        return self._authorizer.can_use_tool(self._user or UserContext(), server_id, tool_name)
+
+    def _audit(
+        self,
+        *,
+        binding: _ToolBinding | None,
+        server: str | None,
+        tool: str,
+        arguments: Any,
+        outcome: str,
+        started: float,
+        error_type: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        audit_tool_call(
+            request_id=self._request_id,
+            conversation_id=self._conversation_id,
+            agent_id=self.card.id,
+            user=self._user,
+            server=server if server is not None else (
+                binding.server.id if binding is not None and binding.server else None
+            ),
+            tool=tool,
+            arguments=arguments,
+            outcome=outcome,
+            latency_ms=(time.perf_counter() - started) * 1000,
+            error_type=error_type,
+            reason=reason,
+        )
 
     def _tool_schemas(self, bindings: list[_ToolBinding]) -> list[ChatCompletionFunctionToolParam]:
         return cast(
@@ -450,10 +500,20 @@ class GenericAgent:
     async def _execute_tool_call(
         self, tool_call: Any, by_name: dict[str, _ToolBinding]
     ) -> dict[str, Any]:
+        started = time.perf_counter()
         name = tool_call.function.name
+        raw_arguments = getattr(tool_call.function, "arguments", None) or "{}"
         call_id = getattr(tool_call, "id", None)
         binding = by_name.get(name)
         if binding is None:
+            self._audit(
+                binding=None,
+                server=None,
+                tool=name,
+                arguments=raw_arguments,
+                outcome="unknown_tool",
+                started=started,
+            )
             emit_event(
                 "tool_execution_failed",
                 agent_id=self.card.id,
@@ -463,18 +523,91 @@ class GenericAgent:
             return _tool_message(call_id, f"Tool error: unknown tool {name!r}.")
 
         try:
-            arguments = json.loads(tool_call.function.arguments or "{}")
+            arguments = json.loads(raw_arguments)
             if not isinstance(arguments, dict):
                 raise ValueError("arguments must be a JSON object")
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self._audit(
+                binding=binding,
+                server=None,
+                tool=binding.tool.name,
+                arguments=raw_arguments,
+                outcome="invalid_arguments",
+                started=started,
+                error_type=type(exc).__name__,
+            )
             emit_event(
                 "tool_execution_failed",
                 agent_id=self.card.id,
                 **_tool_event_fields(binding),
                 reason="invalid_arguments",
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
             return _tool_message(call_id, f"Tool error: invalid arguments: {exc}")
+
+        if binding.server is not None and not self._tool_authorized(
+            binding.server.id, binding.tool.name
+        ):
+            self._audit(
+                binding=binding,
+                server=None,
+                tool=binding.tool.name,
+                arguments=arguments,
+                outcome="denied",
+                started=started,
+                reason="not_authorized",
+            )
+            emit_event(
+                "tool_execution_failed",
+                agent_id=self.card.id,
+                **_tool_event_fields(binding),
+                reason="not_authorized",
+            )
+            return _tool_message(call_id, f"Tool error: not authorized to use tool {name!r}.")
+
+        if (
+            binding.server is not None
+            and self._authorizer is not None
+            and self._authorizer.requires_approval(binding.server.id, binding.tool.name)
+        ):
+            decision = ApprovalDecision(allowed=False, reason="approval required")
+            if self._approver is not None:
+                request = maybe_request(
+                    approver=self._approver,
+                    user=self._user or UserContext(),
+                    agent_id=self.card.id,
+                    server=binding.server.id,
+                    tool=binding.tool.name,
+                    arguments=arguments,
+                    request_id=self._request_id,
+                    conversation_id=self._conversation_id,
+                )
+                try:
+                    decision = await self._approver.approve(request)
+                except Exception as exc:  # noqa: BLE001 - fail closed on approver errors
+                    decision = ApprovalDecision(
+                        allowed=False, reason=f"approver error: {type(exc).__name__}"
+                    )
+            if not decision.allowed:
+                reason = decision.reason or "requires approval"
+                self._audit(
+                    binding=binding,
+                    server=None,
+                    tool=binding.tool.name,
+                    arguments=arguments,
+                    outcome="approval_required",
+                    started=started,
+                    reason=reason,
+                )
+                emit_event(
+                    "tool_execution_failed",
+                    agent_id=self.card.id,
+                    **_tool_event_fields(binding),
+                    reason="approval_required",
+                )
+                return _tool_message(
+                    call_id, f"Tool error: approval required for tool {name!r}."
+                )
 
         emit_event(
             "tool_execution_started",
@@ -489,15 +622,32 @@ class GenericAgent:
                     raise RuntimeError("tool binding has neither a handler nor a server")
                 result = await call_tool(binding.server, binding.tool.name, arguments)
         except Exception as exc:  # noqa: BLE001 - return the error to the model
+            self._audit(
+                binding=binding,
+                server=None,
+                tool=binding.tool.name,
+                arguments=arguments,
+                outcome="error",
+                started=started,
+                error_type=type(exc).__name__,
+            )
             emit_event(
                 "tool_execution_failed",
                 agent_id=self.card.id,
                 **_tool_event_fields(binding),
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
             return _tool_message(call_id, f"Tool error: {exc}")
 
         citations = [] if result.is_error else self._register_citations(result.citations)
+        self._audit(
+            binding=binding,
+            server=None,
+            tool=binding.tool.name,
+            arguments=arguments,
+            outcome="error" if result.is_error else "ok",
+            started=started,
+        )
         emit_event(
             "tool_execution_completed",
             agent_id=self.card.id,

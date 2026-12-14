@@ -39,8 +39,15 @@ class Settings(BaseSettings):
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
 
+    # Request auth/authz (Phase 4.5, D-13/D-28)
+    brass_auth_enabled: bool = False
+    brass_api_token: str | None = None
+    brass_api_tokens: str | None = None
+    brass_trust_forwarded_identity: bool = False
+
     # Paths
     config_dir: Path = BASE_DIR / "config"
+    security_policy_file: Path = BASE_DIR / "config" / "security.yaml"
     agents_dir: Path = BASE_DIR / "config" / "agents"
     prompts_dir: Path = BASE_DIR / "config" / "prompts"
     registries_dir: Path = BASE_DIR / "config" / "registries"

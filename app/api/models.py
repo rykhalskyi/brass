@@ -1,6 +1,10 @@
 import time
+from typing import Annotated
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
+
+from ..security.auth import require_user
+from ..security.context import UserContext
 
 router = APIRouter()
 
@@ -12,9 +16,16 @@ BRASS_MODEL_ID = "brass"
 
 
 @router.get("/v1/models")
-async def list_models(request: Request) -> dict:
+async def list_models(
+    request: Request,
+    user: Annotated[UserContext, Depends(require_user)],
+) -> dict:
     registry = request.app.state.registry
-    model_ids = [BRASS_MODEL_ID, *(card.id for card in registry.all())]
+    cards = registry.all()
+    authorizer = getattr(request.app.state, "authorizer", None)
+    if authorizer is not None:
+        cards = [card for card in cards if authorizer.can_use_agent(user, card.id)]
+    model_ids = [BRASS_MODEL_ID, *(card.id for card in cards)] if cards else []
     return {
         "object": "list",
         "data": [

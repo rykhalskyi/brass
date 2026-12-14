@@ -5,6 +5,9 @@ The kernel knows the fixed set of kinds, never specific agent ids.
 
 from openai import AsyncOpenAI
 
+from ..security.approval import Approver
+from ..security.context import UserContext
+from ..security.policy import Authorizer
 from .generic import GenericAgent
 from .registry import AgentCard
 from .resolver import ResourceBundle
@@ -14,7 +17,26 @@ class AgentFactory:
     def __init__(self, client: AsyncOpenAI) -> None:
         self._client = client
 
-    def build(self, card: AgentCard, bundle: ResourceBundle | None = None):
+    def build(
+        self,
+        card: AgentCard,
+        bundle: ResourceBundle | None = None,
+        *,
+        user: UserContext | None = None,
+        request_id: str | None = None,
+        conversation_id: str | None = None,
+        authorizer: Authorizer | None = None,
+        approver: Approver | None = None,
+    ):
         if card.kind == "generic":
-            return GenericAgent(card, self._client, bundle)
+            return GenericAgent(
+                card,
+                self._client,
+                bundle,
+                user=user,
+                request_id=request_id,
+                conversation_id=conversation_id,
+                authorizer=authorizer,
+                approver=approver,
+            )
         raise ValueError(f"unsupported agent kind: {card.kind!r}")

@@ -18,6 +18,9 @@ from ..agents.resolver import resolve_dependencies
 from ..agents.runtime import run_agent
 from ..registries.mcp_registry import McpRegistry
 from ..registries.skill_registry import SkillRegistry
+from ..security.approval import Approver
+from ..security.context import UserContext
+from ..security.policy import Authorizer
 from ..services.tracing import span
 from .router import Router, select_agent
 from .state import OrchestratorState
@@ -30,13 +33,37 @@ def build_graph(
     router: Router | None = None,
     mcp_registry: McpRegistry | None = None,
     skill_registry: SkillRegistry | None = None,
+    authorizer: Authorizer | None = None,
+    approver: Approver | None = None,
 ):
     async def route_node(state: OrchestratorState) -> dict[str, Any]:
         messages = state.get("messages", [])
         explicit = state.get("explicit_agent_id")
+        user = UserContext.from_dict(state.get("user"))
+        allowed_agents: set[str] | None = None
+        if authorizer is not None:
+            allowed_agents = {
+                card.id
+                for card in registry.all()
+                if authorizer.can_use_agent(user, card.id)
+            }
+            if explicit and registry.get(explicit) and explicit not in allowed_agents:
+                forbidden = {
+                    "agent_id": None,
+                    "reason": "forbidden",
+                    "confidence": 0.0,
+                }
+                with span("route", input=messages) as route_span:
+                    route_span.update(output=forbidden, metadata={"agent_id": None})
+                return {"route": forbidden, "agent_id": None, "status": "forbidden"}
         with span("route", input=messages) as route_span:
             if router is None:
-                card, route = select_agent(messages, registry, explicit_agent_id=explicit)
+                card, route = select_agent(
+                    messages,
+                    registry,
+                    explicit_agent_id=explicit,
+                    allowed_agent_ids=allowed_agents,
+                )
                 update: dict[str, Any] = {
                     "route": route,
                     "agent_id": card.id if card else None,
@@ -48,6 +75,7 @@ def build_graph(
                     sticky=state.get("agent_id"),
                     prior_confidence=(state.get("route") or {}).get("confidence"),
                     last_status=state.get("status"),
+                    allowed_agents=allowed_agents,
                 )
                 update = {"route": asdict(routing), "agent_id": routing.agent_id, **extra}
             route_span.update(
@@ -59,8 +87,17 @@ def build_graph(
     async def run_agent_node(state: OrchestratorState) -> dict[str, Any]:
         agent_id = state.get("agent_id")
         card = registry.get(agent_id) if agent_id else None
+        user = UserContext.from_dict(state.get("user"))
         span_name = "agent.stream" if state.get("stream") else "agent.run"
         with span(span_name, metadata={"agent_id": agent_id}) as agent_span:
+            if state.get("status") == "forbidden" or (
+                authorizer is not None
+                and card is not None
+                and not authorizer.can_use_agent(user, card.id)
+            ):
+                message = "You are not authorized to use the requested agent."
+                agent_span.update(output=message)
+                return {"status": "forbidden", "final": message, "citations": []}
             if card is None:
                 agent_span.update(output="No agent available.")
                 return {"status": "no_agent", "final": "No agent available.", "citations": []}
@@ -74,7 +111,15 @@ def build_graph(
                     }
                 )
 
-            agent = factory.build(card, bundle)
+            agent = factory.build(
+                card,
+                bundle,
+                user=user,
+                request_id=state.get("request_id"),
+                conversation_id=state.get("conversation_id"),
+                authorizer=authorizer,
+                approver=approver,
+            )
             messages = state.get("messages", [])
             on_chunk = get_stream_writer() if state.get("stream") else None
             result = await run_agent(card, agent, messages, on_chunk=on_chunk)

@@ -5,6 +5,7 @@ from app.config import get_settings
 from app.orchestration.graph import build_graph
 from app.registries.mcp_registry import AuthRef, McpRegistry, McpServer
 from app.registries.skill_registry import SkillRegistry
+from app.security.policy import AccessRule, Authorizer, SecurityPolicy
 
 
 class FakeAgent:
@@ -59,13 +60,13 @@ class CitationFactory:
     def __init__(self) -> None:
         self.last_bundle = None
 
-    def build(self, card: AgentCard, bundle=None) -> CitationAgent:
+    def build(self, card: AgentCard, bundle=None, **kwargs) -> CitationAgent:
         self.last_bundle = bundle
         return CitationAgent(card, bundle)
 
 
 class SlowFactory:
-    def build(self, card: AgentCard, bundle=None) -> SlowAgent:
+    def build(self, card: AgentCard, bundle=None, **kwargs) -> SlowAgent:
         return SlowAgent(card, bundle)
 
 
@@ -73,7 +74,7 @@ class FakeFactory:
     def __init__(self) -> None:
         self.last_bundle = None
 
-    def build(self, card: AgentCard, bundle=None) -> FakeAgent:
+    def build(self, card: AgentCard, bundle=None, **kwargs) -> FakeAgent:
         self.last_bundle = bundle
         return FakeAgent(card, bundle)
 
@@ -257,3 +258,109 @@ async def test_graph_times_out_cleanly():
 
     assert result["status"] == "timeout"
     assert "timed out" in result["final"]
+
+
+def _authorizer(*, agents: list[str] | None = None) -> Authorizer:
+    return Authorizer(
+        SecurityPolicy(
+            default="deny",
+            authenticated=AccessRule(
+                agents=list(agents) if agents is not None else ["general_assistant"],
+                tools=["*"],
+            ),
+        )
+    )
+
+
+def _auth_graph(registry, factory, authorizer):
+    mcp, skills = _load_registries()
+    return build_graph(
+        registry,
+        factory,
+        mcp_registry=mcp,
+        skill_registry=skills,
+        authorizer=authorizer,
+    )
+
+
+async def test_graph_routes_only_to_authorized_agents():
+    settings = get_settings()
+    mcp, skills = _load_registries()
+    registry = AgentRegistry.load(
+        settings.agents_dir, mcp_registry=mcp, skill_registry=skills
+    )
+    graph = _auth_graph(registry, FakeFactory(), _authorizer())
+
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-auth-1",
+            "conversation_id": "conv-auth-1",
+            "messages": [{"role": "user", "content": "kubernetes pod"}],
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+        },
+        config={"configurable": {"thread_id": "conv-auth-1"}},
+    )
+
+    assert result["agent_id"] == "general_assistant"
+    assert result["status"] == "ok"
+
+
+async def test_graph_rejects_explicit_unauthorized_agent():
+    settings = get_settings()
+    mcp, skills = _load_registries()
+    registry = AgentRegistry.load(
+        settings.agents_dir, mcp_registry=mcp, skill_registry=skills
+    )
+    graph = _auth_graph(registry, FakeFactory(), _authorizer())
+
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-auth-2",
+            "conversation_id": "conv-auth-2",
+            "messages": [{"role": "user", "content": "hello"}],
+            "explicit_agent_id": "infrastructure_expert",
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+        },
+        config={"configurable": {"thread_id": "conv-auth-2"}},
+    )
+
+    assert result["status"] == "forbidden"
+    assert result["route"]["reason"] == "forbidden"
+    assert "not authorized" in result["final"]
+
+
+async def test_graph_passes_identity_and_context_to_agent_factory():
+    settings = get_settings()
+    mcp, skills = _load_registries()
+    registry = AgentRegistry.load(
+        settings.agents_dir, mcp_registry=mcp, skill_registry=skills
+    )
+    authorizer = _authorizer()
+
+    class ContextFactory(FakeFactory):
+        def __init__(self) -> None:
+            super().__init__()
+            self.kwargs: dict = {}
+
+        def build(self, card, bundle=None, **kwargs):
+            self.kwargs = kwargs
+            return super().build(card, bundle)
+
+    factory = ContextFactory()
+    graph = _auth_graph(registry, factory, authorizer)
+
+    await graph.ainvoke(
+        {
+            "request_id": "req-auth-3",
+            "conversation_id": "conv-auth-3",
+            "messages": [{"role": "user", "content": "hello"}],
+            "explicit_agent_id": "general_assistant",
+            "user": {"user_id": "alice", "role": "user", "auth_method": "forwarded"},
+        },
+        config={"configurable": {"thread_id": "conv-auth-3"}},
+    )
+
+    assert factory.kwargs["user"].user_id == "alice"
+    assert factory.kwargs["request_id"] == "req-auth-3"
+    assert factory.kwargs["conversation_id"] == "conv-auth-3"
+    assert factory.kwargs["authorizer"] is authorizer

@@ -37,3 +37,4 @@
 ## [2026-12-13] plan | Presentation plan for external team (30 min, demo storyboards)
 ## [2026-12-13] architecture | Added as-built architecture page; presentation uses as-built mermaid diagrams
 ## [2026-12-14] implementation | Phase 4.4 source attribution: MCP tool results carry normalized ragatool/pullini citations, the model sees [Sources] blocks and cites [S1], results include a Sources footer, and citations flow into graph state, Langfuse metadata and non-stream brass.citations
+## [2026-12-14] implementation | Phase 4.5 request auth/authz + tool auditing: `BRASS_API_TOKEN(S)` bearer auth, trusted `X-OpenWebUI-User-*` to `UserContext`, glob allow/deny policy (`config/security.yaml`) enforced on agents/model list + MCP discovery/execution, structured `brass.audit` records with argument digests only, and an injectable approval seam for `approval_required` tools. 157 passed; mypy/ruff green. Homelab secret/ingress wiring pending
