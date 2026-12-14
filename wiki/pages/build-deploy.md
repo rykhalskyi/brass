@@ -166,3 +166,97 @@ identity is forwarded separately with `ENABLE_FORWARD_USER_INFO_HEADERS=true`
 (`X-OpenWebUI-User-*`, D-13). With the filter installed, Langfuse groups traces
 per conversation and attributes them to the user; without it Brass still answers,
 but traces are per-request with no session/user grouping.
+
+## Direct API and other clients (request auth)
+
+Brass request auth was added in Phase 4.5 (D-13/D-28; see
+[phase-4-knowledge-tools](plans/phase-4-knowledge-tools.md)). `/v1/chat/completions`
+(JSON and SSE) and `/v1/models` require `Authorization: Bearer <token>`; `/health`
+stays public. For SSE, auth is checked on the initial POST before any stream frame.
+
+### Tokens in the homelab
+
+Tokens are `client_id:token` entries in the `brass-secrets` Secret, injected as
+`BRASS_API_TOKENS`. Use a **separate token per client** and keep `openwebui` as
+the only forwarded-identity client:
+
+```yaml
+# infra/clusters/talos/apps/secrets/brass-secrets.sops.yaml (local SOPS, not in git)
+BRASS_API_TOKENS: "openwebui:<OWUI_TOKEN>,cli:<CLI_TOKEN>"
+```
+
+```yaml
+# infra/clusters/talos/apps/brass/configmap.yaml
+BRASS_AUTH_ENABLED: "true"
+BRASS_FORWARDED_IDENTITY_CLIENTS: "openwebui"   # only OWUI may assert X-OpenWebUI-User-*
+```
+
+The Open WebUI connection sends the token part as its OpenAI connection key
+(`openwebui-secrets` → `openai-api-keys: "sk-litellm;<OWUI_TOKEN>"`; index 0 is
+LiteLLM, index 1 is Brass). Do not reuse `sk-litellm` as a Brass token.
+Tokens/clients configured while `BRASS_AUTH_ENABLED=false` fail startup (and a
+warning is logged when auth is disabled).
+
+### Calling Brass from a direct client
+
+```bash
+# non-stream
+curl -s https://brass.lan.otakeessen.com/v1/chat/completions \
+  -H "Authorization: Bearer <CLI_TOKEN>" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"brass","messages":[{"role":"user","content":"hi"}]}'
+
+# SSE: same headers on the POST
+curl -N -s https://brass.lan.otakeessen.com/v1/chat/completions \
+  -H "Authorization: Bearer <CLI_TOKEN>" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"brass","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+
+# models visible to this client
+curl -s https://brass.lan.otakeessen.com/v1/models \
+  -H "Authorization: Bearer <CLI_TOKEN>"
+```
+
+`model: "brass"` runs the router; pinning an agent id forces that agent
+(explicit selection) if the client is authorized for it.
+
+### Scope a direct client's permissions
+
+Policy lives in `config/security.yaml` (allow-list, default deny). Rules layer
+`authenticated → service → role → user`: a later rule's allow-list overrides
+earlier ones (`[]` explicitly denies), and deny lists accumulate. The client id
+from the token entry (`cli`) is the service subject:
+
+```yaml
+services:
+  cli:
+    agents: ["general_assistant"]
+    tools:
+      - "ragatool:*"
+      - "pullini:get_page"
+      - "pullini:list_pages"
+```
+
+`approval_required` patterns (shipped policy marks `pullini:*delete*` and
+`ragatool:*delete*`) still deny by default. Direct calls are audited as
+`service:cli` in the `brass.audit` log (never raw arguments/tokens).
+
+### User identity from external clients
+
+A bearer-only client is a **service principal**, not a user: it cannot assert
+`X-OpenWebUI-User-*` unless its client id is added to
+`BRASS_FORWARDED_IDENTITY_CLIENTS`. To get per-user authorization from an
+external client:
+
+1. **Trusted gateway (works with current code):** the client authenticates to a
+   gateway (OIDC/JWT); the gateway validates the user, injects
+   `X-OpenWebUI-User-*`, and calls Brass with a dedicated trusted token client
+   id (e.g. `gateway`) listed in `BRASS_FORWARDED_IDENTITY_CLIENTS`. The client
+   never holds the Brass token.
+2. **JWT/OIDC in Brass (future enhancement):** Brass validates user JWTs
+   directly and builds `UserContext` from claims.
+
+Harden the direct path by stripping client-supplied `X-OpenWebUI-*` headers at
+the LAN ingress (Traefik middleware) and adding a Cilium network policy that
+limits Brass ingress to Open WebUI pods / Traefik. Never reuse the `openwebui`
+token in a direct client, or that client could claim a user identity.
