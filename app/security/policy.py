@@ -1,8 +1,11 @@
 """Request-time authorization policy (D-28).
 
-Policy is allow-list based with deny overrides; unmatched resources use the
-policy default (deny unless explicitly configured otherwise). Patterns use glob
-syntax. Tools are matched as ``server:tool``.
+Rules are layered by specificity: authenticated -> service -> role -> user.
+A later rule overrides allow-lists for the same resource kind when it sets that
+list (``None`` inherits; an explicit empty list denies that kind). Deny lists
+accumulate across rules and always win. Unmatched resources use the policy
+default (deny unless explicitly configured otherwise). Patterns use glob syntax;
+tools are matched as ``server:tool``.
 """
 
 from fnmatch import fnmatchcase
@@ -16,8 +19,8 @@ from .context import UserContext
 
 
 class AccessRule(BaseModel):
-    agents: list[str] = Field(default_factory=list)
-    tools: list[str] = Field(default_factory=list)
+    agents: list[str] | None = None
+    tools: list[str] | None = None
     deny_agents: list[str] = Field(default_factory=list)
     deny_tools: list[str] = Field(default_factory=list)
 
@@ -39,8 +42,9 @@ class SecurityPolicy(BaseModel):
 
 
 class Authorizer:
-    def __init__(self, policy: SecurityPolicy) -> None:
+    def __init__(self, policy: SecurityPolicy, *, enforce: bool = True) -> None:
         self.policy = policy
+        self.enforce = enforce
 
     def _rules_for(self, user: UserContext) -> list[AccessRule]:
         rules: list[AccessRule] = []
@@ -62,24 +66,27 @@ class Authorizer:
         rules = self._rules_for(user)
         allow_attr = "agents" if kind == "agent" else "tools"
         deny_attr = "deny_agents" if kind == "agent" else "deny_tools"
-        if any(
-            fnmatchcase(value, pattern)
-            for rule in rules
-            for pattern in getattr(rule, deny_attr)
-        ):
+        allow: list[str] | None = None
+        denies: list[str] = []
+        for rule in rules:
+            rule_allow = getattr(rule, allow_attr)
+            if rule_allow is not None:
+                allow = rule_allow
+            denies.extend(getattr(rule, deny_attr))
+        if any(fnmatchcase(value, pattern) for pattern in denies):
             return False
-        if any(
-            fnmatchcase(value, pattern)
-            for rule in rules
-            for pattern in getattr(rule, allow_attr)
-        ):
-            return True
+        if allow is not None:
+            return any(fnmatchcase(value, pattern) for pattern in allow)
         return self.policy.default == "allow"
 
     def can_use_agent(self, user: UserContext, agent_id: str) -> bool:
+        if not self.enforce:
+            return True
         return self._decide(user, agent_id, kind="agent")
 
     def can_use_tool(self, user: UserContext, server_id: str, tool_name: str) -> bool:
+        if not self.enforce:
+            return True
         return self._decide(user, f"{server_id}:{tool_name}", kind="tool")
 
     def requires_approval(self, server_id: str, tool_name: str) -> bool:

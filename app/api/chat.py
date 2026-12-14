@@ -3,6 +3,7 @@ import logging
 import time
 import uuid
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -11,6 +12,7 @@ from starlette.types import Send
 
 from ..security.auth import require_user
 from ..security.context import UserContext
+from ..services.audit import audit_security_event
 from ..services.tracing import request_trace
 
 router = APIRouter()
@@ -38,6 +40,20 @@ class _ChatStream(StreamingResponse):
             first = await anext(iterator)
         except StopAsyncIteration:
             first = None
+        except _Forbidden:
+            body = json.dumps({"error": "forbidden"}).encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 403,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return
         except Exception:
             logger.exception("streaming completion failed before first chunk")
             body = json.dumps({"error": "upstream failure"}).encode()
@@ -85,6 +101,15 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None
 
 
+class _Forbidden(Exception):
+    pass
+
+
+def _thread_id(user: UserContext, conversation_id: str) -> str:
+    """Actor-scoped checkpoint/trace key so users cannot share a thread id."""
+    return f"{quote(user.actor, safe='')}:{quote(conversation_id, safe='')}"
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(
     body: ChatRequest,
@@ -107,22 +132,41 @@ async def chat_completions(
     authorizer = getattr(request.app.state, "authorizer", None)
     if authorizer is not None:
         if explicit and not authorizer.can_use_agent(user, explicit):
+            audit_security_event(
+                event="authorization_denial",
+                outcome="denied",
+                user=user,
+                agent_id=explicit,
+                resource="agent",
+                reason="agent_not_authorized",
+                request_id=request_id,
+                conversation_id=conversation_id,
+            )
             return JSONResponse(status_code=403, content={"error": "forbidden"})
         if not any(authorizer.can_use_agent(user, card.id) for card in registry.all()):
+            audit_security_event(
+                event="authorization_denial",
+                outcome="denied",
+                user=user,
+                resource="agent",
+                reason="no_authorized_agents",
+                request_id=request_id,
+                conversation_id=conversation_id,
+            )
             return JSONResponse(status_code=403, content={"error": "no authorized agents"})
 
     trace_user_id = user.user_id or (
         f"service:{user.service_id}" if user.service_id else None
     )
+    thread_id = _thread_id(user, conversation_id)
     state = {
         "request_id": request_id,
         "conversation_id": conversation_id,
         "stream": body.stream,
         "messages": body.messages,
-        "user": user.to_dict(),
         "explicit_agent_id": explicit,
     }
-    config = {"configurable": {"thread_id": conversation_id}}
+    config = {"configurable": {"thread_id": thread_id, "user": user.to_dict()}}
 
     if body.stream:
 
@@ -131,7 +175,7 @@ async def chat_completions(
             started = False
             with request_trace(
                 "chat.completion",
-                session_id=conversation_id,
+                session_id=thread_id,
                 input=body.messages,
                 tags=["brass", "stream:true"],
                 user_id=trace_user_id,
@@ -173,6 +217,8 @@ async def chat_completions(
                         if values.get("status") == "timeout":
                             updates.update(level="ERROR", status_message="agent timed out")
                         trace.update(**updates)
+                        if values.get("status") == "forbidden" and not started:
+                            raise _Forbidden()
                 finally:
                     trace.update(output="".join(parts))
             yield "data: [DONE]\n\n"
@@ -181,7 +227,7 @@ async def chat_completions(
 
     with request_trace(
         "chat.completion",
-        session_id=conversation_id,
+        session_id=thread_id,
         input=body.messages,
         tags=["brass", "stream:false"],
         user_id=trace_user_id,
@@ -198,6 +244,16 @@ async def chat_completions(
         )
 
     if result.get("status") == "forbidden":
+        audit_security_event(
+            event="authorization_denial",
+            outcome="denied",
+            user=user,
+            agent_id=result.get("agent_id"),
+            resource="agent",
+            reason="graph_forbidden",
+            request_id=request_id,
+            conversation_id=conversation_id,
+        )
         return JSONResponse(status_code=403, content={"error": "forbidden"})
 
     card = registry.get(result.get("agent_id")) if result.get("agent_id") else None

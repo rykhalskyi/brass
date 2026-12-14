@@ -29,7 +29,7 @@ from ..registries.skill_registry import Skill
 from ..security.approval import ApprovalDecision, Approver, maybe_request
 from ..security.context import UserContext
 from ..security.policy import Authorizer
-from ..services.audit import audit_tool_call
+from ..services.audit import audit_tool_call, sanitize_text
 from ..services.citations import (
     MAX_CITATIONS,
     MAX_CITATIONS_PER_RESULT,
@@ -305,13 +305,20 @@ class GenericAgent:
         emit_event("skill_loaded", agent_id=self.card.id, skill=skill.id, chars=len(body))
         return McpToolResult(f"# Skill: {skill.name} ({skill.id}, v{skill.version})\n\n{body}")
 
+    def _binding_server_id(self, binding: _ToolBinding) -> str | None:
+        if binding.server is not None:
+            return binding.server.id
+        if binding.handler is not None:
+            return _SKILL_SERVER_ID
+        return None
+
     async def _catalog(self) -> list[_ToolBinding]:
         if self._tool_bindings is not None:
             return self._tool_bindings
         bindings: list[_ToolBinding] = []
         used: set[str] = set()
         skills = self.bundle.skills if self.bundle else []
-        if skills:
+        if skills and self._tool_authorized(_SKILL_SERVER_ID, _SKILL_TOOL):
             bindings.append(self._skill_binding(skills, used))
         failed = False
         for server in self.bundle.mcp if self.bundle else []:
@@ -319,12 +326,13 @@ class GenericAgent:
                 tools = await list_tools_cached(server)
             except Exception as exc:  # noqa: BLE001 - isolation: skip broken servers
                 failed = True
-                logger.warning("MCP discovery failed for %s: %s", server.id, exc)
+                error_type = type(exc).__name__
+                logger.warning("MCP discovery failed for %s: %s", server.id, error_type)
                 emit_event(
                     "tool_discovery_failed",
                     agent_id=self.card.id,
                     server=server.id,
-                    error=str(exc),
+                    error_type=error_type,
                 )
                 continue
             bindings.extend(
@@ -362,9 +370,9 @@ class GenericAgent:
             conversation_id=self._conversation_id,
             agent_id=self.card.id,
             user=self._user,
-            server=server if server is not None else (
-                binding.server.id if binding is not None and binding.server else None
-            ),
+            server=server
+            if server is not None
+            else (self._binding_server_id(binding) if binding is not None else None),
             tool=tool,
             arguments=arguments,
             outcome=outcome,
@@ -505,6 +513,7 @@ class GenericAgent:
         raw_arguments = getattr(tool_call.function, "arguments", None) or "{}"
         call_id = getattr(tool_call, "id", None)
         binding = by_name.get(name)
+        safe_name = sanitize_text(name, 128)
         if binding is None:
             self._audit(
                 binding=None,
@@ -517,10 +526,10 @@ class GenericAgent:
             emit_event(
                 "tool_execution_failed",
                 agent_id=self.card.id,
-                tool=name,
+                tool=safe_name,
                 reason="unknown_tool",
             )
-            return _tool_message(call_id, f"Tool error: unknown tool {name!r}.")
+            return _tool_message(call_id, f"Tool error: unknown tool {safe_name!r}.")
 
         try:
             arguments = json.loads(raw_arguments)
@@ -545,9 +554,8 @@ class GenericAgent:
             )
             return _tool_message(call_id, f"Tool error: invalid arguments: {exc}")
 
-        if binding.server is not None and not self._tool_authorized(
-            binding.server.id, binding.tool.name
-        ):
+        server_id = self._binding_server_id(binding)
+        if server_id is not None and not self._tool_authorized(server_id, binding.tool.name):
             self._audit(
                 binding=binding,
                 server=None,
@@ -566,9 +574,9 @@ class GenericAgent:
             return _tool_message(call_id, f"Tool error: not authorized to use tool {name!r}.")
 
         if (
-            binding.server is not None
+            server_id is not None
             and self._authorizer is not None
-            and self._authorizer.requires_approval(binding.server.id, binding.tool.name)
+            and self._authorizer.requires_approval(server_id, binding.tool.name)
         ):
             decision = ApprovalDecision(allowed=False, reason="approval required")
             if self._approver is not None:
@@ -576,7 +584,7 @@ class GenericAgent:
                     approver=self._approver,
                     user=self._user or UserContext(),
                     agent_id=self.card.id,
-                    server=binding.server.id,
+                    server=server_id,
                     tool=binding.tool.name,
                     arguments=arguments,
                     request_id=self._request_id,

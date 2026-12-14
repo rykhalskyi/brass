@@ -48,10 +48,13 @@ async def lifespan(app: FastAPI):
     app.state.skill_registry = skill_registry
     app.state.factory = AgentFactory(client)
     app.state.authenticator = build_authenticator(settings)
-    authorizer: Authorizer | None = None
-    if settings.brass_auth_enabled:
-        policy = SecurityPolicy.load(settings.security_policy_file)
-        authorizer = Authorizer(policy)
+    if not settings.brass_auth_enabled:
+        logger.warning(
+            "authentication is disabled (BRASS_AUTH_ENABLED=false); "
+            "request authorization is bypassed"
+        )
+    policy = SecurityPolicy.load(settings.security_policy_file)
+    authorizer = Authorizer(policy, enforce=settings.brass_auth_enabled)
     app.state.authorizer = authorizer
 
     router: Router | None = None

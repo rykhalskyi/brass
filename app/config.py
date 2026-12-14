@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     brass_auth_enabled: bool = False
     brass_api_token: str | None = None
     brass_api_tokens: str | None = None
-    brass_trust_forwarded_identity: bool = False
+    brass_forwarded_identity_clients: str | None = None
 
     # Paths
     config_dir: Path = BASE_DIR / "config"

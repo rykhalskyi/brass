@@ -1,3 +1,5 @@
+import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,9 +24,21 @@ def _fake_client(create):
     return client
 
 
-def _enable_auth(monkeypatch, *, token: str = "test-token", policy_file: Path | None = None):
+def _enable_auth(
+    monkeypatch,
+    *,
+    token: str = "test-token",
+    policy_file: Path | None = None,
+    tokens: str | None = None,
+    forwarded_clients: str | None = None,
+):
     monkeypatch.setenv("BRASS_AUTH_ENABLED", "true")
-    monkeypatch.setenv("BRASS_API_TOKEN", token)
+    if tokens is not None:
+        monkeypatch.setenv("BRASS_API_TOKENS", tokens)
+    else:
+        monkeypatch.setenv("BRASS_API_TOKEN", token)
+    if forwarded_clients is not None:
+        monkeypatch.setenv("BRASS_FORWARDED_IDENTITY_CLIENTS", forwarded_clients)
     if policy_file is not None:
         monkeypatch.setenv("SECURITY_POLICY_FILE", str(policy_file))
     get_settings.cache_clear()
@@ -179,8 +193,11 @@ authenticated:
 
 
 def test_trusted_forwarded_headers_are_accepted(monkeypatch):
-    monkeypatch.setenv("BRASS_TRUST_FORWARDED_IDENTITY", "true")
-    _enable_auth(monkeypatch)
+    _enable_auth(
+        monkeypatch,
+        tokens="openwebui:test-token",
+        forwarded_clients="openwebui",
+    )
 
     async def create(**kwargs):
         return _completion_response("ok")
@@ -201,3 +218,110 @@ def test_trusted_forwarded_headers_are_accepted(monkeypatch):
             )
 
     assert response.status_code == 200
+
+
+def test_auth_failure_is_audited_without_token(caplog, monkeypatch):
+    _enable_auth(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer TOP_SECRET"},
+                json={"messages": [{"role": "user", "content": "hi"}]},
+            )
+
+    assert response.status_code == 401
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "brass.audit"
+    ]
+    [message] = messages
+    assert "TOP_SECRET" not in message
+    payload = json.loads(message.removeprefix("audit "))
+    assert payload["event"] == "auth_failure"
+    assert payload["outcome"] == "denied"
+    assert payload["path"] == "/v1/chat/completions"
+
+
+def test_thread_id_is_scoped_by_actor_and_identity_comes_from_config(monkeypatch):
+    _enable_auth(
+        monkeypatch,
+        tokens="openwebui:test-token",
+        forwarded_clients="openwebui",
+    )
+    captured: list[tuple[dict, dict]] = []
+
+    class RecordingGraph:
+        async def ainvoke(self, state, config):
+            captured.append((state, config))
+            return {
+                "agent_id": "general_assistant",
+                "final": "ok",
+                "status": "ok",
+                "route": {"agent_id": "general_assistant"},
+                "agent_results": [{}],
+                "citations": [],
+            }
+
+    with TestClient(app) as client:
+        app.state.graph = RecordingGraph()
+        for user_id in ("alice", "bob"):
+            response = client.post(
+                "/v1/chat/completions",
+                headers={
+                    "Authorization": "Bearer test-token",
+                    "X-OpenWebUI-User-Id": user_id,
+                },
+                json={
+                    "conversation_id": "shared-conv",
+                    "messages": [{"role": "user", "content": "hi"}],
+                },
+            )
+            assert response.status_code == 200
+
+    first_state, first_config = captured[0]
+    second_state, second_config = captured[1]
+    assert "user" not in first_state
+    assert "user" not in second_state
+    assert first_config["configurable"]["user"]["user_id"] == "alice"
+    assert second_config["configurable"]["user"]["user_id"] == "bob"
+    assert (
+        first_config["configurable"]["thread_id"]
+        != second_config["configurable"]["thread_id"]
+    )
+
+
+def test_stream_graph_forbidden_returns_403_before_sse(monkeypatch):
+    _enable_auth(monkeypatch)
+
+    class ForbiddenGraph:
+        async def astream(self, state, config, stream_mode):
+            if False:
+                yield {}
+
+        async def aget_state(self, config):
+            return SimpleNamespace(
+                values={
+                    "status": "forbidden",
+                    "agent_id": None,
+                    "route": {"agent_id": None, "reason": "forbidden"},
+                    "citations": [],
+                }
+            )
+
+    with TestClient(app) as client:
+        app.state.graph = ForbiddenGraph()
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer test-token"},
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+            },
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {"error": "forbidden"}
+    assert not response.headers["content-type"].startswith("text/event-stream")

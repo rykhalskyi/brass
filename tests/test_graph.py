@@ -296,9 +296,13 @@ async def test_graph_routes_only_to_authorized_agents():
             "request_id": "req-auth-1",
             "conversation_id": "conv-auth-1",
             "messages": [{"role": "user", "content": "kubernetes pod"}],
-            "user": {"user_id": "alice", "auth_method": "forwarded"},
         },
-        config={"configurable": {"thread_id": "conv-auth-1"}},
+        config={
+            "configurable": {
+                "thread_id": "conv-auth-1",
+                "user": {"user_id": "alice", "auth_method": "forwarded"},
+            }
+        },
     )
 
     assert result["agent_id"] == "general_assistant"
@@ -319,9 +323,13 @@ async def test_graph_rejects_explicit_unauthorized_agent():
             "conversation_id": "conv-auth-2",
             "messages": [{"role": "user", "content": "hello"}],
             "explicit_agent_id": "infrastructure_expert",
-            "user": {"user_id": "alice", "auth_method": "forwarded"},
         },
-        config={"configurable": {"thread_id": "conv-auth-2"}},
+        config={
+            "configurable": {
+                "thread_id": "conv-auth-2",
+                "user": {"user_id": "alice", "auth_method": "forwarded"},
+            }
+        },
     )
 
     assert result["status"] == "forbidden"
@@ -355,9 +363,17 @@ async def test_graph_passes_identity_and_context_to_agent_factory():
             "conversation_id": "conv-auth-3",
             "messages": [{"role": "user", "content": "hello"}],
             "explicit_agent_id": "general_assistant",
-            "user": {"user_id": "alice", "role": "user", "auth_method": "forwarded"},
         },
-        config={"configurable": {"thread_id": "conv-auth-3"}},
+        config={
+            "configurable": {
+                "thread_id": "conv-auth-3",
+                "user": {
+                    "user_id": "alice",
+                    "role": "user",
+                    "auth_method": "forwarded",
+                },
+            }
+        },
     )
 
     assert factory.kwargs["user"].user_id == "alice"

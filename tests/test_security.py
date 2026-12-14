@@ -55,8 +55,8 @@ def test_authenticator_parses_trusted_forwarded_identity():
     auth = Authenticator.from_settings(
         _settings(
             brass_auth_enabled=True,
-            brass_api_token="secret",
-            brass_trust_forwarded_identity=True,
+            brass_api_tokens="openwebui:secret",
+            brass_forwarded_identity_clients="openwebui",
         )
     )
 
@@ -74,7 +74,7 @@ def test_authenticator_parses_trusted_forwarded_identity():
     assert user.email == "u1@example.com"
     assert user.name == "Alice"
     assert user.role == "admin"
-    assert user.service_id == "default"
+    assert user.service_id == "openwebui"
     assert user.auth_method == "forwarded"
     assert user.actor == "user:u-1"
 
@@ -86,8 +86,8 @@ def test_forwarded_identity_ignored_when_not_trusted_or_missing_id():
     trusted = Authenticator.from_settings(
         _settings(
             brass_auth_enabled=True,
-            brass_api_token="secret",
-            brass_trust_forwarded_identity=True,
+            brass_api_tokens="openwebui:secret",
+            brass_forwarded_identity_clients="openwebui",
         )
     )
 
@@ -102,15 +102,55 @@ def test_forwarded_identity_ignored_when_not_trusted_or_missing_id():
     assert service_user.auth_method == "bearer"
 
 
+def test_untrusted_service_token_cannot_spoof_forwarded_identity():
+    auth = Authenticator.from_settings(
+        _settings(
+            brass_auth_enabled=True,
+            brass_api_tokens="openwebui:owui-token,ci:ci-token",
+            brass_forwarded_identity_clients="openwebui",
+        )
+    )
+
+    ci = auth.authenticate(
+        {
+            "Authorization": "Bearer ci-token",
+            "X-OpenWebUI-User-Id": "victim",
+            "X-OpenWebUI-User-Role": "admin",
+        }
+    )
+    assert ci.user_id is None
+    assert ci.role is None
+    assert ci.service_id == "ci"
+    assert ci.auth_method == "bearer"
+
+
 def test_auth_enabled_without_tokens_is_rejected():
     with pytest.raises(ValueError):
         Authenticator.from_settings(_settings(brass_auth_enabled=True))
 
 
-def test_policy_allow_deny_and_subject_precedence():
+def test_auth_settings_while_disabled_are_rejected():
+    with pytest.raises(ValueError):
+        Authenticator.from_settings(
+            _settings(brass_auth_enabled=False, brass_api_token="secret")
+        )
+
+
+def test_unknown_forwarded_identity_client_is_rejected():
+    with pytest.raises(ValueError):
+        Authenticator.from_settings(
+            _settings(
+                brass_auth_enabled=True,
+                brass_api_tokens="openwebui:secret",
+                brass_forwarded_identity_clients="openwebui,other",
+            )
+        )
+
+
+def test_policy_layers_overrides_and_deny_precedence():
     policy = SecurityPolicy(
         default="deny",
-        authenticated=AccessRule(agents=["*"], tools=["ragatool:*"]),
+        authenticated=AccessRule(agents=["*"], tools=["ragatool:*", "pullini:*"]),
         users={
             "alice": AccessRule(
                 tools=["pullini:get_page"],
@@ -130,7 +170,8 @@ def test_policy_allow_deny_and_subject_precedence():
     alice = UserContext(user_id="alice", role="user", service_id="default")
     assert authz.can_use_agent(alice, "general_assistant")
     assert not authz.can_use_agent(alice, "infrastructure_expert")
-    assert authz.can_use_tool(alice, "ragatool", "query_collection")
+    # The user override replaces the authenticated tool allow-list.
+    assert not authz.can_use_tool(alice, "ragatool", "query_collection")
     assert authz.can_use_tool(alice, "pullini", "get_page")
     assert not authz.can_use_tool(alice, "pullini", "list_pages")
 
@@ -141,9 +182,36 @@ def test_policy_allow_deny_and_subject_precedence():
     ci = UserContext(service_id="ci")
     assert authz.can_use_tool(ci, "pullini", "list_pages")
     assert not authz.can_use_tool(ci, "pullini", "delete_artifact")
+    assert not authz.can_use_tool(ci, "ragatool", "query_collection")
 
     assert authz.requires_approval("pullini", "delete_artifact")
     assert not authz.requires_approval("pullini", "get_page")
+
+
+def test_explicit_empty_allow_list_restricts_access():
+    policy = SecurityPolicy(
+        default="deny",
+        authenticated=AccessRule(agents=["*"], tools=["*"]),
+        services={"ci": AccessRule(tools=[])},
+    )
+    authz = Authorizer(policy)
+
+    ci = UserContext(service_id="ci")
+    assert not authz.can_use_tool(ci, "ragatool", "query_collection")
+    assert not authz.can_use_tool(ci, "pullini", "get_page")
+
+
+def test_authorizer_enforce_false_bypasses_access_but_not_approval():
+    policy = SecurityPolicy(
+        default="deny",
+        approval_required=["pullini:*delete*"],
+    )
+    authz = Authorizer(policy, enforce=False)
+    anonymous = UserContext()
+
+    assert authz.can_use_agent(anonymous, "general_assistant")
+    assert authz.can_use_tool(anonymous, "ragatool", "query_collection")
+    assert authz.requires_approval("pullini", "delete_artifact")
 
 
 def test_policy_load_missing_file_defaults_to_deny(tmp_path: Path):
@@ -156,13 +224,17 @@ def test_policy_load_missing_file_defaults_to_deny(tmp_path: Path):
     )
 
 
-def test_shipped_security_policy_allows_authenticated_users():
+def test_shipped_security_policy_allows_current_read_write_tools_only():
     policy = SecurityPolicy.load(get_settings().security_policy_file)
     authz = Authorizer(policy)
     user = UserContext(user_id="u", auth_method="forwarded")
 
     assert authz.can_use_agent(user, "general_assistant")
     assert authz.can_use_tool(user, "ragatool", "query_collection")
+    assert authz.can_use_tool(user, "pullini", "get_page")
+    assert authz.can_use_tool(user, "pullini", "store_artifact")
+    assert not authz.can_use_tool(user, "pullini", "delete_artifact")
+    assert authz.requires_approval("pullini", "delete_artifact")
 
 
 def test_arguments_digest_is_stable_and_not_reversible():
@@ -208,3 +280,22 @@ def test_audit_tool_call_emits_fields_without_secret_arguments(caplog):
     assert payload["request_id"] == "req-1"
     assert payload["conversation_id"] == "conv-1"
     assert payload["agent_id"] == "general_assistant"
+
+
+def test_audit_sanitizes_tool_name_and_reason():
+    record = audit_tool_call(
+        request_id="r",
+        conversation_id="c",
+        agent_id="a",
+        user=UserContext(),
+        server="srv",
+        tool="x" * 500 + "\n",
+        arguments={},
+        outcome="approval_required",
+        latency_ms=1,
+        reason="line1\nline2" + "y" * 500,
+    )
+
+    assert len(record["tool"]) == 128
+    assert "\n" not in record["reason"]
+    assert len(record["reason"]) == 200

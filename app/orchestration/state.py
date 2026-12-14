@@ -13,7 +13,6 @@ class OrchestratorState(TypedDict, total=False):
     conversation_id: str
     stream: bool
     messages: list[dict[str, Any]]
-    user: dict[str, Any]
     route: dict[str, Any] | None
     explicit_agent_id: str | None
     agent_id: str | None

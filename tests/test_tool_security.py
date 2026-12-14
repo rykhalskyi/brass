@@ -9,6 +9,7 @@ from app.agents.generic import GenericAgent
 from app.agents.registry import AgentCard
 from app.agents.resolver import ResourceBundle
 from app.registries.mcp_registry import McpServer
+from app.registries.skill_registry import Skill
 from app.security.approval import ApprovalDecision
 from app.security.context import UserContext
 from app.security.policy import AccessRule, Authorizer, SecurityPolicy
@@ -61,14 +62,24 @@ class _Client:
         self.chat = SimpleNamespace(completions=_Completions(responses))
 
 
-def _agent(responses, *, policy=None, approver=None):
+def _skill() -> Skill:
+    return Skill(
+        id="k8s-triage",
+        name="Kubernetes Triage",
+        description="Diagnose pods.",
+        file="skills/k8s-triage.md",
+        body="Run kubectl describe pod.",
+    )
+
+
+def _agent(responses, *, policy=None, approver=None, mcp=None, skills=None):
     card = AgentCard(id="general_assistant", name="General")
     bundle = ResourceBundle(
         agent_id=card.id,
         prompt="system",
         model="fake-model",
-        mcp=[_server()],
-        skills=[],
+        mcp=[_server()] if mcp is None else mcp,
+        skills=skills or [],
     )
     authorizer = Authorizer(policy) if policy is not None else None
     return GenericAgent(
@@ -290,3 +301,107 @@ async def test_custom_approver_can_allow_tool(caplog):
     assert approver.requests[0].tool == "ping"
     [record] = _audit_records(caplog)
     assert record["outcome"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_local_skill_tool_obeys_deny_policy(caplog):
+    policy = SecurityPolicy(
+        default="deny",
+        authenticated=AccessRule(tools=["*"], deny_tools=["brass:load_skill"]),
+    )
+    agent = _agent([], policy=policy, mcp=[], skills=[_skill()])
+
+    bindings = await agent._catalog()
+
+    assert bindings == []
+    binding = agent._skill_binding([_skill()], set())
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        message = await agent._execute_tool_call(
+            _tool_call(name="brass__load_skill", arguments='{"id": "k8s-triage"}'),
+            {"brass__load_skill": binding},
+        )
+
+    assert "not authorized" in message["content"]
+    [record] = _audit_records(caplog)
+    assert record["outcome"] == "denied"
+    assert record["server"] == "brass"
+    assert record["tool"] == "load_skill"
+
+
+@pytest.mark.asyncio
+async def test_local_skill_tool_obeys_approval_policy(caplog):
+    class Approver:
+        async def approve(self, request):
+            return ApprovalDecision(allowed=True)
+
+    policy = SecurityPolicy(
+        default="deny",
+        authenticated=AccessRule(tools=["*"]),
+        approval_required=["brass:load_skill"],
+    )
+    denied_agent = _agent([], policy=policy, mcp=[], skills=[_skill()])
+    binding = denied_agent._skill_binding([_skill()], set())
+
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        denied = await denied_agent._execute_tool_call(
+            _tool_call(name="brass__load_skill", arguments='{"id": "k8s-triage"}'),
+            {"brass__load_skill": binding},
+        )
+
+    assert "approval required" in denied["content"]
+    assert _audit_records(caplog)[-1]["outcome"] == "approval_required"
+
+    allowed_agent = _agent(
+        [], policy=policy, approver=Approver(), mcp=[], skills=[_skill()]
+    )
+    allowed = await allowed_agent._execute_tool_call(
+        _tool_call(name="brass__load_skill", arguments='{"id": "k8s-triage"}'),
+        {"brass__load_skill": allowed_agent._skill_binding([_skill()], set())},
+    )
+    assert "Kubernetes Triage" in allowed["content"]
+
+
+@pytest.mark.asyncio
+async def test_discovery_failure_does_not_log_raw_exception(caplog):
+    agent = _agent(
+        [
+            _response(content="plain"),
+        ],
+        mcp=[],
+    )
+    agent.bundle = ResourceBundle(
+        agent_id=agent.card.id,
+        prompt="system",
+        model="fake-model",
+        mcp=[_server()],
+    )
+
+    with (
+        caplog.at_level(logging.INFO),
+        patch(
+            "app.agents.generic.list_tools_cached",
+            AsyncMock(side_effect=RuntimeError("TOP_SECRET endpoint")),
+        ),
+    ):
+        result = await agent.run([{"role": "user", "content": "hi"}])
+
+    assert result["output"] == "plain"
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "TOP_SECRET" not in logged
+    assert "RuntimeError" in logged
+
+
+@pytest.mark.asyncio
+async def test_unknown_tool_name_is_truncated_in_audit(caplog):
+    agent = _agent([_response(content="ok")])
+    long_name = "z" * 500
+
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        await agent._execute_tool_call(
+            _tool_call(name=long_name, arguments="{}"),
+            {},
+        )
+
+    [record] = _audit_records(caplog)
+    assert len(record["tool"]) == 128
+    assert record["outcome"] == "unknown_tool"

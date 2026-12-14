@@ -1,14 +1,21 @@
 # Request-time authorization policy (D-28).
 #
-# Subjects: `authenticated` applies to every valid token; roles/users/services
-# add rules for matching identities. Deny patterns win over allow patterns;
-# unmatched resources use `default`. Patterns use glob syntax; tools match as
-# `server:tool`.
+# Rules layer by specificity: authenticated -> service -> role -> user. A later
+# rule overrides allow-lists for a resource kind when it sets that list (`[]`
+# explicitly denies that kind; omission inherits). Deny lists accumulate and
+# always win. Patterns use glob syntax; tools match as `server:tool`.
 default: deny
 
 authenticated:
   agents: ["*"]
-  tools: ["*"]
+  tools:
+    - "ragatool:*"
+    - "pullini:list_artifacts"
+    - "pullini:get_artifact"
+    - "pullini:get_page"
+    - "pullini:list_pages"
+    - "pullini:store_artifact"
+    - "pullini:update_artifact"
 
 # roles:
 #   admin:
@@ -17,11 +24,11 @@ authenticated:
 # users:
 #   alice:
 #     agents: ["general_assistant"]
-#     tools: ["pullini:*"]
+#     tools: ["pullini:get_page"]
 # services:
 #   ci:
 #     agents: ["general_assistant"]
 #     tools: []
-# approval_required:
-#   - "pullini:delete_artifact"
-approval_required: []
+approval_required:
+  - "pullini:*delete*"
+  - "ragatool:*delete*"

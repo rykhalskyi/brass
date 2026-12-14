@@ -150,24 +150,35 @@ ragatool 8002 and the pullini stdio tool surface.
 
 - Request auth (`app/security/auth.py`): `BRASS_AUTH_ENABLED` validates a shared
   bearer (`BRASS_API_TOKEN`) or per-client tokens (`BRASS_API_TOKENS` =
-  `client_id:token,...`); `BRASS_TRUST_FORWARDED_IDENTITY` maps
-  `X-OpenWebUI-User-*` into a `UserContext` only when trusted. `/health` stays
-  public; `/v1/*` requires a bearer and returns OpenAI-style `401`/`403` before
-  SSE starts.
+  `client_id:token,...`); `BRASS_FORWARDED_IDENTITY_CLIENTS` lists the token
+  client ids (e.g. `openwebui`) allowed to assert `X-OpenWebUI-User-*` into a
+  `UserContext` — other tokens cannot spoof identity. Tokens/clients configured
+  while auth is disabled fail startup, and startup logs a warning when auth is
+  disabled. `/health` stays public; `/v1/*` requires a bearer and returns
+  OpenAI-style `401`/`403` before SSE starts.
 - Authorization (`app/security/policy.py`, `config/security.yaml`, D-28):
-  allow-list policy with deny overrides and glob patterns for agents and
-  `server:tool`; default deny. Routing only considers authorized agents; explicit
-  unauthorized agents return `403`; tool discovery hides unauthorized tools and
-  execution re-checks before invoking MCP. Roles/users/services rules apply on
-  top of `authenticated`.
+  allow-list policy with glob patterns for agents and `server:tool`; rules layer
+  `authenticated → service → role → user` with allow-list overrides (`[]`
+  denies) and accumulated deny overrides; default deny. The shipped policy allows
+  only the current read/write tool surface and marks `*delete*` tools for
+  approval. Routing only considers authorized agents; explicit unauthorized
+  agents return `403`; tool discovery hides unauthorized tools and execution
+  re-checks before invoking MCP, including the local `brass:load_skill` tool.
+- Conversation safety: checkpoint/Langfuse thread keys are actor-scoped
+  (`actor:conversation_id`) and `UserContext` travels in graph config, not in
+  checkpointed state.
 - Auditing (`app/services/audit.py`): one structured `brass.audit` record per
   tool-call attempt (actor, auth method, request/conversation, server, tool,
-  `args_digest`, outcome, latency, error type/reason); raw arguments and tokens
-  are never logged.
+  `args_digest`, outcome, latency, error type/reason); raw arguments, tokens,
+  raw MCP exceptions, and unbounded model/approver text are never logged
+  (identifiers/reasons are sanitized and truncated). Auth failures and agent
+  authorization denials are audited too.
 - Approval seam (`app/security/approval.py`): policy `approval_required` tools
   are denied by default; an injectable `Approver` can allow them (seam for the
-  later 3-C `approval` node). Homelab secret/ingress/network-policy wiring and
-  image bump remain the deployment step.
+  later 3-C `approval` node), and the approval policy is evaluated even when
+  auth enforcement is disabled. Homelab secret/ingress/network-policy wiring
+  (including stripping client-supplied identity headers at ingress) and image
+  bump remain the deployment step.
 
 ### 4.6 — Verification
 
