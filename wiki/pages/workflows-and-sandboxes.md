@@ -368,6 +368,73 @@ execution: {max_iterations: 8, timeout_seconds: 120, citations: "off"}
 (Each card goes in its own `config/agents/<id>.yaml`; prompts are resolved from
 Langfuse or `config/prompts/<id>.md`.)
 
+## Credentials, bot identity and merge safety
+
+Factory-style workflows that clone private repos, push branches, open PRs or post
+review comments need GitHub credentials — but **never use a personal account or
+personal PAT**. Create a dedicated bot identity.
+
+### Recommended: GitHub App installation token
+
+- Install the App only on the target repo(s).
+- Grant minimum permissions:
+  - developer role: `Contents: read/write`, `Pull requests: read/write`,
+    `Metadata: read`;
+  - reviewer role (optional separate identity): `Contents: read`,
+    `Pull requests: read/write`, `Metadata: read`.
+- No `Administration` permission and no merge/bypass rights.
+- Mint short-lived tokens (about 1 hour) per workflow run; commits, branches,
+  PRs and reviews are attributed to the bot, and revoking the installation
+  revokes access everywhere.
+
+### Simpler v1: fine-grained PAT on a separate bot user
+
+- Create a dedicated GitHub user (for example `brass-factory-bot`); do not use
+  the maintainer's user.
+- Fine-grained PAT limited to selected repositories with only:
+  - `Contents: read/write` (developer) or `Contents: read` (reviewer)
+  - `Pull requests: read/write`
+  - `Metadata: read`
+- Set an expiry and rotate it; scope one bot/token per trust boundary if
+  possible.
+
+With separate developer/reviewer identities the reviewer cannot push code even
+if a prompt is ignored; with a single bot, enforce separation via prompts and
+policy and keep the token unprivileged.
+
+### Current implementation gap
+
+- `config/sandbox.yaml` profiles support static `env`, but **Kubernetes Secret
+  injection / token brokering for sandbox Pods is not implemented yet**. Do not
+  put PATs or tokens in YAML, prompts, logs or checkpoints.
+- The follow-up is to inject a per-run token from a Kubernetes Secret (or minted
+  GitHub App token) into the sandbox Pod / credential helper, ideally scoped per
+  role/profile.
+- Treat code running in the sandbox as untrusted: it can technically read token
+  material available to it. The protections are least privilege, short TTL, no
+  merge/admin rights, branch protection and an auditable bot identity — not
+  hiding the token from sandbox commands.
+
+### Bot git identity
+
+Set a bot commit identity in the sandbox environment or workspace git config:
+
+```yaml
+env:
+  GIT_AUTHOR_NAME: brass-factory-bot
+  GIT_COMMITTER_NAME: brass-factory-bot
+  GIT_AUTHOR_EMAIL: brass-factory-bot@users.noreply.github.com
+  GIT_COMMITTER_EMAIL: brass-factory-bot@users.noreply.github.com
+```
+
+### Keep merging human
+
+- Agents must never run `gh pr merge` or enable auto-merge.
+- Protect the target branch: require review/approval and disallow the bot from
+  bypassing protection.
+- The workflow ends with `APPROVED` and returns the PR URL; the user reviews and
+  merges manually.
+
 ## Operational checklist
 
 - Homelab: `brass-sandboxes` namespace, RBAC, NetworkPolicy and Brass
