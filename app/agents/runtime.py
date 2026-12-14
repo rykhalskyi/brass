@@ -10,6 +10,11 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
+from ..services.citations import (
+    Citation,
+    citation_from_dict,
+    format_sources_footer,
+)
 from ..services.tracing import span
 from .registry import AgentCard
 
@@ -29,6 +34,31 @@ def emit_event(name: str, **fields: Any) -> None:
     logger.info("lifecycle event=%s %s", name, fields)
     with span(name, metadata=fields):
         pass
+
+
+def _agent_citations(agent: RuntimeAgent) -> list[Any]:
+    value = getattr(agent, "citations", None)
+    if callable(value):
+        value = value()
+    return list(value) if value else []
+
+
+def _sources_footer(citations: list[Any]) -> str:
+    records: list[Citation] = []
+    for citation in citations:
+        if isinstance(citation, Citation):
+            records.append(citation)
+        elif isinstance(citation, dict):
+            records.append(citation_from_dict(citation))
+    return format_sources_footer(records)
+
+
+def _content_chunk(card: AgentCard, content: str) -> dict[str, Any]:
+    return {
+        "id": f"chatcmpl-{card.id}",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+    }
 
 
 def _terminal_chunk(card: AgentCard, finish_reason: str) -> dict[str, Any]:
@@ -83,6 +113,7 @@ async def run_agent(
                     "output": "".join(parts),
                     "status": "ok",
                     "usage": usage,
+                    "citations": _agent_citations(agent),
                 }
     except TimeoutError:
         # Distinguish our policy deadline from an upstream request timeout, which
@@ -90,11 +121,26 @@ async def run_agent(
         if not deadline.expired():
             emit_event("agent_failed", agent_id=card.id, status="error")
             raise
-        output = "".join(parts) or f"Agent timed out after {timeout}s."
+        parts_output = "".join(parts)
+        output = parts_output or f"Agent timed out after {timeout}s."
+        citations = _agent_citations(agent)
+        footer = _sources_footer(citations)
+        footer_chunk = ""
+        if footer:
+            footer_chunk = footer if parts_output else footer.lstrip("\n")
+            output = f"{output}{footer}"
         if on_chunk is not None:
+            if footer_chunk:
+                on_chunk(_content_chunk(card, footer_chunk))
             on_chunk(_terminal_chunk(card, "length"))
         emit_event("agent_failed", agent_id=card.id, status="timeout", timeout_seconds=timeout)
-        return {"agent_id": card.id, "output": output, "status": "timeout", "usage": usage}
+        return {
+            "agent_id": card.id,
+            "output": output,
+            "status": "timeout",
+            "usage": usage,
+            "citations": citations,
+        }
     except Exception:
         emit_event("agent_failed", agent_id=card.id, status="error")
         raise

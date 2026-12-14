@@ -63,7 +63,7 @@ def build_graph(
         with span(span_name, metadata={"agent_id": agent_id}) as agent_span:
             if card is None:
                 agent_span.update(output="No agent available.")
-                return {"status": "no_agent", "final": "No agent available."}
+                return {"status": "no_agent", "final": "No agent available.", "citations": []}
 
             with span("resolve_dependencies", metadata={"agent_id": agent_id}) as resolve_span:
                 bundle = resolve_dependencies(card, mcp_registry, skill_registry)
@@ -78,11 +78,16 @@ def build_graph(
             messages = state.get("messages", [])
             on_chunk = get_stream_writer() if state.get("stream") else None
             result = await run_agent(card, agent, messages, on_chunk=on_chunk)
-            agent_span.update(output=result["output"], metadata={"status": result["status"]})
+            citations = result.get("citations") or []
+            agent_span.update(
+                output=result["output"],
+                metadata={"status": result["status"], "citations": citations},
+            )
             return {
                 "agent_results": [result],
                 "final": result["output"],
                 "status": result["status"],
+                "citations": citations,
             }
 
     graph = StateGraph(OrchestratorState)

@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -25,6 +25,13 @@ from openai.types.chat import (
 from ..config import get_settings
 from ..registries.mcp_registry import McpServer
 from ..registries.skill_registry import Skill
+from ..services.citations import (
+    MAX_CITATIONS,
+    MAX_CITATIONS_PER_RESULT,
+    Citation,
+    attach_sources,
+    format_sources_footer,
+)
 from ..services.langfuse import resolve_prompt
 from ..services.mcp import McpTool, McpToolResult, call_tool, list_tools_cached
 from ..services.tracing import generation, span
@@ -133,6 +140,8 @@ class GenericAgent:
         skills = bundle.skills if bundle is not None else []
         self._skills_by_id = {skill.id: skill for skill in skills}
         self._loaded_skills: set[str] = set()
+        self._citations: list[Citation] = []
+        self._citation_ids: dict[tuple[str, str], Citation] = {}
         self._skill_tool_name: str | None = None
         if bundle is not None:
             if skills:
@@ -159,6 +168,46 @@ class GenericAgent:
             return self.bundle.model
         return self.card.model.name or get_settings().default_model
 
+    @property
+    def citations(self) -> list[dict[str, Any]]:
+        return [citation.to_dict() for citation in self._citations]
+
+    def _reset_citations(self) -> None:
+        self._citations = []
+        self._citation_ids = {}
+
+    def _register_citations(self, citations: list[Citation]) -> list[Citation]:
+        registered: list[Citation] = []
+        seen: set[tuple[str, str]] = set()
+        for citation in citations:
+            if len(seen) >= MAX_CITATIONS_PER_RESULT:
+                break
+            key = (citation.server, citation.document_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            existing = self._citation_ids.get(key)
+            if existing is None:
+                if len(self._citations) >= MAX_CITATIONS:
+                    continue
+                existing = replace(citation, id=f"S{len(self._citations) + 1}")
+                self._citations.append(existing)
+                self._citation_ids[key] = existing
+            registered.append(existing)
+        return registered
+
+    def _sources_footer(self, *, has_output: bool) -> str:
+        footer = format_sources_footer(self._citations)
+        if footer and not has_output:
+            return footer.lstrip("\n")
+        return footer
+
+    def _append_sources_footer(self, output: str) -> str:
+        footer = self._sources_footer(has_output=bool(output))
+        if not footer:
+            return output
+        return f"{output}{footer}" if output else footer
+
     def _tool_system_section(self, bindings: list[_ToolBinding]) -> str:
         servers: set[str] = set()
         names: list[str] = []
@@ -177,6 +226,9 @@ class GenericAgent:
                 "Use a tool when the request needs external or current data (for example "
                 "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
                 "you do not have access to these tools.",
+                "Tool results may start with a [Sources] block whose entries have ids like "
+                "[S1]. When you use information from a tool result, cite the matching id "
+                "inline like [S1]. Only cite ids that were shown to you.",
                 "Call tools directly without narrating the call.",
             ]
         )
@@ -288,6 +340,7 @@ class GenericAgent:
         )
 
     async def run(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        self._reset_citations()
         if not self._has_tools():
             return await self._run_plain(messages)
         bindings = await self._catalog()
@@ -311,6 +364,7 @@ class GenericAgent:
             "output": output,
             "status": "ok",
             "usage": response.usage.model_dump() if response.usage else {},
+            "citations": [],
         }
 
     async def _run_with_tools(
@@ -322,12 +376,14 @@ class GenericAgent:
             "litellm.chat", model=self._model(), input=chat_messages
         ) as generation_span:
             output, status = await self._tool_loop(chat_messages, bindings, usage)
+            output = self._append_sources_footer(output)
             generation_span.update(output=output, usage_details=_usage_details(usage))
         return {
             "agent_id": self.card.id,
             "output": output,
             "status": status,
             "usage": usage,
+            "citations": self.citations,
         }
 
     async def _tool_loop(
@@ -441,13 +497,17 @@ class GenericAgent:
             )
             return _tool_message(call_id, f"Tool error: {exc}")
 
+        citations = [] if result.is_error else self._register_citations(result.citations)
         emit_event(
             "tool_execution_completed",
             agent_id=self.card.id,
             **_tool_event_fields(binding),
             status="error" if result.is_error else "ok",
+            sources=[citation.id for citation in citations],
         )
         text = f"ERROR: {result.text}" if result.is_error else result.text
+        if citations:
+            text = attach_sources(text, citations)
         return _tool_message(call_id, text)
 
     async def astream(self, messages: list[dict[str, Any]]):
@@ -467,6 +527,7 @@ class GenericAgent:
         emitted before the first upstream call, so an early failure still yields
         a 502.
         """
+        self._reset_citations()
         if not self._has_tools():
             async for chunk in self._astream_plain(messages):
                 yield chunk
@@ -503,6 +564,10 @@ class GenericAgent:
                 _merge_usage(usage, sink.get("usage"))
                 tool_calls = sink.get("tool_calls") or []
                 if not tool_calls:
+                    footer = self._sources_footer(has_output=bool(output_parts))
+                    if footer:
+                        output_parts.append(footer)
+                        yield _content_chunk(self.card, footer)
                     generation_span.update(
                         output="".join(output_parts), usage_details=_usage_details(usage)
                     )
@@ -548,6 +613,10 @@ class GenericAgent:
             async for content in self._astream_turn(chat_messages, tools=None, sink=sink):
                 output_parts.append(content)
                 yield _content_chunk(self.card, content)
+            footer = self._sources_footer(has_output=bool(output_parts))
+            if footer:
+                output_parts.append(footer)
+                yield _content_chunk(self.card, footer)
             _merge_usage(usage, sink.get("usage"))
             generation_span.update(
                 output="".join(output_parts), usage_details=_usage_details(usage)

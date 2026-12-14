@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 
 import app.services.tracing as tracing
 from app.main import app
+from app.services.citations import Citation
+from app.services.mcp import McpTool, McpToolResult
 
 
 def _completion_response(content: str) -> SimpleNamespace:
@@ -227,3 +229,79 @@ def test_stream_with_tracing_enabled_keeps_context_in_one_scope():
 
     assert response.status_code == 200
     assert response.text.endswith("data: [DONE]\n\n")
+
+
+def test_chat_completion_returns_source_citations():
+    tool_call = SimpleNamespace(
+        id="call-1",
+        type="function",
+        function=SimpleNamespace(
+            name="ragatool__query_collection",
+            arguments='{"collection_name": "infra", "query_text": "pod"}',
+        ),
+    )
+    first = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=None, tool_calls=[tool_call])
+            )
+        ],
+        usage=None,
+    )
+    second = _completion_response("Check the runbook.")
+    responses = [first, second]
+
+    async def create(**kwargs):
+        return responses.pop(0)
+
+    async def list_tools(server):
+        if server.id == "ragatool":
+            return [
+                McpTool(
+                    name="query_collection",
+                    description="Query a collection",
+                    input_schema={
+                        "type": "object",
+                        "properties": {
+                            "collection_name": {"type": "string"},
+                            "query_text": {"type": "string"},
+                        },
+                    },
+                )
+            ]
+        return []
+
+    citation = Citation(
+        server="ragatool",
+        tool="query_collection",
+        document_id="runbook.md_1_3",
+        title="runbook.md",
+        source="runbook.md",
+        metadata={"collection": "infra", "chunk": 3},
+    )
+
+    with (
+        patch("app.main.make_client", return_value=_fake_client(create)),
+        patch("app.agents.generic.resolve_prompt", return_value="test prompt"),
+        patch("app.agents.generic.list_tools_cached", AsyncMock(side_effect=list_tools)),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("chunk body", citations=[citation])),
+        ),
+    ):
+        with TestClient(app) as client:
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "model": "general_assistant",
+                    "messages": [{"role": "user", "content": "pod crash"}],
+                },
+            )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["brass"]["citations"][0]["id"] == "S1"
+    assert body["brass"]["citations"][0]["document_id"] == "runbook.md_1_3"
+    assert "Sources:\n- [S1] runbook.md (collection: infra, chunk: 3)" in (
+        body["choices"][0]["message"]["content"]
+    )

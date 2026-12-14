@@ -35,6 +35,35 @@ class SlowAgent(FakeAgent):
         return await super().run(messages)
 
 
+class CitationAgent(FakeAgent):
+    citations = [
+        {
+            "id": "S1",
+            "server": "ragatool",
+            "tool": "query_collection",
+            "document_id": "doc-1",
+            "title": "doc.md",
+            "source": "doc.md",
+            "url": None,
+            "metadata": {"chunk": 0},
+        }
+    ]
+
+    async def run(self, messages):
+        result = await super().run(messages)
+        result["citations"] = self.citations
+        return result
+
+
+class CitationFactory:
+    def __init__(self) -> None:
+        self.last_bundle = None
+
+    def build(self, card: AgentCard, bundle=None) -> CitationAgent:
+        self.last_bundle = bundle
+        return CitationAgent(card, bundle)
+
+
 class SlowFactory:
     def build(self, card: AgentCard, bundle=None) -> SlowAgent:
         return SlowAgent(card, bundle)
@@ -168,6 +197,45 @@ async def test_graph_resolves_agent_resources_into_bundle():
     assert [server.id for server in factory.last_bundle.mcp] == ["ragatool", "pullini"]
     assert factory.last_bundle.prompt
     assert factory.last_bundle.model
+
+
+async def test_graph_carries_citations_into_state():
+    registry = AgentRegistry.load(get_settings().agents_dir)
+    graph = _graph(registry, CitationFactory())
+    config = {"configurable": {"thread_id": "conv-cites"}}
+
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-cites",
+            "conversation_id": "conv-cites",
+            "messages": [{"role": "user", "content": "hello"}],
+            "explicit_agent_id": "general_assistant",
+        },
+        config=config,
+    )
+
+    assert result["citations"][0]["id"] == "S1"
+    assert result["agent_results"][0]["citations"][0]["document_id"] == "doc-1"
+
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-cites-stream",
+                "conversation_id": "conv-cites-stream",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hello"}],
+                "explicit_agent_id": "general_assistant",
+            },
+            config={"configurable": {"thread_id": "conv-cites-stream"}},
+            stream_mode="custom",
+        )
+    ]
+    assert "".join(c["choices"][0]["delta"]["content"] for c in chunks) == "fake reply"
+    snapshot = await graph.aget_state(
+        {"configurable": {"thread_id": "conv-cites-stream"}}
+    )
+    assert snapshot.values["citations"][0]["document_id"] == "doc-1"
 
 
 async def test_graph_times_out_cleanly():

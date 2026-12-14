@@ -7,7 +7,7 @@ connectors. Authz/auditing stay in the agent/orchestration layer.
 import asyncio
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from mcp import ClientSession
@@ -16,6 +16,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
 from ..registries.mcp_registry import McpServer
+from .citations import Citation, extract_citations
 
 _DISCOVERY_TIMEOUT_SECONDS = 30.0
 _CALL_TIMEOUT_SECONDS = 60.0
@@ -37,6 +38,7 @@ class McpTool:
 class McpToolResult:
     text: str
     is_error: bool = False
+    citations: list[Citation] = field(default_factory=list)
 
 
 _TOOL_CACHE: dict[str, list[McpTool]] = {}
@@ -186,7 +188,12 @@ async def _http_call_tool(
         ):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                return _format_result(await session.call_tool(name, arguments))
+                return _format_result(
+                    await session.call_tool(name, arguments),
+                    server_id=server.id,
+                    tool_name=name,
+                    arguments=arguments,
+                )
 
 
 async def _sse_call_tool(
@@ -200,7 +207,12 @@ async def _sse_call_tool(
     ):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            return _format_result(await session.call_tool(name, arguments))
+            return _format_result(
+                await session.call_tool(name, arguments),
+                server_id=server.id,
+                tool_name=name,
+                arguments=arguments,
+            )
 
 
 async def _stdio_call_tool(
@@ -216,7 +228,12 @@ async def _stdio_call_tool(
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            return _format_result(await session.call_tool(name, arguments))
+            return _format_result(
+                await session.call_tool(name, arguments),
+                server_id=server.id,
+                tool_name=name,
+                arguments=arguments,
+            )
 
 
 def _to_tools(result: Any) -> list[McpTool]:
@@ -230,7 +247,13 @@ def _to_tools(result: Any) -> list[McpTool]:
     ]
 
 
-def _format_result(result: Any) -> McpToolResult:
+def _format_result(
+    result: Any,
+    *,
+    server_id: str = "",
+    tool_name: str = "",
+    arguments: dict[str, Any] | None = None,
+) -> McpToolResult:
     parts: list[str] = []
     for block in result.content or []:
         text = getattr(block, "text", None)
@@ -241,10 +264,21 @@ def _format_result(result: Any) -> McpToolResult:
         mime = getattr(block, "mime_type", None) or getattr(block, "mimeType", None)
         detail = f"{kind}, {mime}" if mime else str(kind)
         parts.append(f"[{detail} content omitted]")
-    if not parts and getattr(result, "structured_content", None):
-        parts.append(json.dumps(result.structured_content, default=str))
-    text = "\n".join(part for part in parts if part)
+    structured = getattr(result, "structured_content", None)
+    if structured is None:
+        structured = getattr(result, "structuredContent", None)
+    if not parts and structured is not None:
+        parts.append(json.dumps(structured, default=str))
+    raw_text = "\n".join(part for part in parts if part)
+    citations = extract_citations(
+        server_id,
+        tool_name,
+        arguments,
+        text=raw_text,
+        structured=structured,
+    )
+    text = raw_text
     if len(text) > _MAX_RESULT_CHARS:
         over = len(text) - _MAX_RESULT_CHARS
         text = f"{text[:_MAX_RESULT_CHARS]}\n... [truncated {over} chars]"
-    return McpToolResult(text=text, is_error=bool(result.is_error))
+    return McpToolResult(text=text, is_error=bool(result.is_error), citations=citations)

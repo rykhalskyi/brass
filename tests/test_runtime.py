@@ -8,6 +8,8 @@ from app.agents.runtime import run_agent
 
 
 class OkAgent:
+    citations = [{"id": "S1", "document_id": "doc-1"}]
+
     async def run(self, messages):
         return {
             "agent_id": "a",
@@ -20,6 +22,20 @@ class OkAgent:
         for token in ("he", "llo"):
             yield {"choices": [{"index": 0, "delta": {"content": token}}]}
         yield {"choices": [], "usage": {"prompt_tokens": 2, "completion_tokens": 2}}
+
+
+class SlowCitationsAgent:
+    citations = [{"id": "S1", "server": "ragatool", "tool": "query_collection",
+                  "document_id": "doc-1", "title": "doc.md", "source": "doc.md",
+                  "url": None, "metadata": {}}]
+
+    async def run(self, messages):
+        await asyncio.sleep(1)
+        return {"agent_id": "a", "output": "late", "status": "ok", "usage": {}}
+
+    async def astream_chunks(self, messages):
+        await asyncio.sleep(1)
+        yield {"choices": []}
 
 
 class SlowAgent:
@@ -82,6 +98,7 @@ async def test_streaming_forwards_chunks_and_collects_usage():
     assert "".join(c["choices"][0]["delta"]["content"] for c in chunks[:-1]) == "hello"
     assert result["output"] == "hello"
     assert result["usage"] == {"prompt_tokens": 2, "completion_tokens": 2}
+    assert result["citations"] == [{"id": "S1", "document_id": "doc-1"}]
 
 
 async def test_streaming_timeout_emits_terminal_chunk():
@@ -123,3 +140,16 @@ async def test_error_emits_agent_failed_and_reraises():
 
     assert events[0] == ("agent_started", None)
     assert events[-1] == ("agent_failed", "error")
+
+
+async def test_streaming_timeout_emits_best_effort_sources_footer():
+    card = AgentCard(id="a", name="A", execution={"timeout_seconds": 0})
+    chunks: list[dict] = []
+
+    result = await run_agent(card, SlowCitationsAgent(), [], on_chunk=chunks.append)
+
+    assert result["status"] == "timeout"
+    assert result["citations"][0]["id"] == "S1"
+    assert "Sources:\n- [S1] doc.md" in result["output"]
+    assert chunks[0]["choices"][0]["delta"]["content"].startswith("Sources:\n- [S1]")
+    assert chunks[1]["choices"][0]["finish_reason"] == "length"
