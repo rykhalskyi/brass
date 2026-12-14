@@ -227,14 +227,44 @@ async def test_context_budget_counts_tool_call_arguments_and_trims_oldest_first(
     fitted = agent._fit_context(messages, bindings)
     assert "_truncated" in fitted[2]["tool_calls"][0]["function"]["arguments"]
     assert fitted[-1]["content"] == "LATEST"
-    budget = max(1000, (600 - 100 - 100) * 4) - len(
-        json.dumps(agent._tool_schemas(bindings))
-    )
+    budget = max(1000, (600 - 100 - 100) * 4)
     estimated = sum(
         len(json.dumps(message, default=str, ensure_ascii=False)) + 4
         for message in fitted
     )
     assert estimated <= budget
+
+
+@pytest.mark.asyncio
+async def test_context_budget_preserves_latest_tool_result_over_soft_budget():
+    from app.agents.generic import _ToolBinding
+
+    card = AgentCard(
+        id="local",
+        name="Local",
+        model={"name": "small", "context_tokens": 600, "max_output_tokens": 100},
+    )
+    bundle = ResourceBundle(agent_id="local", prompt="system", model="small")
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()))
+    agent = GenericAgent(card, client, bundle)
+    bindings = [
+        _ToolBinding(
+            tool=McpTool(
+                name="query_collection",
+                description="x" * 20_000,
+                input_schema={"type": "object", "properties": {}},
+            ),
+            name="ragatool__query_collection",
+        )
+    ]
+    latest = "evidence " * 1000
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "task"},
+        {"role": "tool", "tool_call_id": "call-1", "content": latest},
+    ]
+    fitted = agent._fit_context(messages, bindings)
+    assert fitted[-1]["content"] == latest
 
 
 @pytest.mark.asyncio

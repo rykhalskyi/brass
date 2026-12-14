@@ -212,10 +212,11 @@ class GenericAgent:
         output_tokens = self.card.model.max_output_tokens or min(
             1024, max(256, context_tokens // 4)
         )
+        # Treat the message budget as a soft limit. Tool schemas are counted by
+        # the provider (and may trigger its context fallback), not carved out of
+        # the message budget: subtracting them here collapsed the budget to the
+        # 1000-char floor and truncated the latest tool result.
         budget_chars = max(1000, (context_tokens - output_tokens - 100) * 4)
-        if bindings:
-            tool_chars = len(json.dumps(self._tool_schemas(bindings)))
-            budget_chars = max(1000, budget_chars - tool_chars)
 
         truncation_marker = "\n...[truncated]"
 
@@ -246,14 +247,6 @@ class GenericAgent:
                 fitted[index]["content"] = (
                     "[older tool result elided to fit context; re-read or re-run if needed]"
                 )
-        if size(fitted) > budget_chars:
-            last_user = 0
-            for index, message in enumerate(fitted):
-                if message.get("role") == "user":
-                    last_user = index
-            keep_system = 1 if fitted and fitted[0].get("role") == "system" else 0
-            if last_user > keep_system:
-                fitted = fitted[:keep_system] + fitted[last_user:]
 
         def shrink_index(index: int, overflow: int) -> int:
             message = fitted[index]
@@ -303,16 +296,15 @@ class GenericAgent:
                 ),
                 default=-1,
             )
+            # Preserve the latest user message and latest tool result: they are
+            # the evidence the model needs to answer. If they alone exceed the
+            # soft budget, let the provider use its wider context fallback.
             protected = {last_user, last_tool}
             for index in range(len(fitted)):
                 if overflow <= 0:
                     break
                 if index in protected:
                     continue
-                overflow = shrink_index(index, overflow)
-            for index in range(len(fitted)):
-                if overflow <= 0:
-                    break
                 overflow = shrink_index(index, overflow)
         emit_event(
             "context_compacted",
