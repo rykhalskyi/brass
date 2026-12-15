@@ -180,20 +180,29 @@ overrides `SANDBOX_BACKEND=kubernetes`, `SANDBOX_NAMESPACE`, `SANDBOX_IMAGE`,
 The image does **not** contain the agent or LLM credentials. It only needs:
 
 - Python 3 to run `sandbox_runner.py`;
-- `git` (and `ca-certificates`);
+- `git`, `curl` (and `ca-certificates`);
+- pinned GitHub CLI (`gh`) for branches/PRs/reviews with the injected `GH_TOKEN`;
 - shell/coreutils for `exec`;
 - whatever language/build/test toolchains the repo needs (`pytest`, compilers,
-  Node, `gh`/`curl` if the agent pushes/PRs/reviews on GitHub);
+  Node);
 - a non-root user matching the Pod security context (UID `10001`).
 
-The shipped minimum definition is `Dockerfile.sandbox`:
+The shipped minimum definition is `Dockerfile.sandbox` (downloads a pinned `gh`
+release `.deb`, verifies its SHA-256, and checks `gh --version` at build time):
 
 ```dockerfile
 FROM python:3.12-slim
+ARG GH_VERSION=2.104.0
+ARG GH_LINUX_AMD64_SHA256=f90d578cbc4c3b067dfc4a1a540cef41faef64eebfb280b548ab32455977a21f
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
+    && apt-get install -y --no-install-recommends git ca-certificates curl \
+    && curl -fsSL -o /tmp/gh.deb \
+       "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.deb" \
+    && echo "${GH_LINUX_AMD64_SHA256}  /tmp/gh.deb" | sha256sum -c - \
+    && apt-get install -y --no-install-recommends /tmp/gh.deb \
+    && rm -f /tmp/gh.deb \
+    && rm -rf /var/lib/apt/lists/* && gh --version \
     && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin sandbox
 COPY app/sandbox_runner.py /sandbox_runner.py
 USER sandbox

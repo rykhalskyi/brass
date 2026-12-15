@@ -147,6 +147,19 @@ reference the Secret by name/key. Brass never sees or logs the value.
    - Update `wiki/pages/workflows-and-sandboxes.md` implementation gap and
      operational checklist with the concrete v1 flow, Secret names/keys, bot
      token scopes, rotation and revocation steps.
+8. **Sandbox image tooling (`Dockerfile.sandbox`)**
+   - Install a pinned **GitHub CLI (`gh`)** in the sandbox image (official
+     GitHub CLI apt repo or pinned release `.deb` with checksum), since the
+     image currently ships only `git` and `ca-certificates`. `gh` reads
+     `GH_TOKEN`/`GITHUB_TOKEN` from the profile `secret_env`; no token belongs
+     in image layers or command arguments.
+   - Add a build-time `gh --version` sanity check in `Dockerfile.sandbox` /
+     `build-sandbox-image.yml`; keep the image free of credentials.
+   - Rebuild and pin the sandbox image (`SANDBOX_IMAGE` in homelab
+     `brass-config`).
+   - Verify via `sandbox__exec`: `gh auth status`, `gh pr create`,
+     `gh pr view --comments`, `gh pr review` work with the injected token and
+     none of those commands leak the token into returned output.
 
 ### Phase 1 acceptance
 
@@ -155,7 +168,11 @@ reference the Secret by name/key. Brass never sees or logs the value.
 - [x] Invalid/oversized/over-privileged profiles fail closed; local/docker
       reject secret refs.
 - [x] Developer and reviewer profiles use least-privilege tokens and bot git
-      identity; sandbox can `git clone`, push, open PR and post review comments.
+      identity; sandbox can `git clone` and push.
+- [x] Sandbox image definition ships pinned `gh` CLI (checksum verified +
+      `gh --version` build check).
+- [ ] Sandbox image rebuilt/pinned and `gh` PR/review commands verified with
+      the injected token.
 - [x] Existing sandbox tests plus new secret/config/manifest tests pass;
       `uv run pytest -q && uv run ruff check . && uv run mypy app` green.
 
@@ -231,6 +248,8 @@ the workflow run and role.
 - `app/services/github_credentials.py` — new broker (v2).
 - `app/security/audit.py` — credential lifecycle events (v2, metadata only).
 - `config/sandbox.yaml` — reference-only `github-dev` / `github-review` profiles.
+- `Dockerfile.sandbox` / `.github/workflows/build-sandbox-image.yml` — install
+  and validate `gh` CLI; rebuild/pin sandbox image.
 - `config/security.yaml` — approval/policy entries if credential-minting tools or
   workflow steps need gating.
 - `tests/test_sandbox.py`, `tests/test_sandbox_runner.py`, new
