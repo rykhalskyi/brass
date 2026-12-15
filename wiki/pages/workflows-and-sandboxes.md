@@ -253,7 +253,7 @@ flowchart TD
 | Reviewer writes PR review comments | Yes via `gh pr review` / `gh api` in sandbox; or local review notes file |
 | Developer reads reviewer remarks | Yes via `gh pr view --comments` / `gh api` (or a note/artifact in workflow state) |
 | **Repeat until happy loop** | **Needs bounded-loop support** — v1 workflow graphs must be acyclic. Today duplicate nodes for finite rounds; add loop/back-edge + max-steps support for unbounded until-happy |
-| Secret injection for GitHub tokens | Follow-up: profile `env` exists but Kubernetes Secret refs/token brokering for sandboxes are not wired yet. Do not put tokens in `config/sandbox.yaml`; user merges manually — agents should never merge |
+| Secret injection for GitHub tokens | **v1 implemented:** profiles reference Kubernetes Secret keys via `secret_env`; `github-dev` / `github-review` profiles inject `GH_TOKEN`/`GITHUB_TOKEN` from `brass-sandbox-github` on the Kubernetes backend. Per-run GitHub App token brokering remains the v2 follow-up. Never put tokens in `config/sandbox.yaml`; user merges manually — agents should never merge |
 
 ### Flow configuration — v1-compatible finite version
 
@@ -402,14 +402,20 @@ With separate developer/reviewer identities the reviewer cannot push code even
 if a prompt is ignored; with a single bot, enforce separation via prompts and
 policy and keep the token unprivileged.
 
-### Current implementation gap
+### Current implementation state
 
-- `config/sandbox.yaml` profiles support static `env`, but **Kubernetes Secret
-  injection / token brokering for sandbox Pods is not implemented yet**. Do not
-  put PATs or tokens in YAML, prompts, logs or checkpoints.
-- The follow-up is to inject a per-run token from a Kubernetes Secret (or minted
-  GitHub App token) into the sandbox Pod / credential helper, ideally scoped per
-  role/profile.
+- **v1 implemented (Kubernetes Secret refs):** `config/sandbox.yaml` has
+  `allowed_secrets: [brass-sandbox-github]` and `github-dev` / `github-review`
+  profiles with `secret_env` maps. Brass turns those into Pod `secretKeyRef`
+  entries (never plain values) and the runner redacts configured secret env
+  values (single- and multi-line, length >= 4 chars) from returned exec/file/
+  grep/list output. Values shorter than 4 chars are not redacted by design to
+  avoid mangling ordinary output.
+- Store the bot PAT in the SOPS-managed `brass-sandbox-github` Secret in
+  namespace `brass-sandboxes` (`developer-token`, optional `reviewer-token`);
+  never put PATs or tokens in YAML, prompts, logs or checkpoints.
+- **v2 follow-up:** per-run GitHub App installation tokens minted by Brass,
+  ephemeral per-run Secrets with cleanup, and role-scoped approval/policy.
 - Treat code running in the sandbox as untrusted: it can technically read token
   material available to it. The protections are least privilege, short TTL, no
   merge/admin rights, branch protection and an auditable bot identity — not
@@ -441,7 +447,8 @@ env:
   ServiceAccount applied; `SANDBOX_BACKEND=kubernetes` in `brass-config`.
 - Pin `SANDBOX_IMAGE` to the built runner digest.
 - Set `network: true` on profiles that need `git clone`/`pip install`/GitHub API.
-- Add scoped repo/GitHub credentials via proper secret injection when that
-  follow-up lands; never hardcode tokens in YAML.
+- Put the bot PAT in the SOPS-managed `brass-sandbox-github` Secret in
+  `brass-sandboxes` and allow-list it via `allowed_secrets`; never hardcode
+  tokens in YAML. GitHub App per-run token brokering is the v2 follow-up.
 - Keep `max_steps`/`timeout_seconds` bounded and rely on per-command timeouts and
   output caps.

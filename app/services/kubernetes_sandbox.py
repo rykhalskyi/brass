@@ -57,7 +57,7 @@ def build_pod_manifest(
     config: SandboxConfig,
 ) -> dict[str, Any]:
     name = f"brass-sbx-{session_id}"
-    env = [
+    env: list[dict[str, Any]] = [
         {"name": "BRASS_SANDBOX_TOKEN", "value": token},
         {"name": "SANDBOX_WORKDIR", "value": profile.workdir},
         {"name": "SANDBOX_PORT", "value": str(config.runner_port)},
@@ -67,6 +67,26 @@ def build_pod_manifest(
         {"name": "SANDBOX_MAX_PATCH_CHARS", "value": str(profile.max_patch_chars)},
     ]
     env.extend({"name": key, "value": value} for key, value in profile.env.items())
+    for var, ref in profile.secret_env.items():
+        env.append(
+            {
+                "name": var,
+                "valueFrom": {
+                    "secretKeyRef": {
+                        "name": ref.secret,
+                        "key": ref.key,
+                        "optional": False,
+                    }
+                },
+            }
+        )
+    if profile.secret_env:
+        env.append(
+            {
+                "name": "SANDBOX_REDACT_ENV",
+                "value": ",".join(sorted(profile.secret_env)),
+            }
+        )
     labels = {
         "app": "brass-sandbox",
         "brass-session": session_id,

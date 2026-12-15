@@ -10,6 +10,10 @@ namespace: brass-sandboxes
 runner_port: 8080
 startup_timeout_seconds: 60
 default_profile: default
+# Kubernetes Secrets (in the sandbox namespace) that profiles may reference via
+# secret_env. Empty = no sandbox secrets allowed. Values never live in YAML.
+allowed_secrets:
+  - brass-sandbox-github
 profiles:
   default:
     image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
@@ -46,6 +50,56 @@ profiles:
     max_file_chars: 30000
     max_patch_chars: 100000
     network: false
+    cpu_request: 100m
+    cpu_limit: "1"
+    memory_request: 128Mi
+    memory_limit: 512Mi
+  github-dev:
+    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
+    workdir: /workspace
+    timeout_seconds: 60
+    session_timeout_seconds: 1800
+    max_output_chars: 12000
+    max_file_chars: 30000
+    max_patch_chars: 100000
+    network: true
+    env:
+      GIT_AUTHOR_NAME: brass-factory-bot
+      GIT_COMMITTER_NAME: brass-factory-bot
+      GIT_AUTHOR_EMAIL: brass-factory-bot@users.noreply.github.com
+      GIT_COMMITTER_EMAIL: brass-factory-bot@users.noreply.github.com
+    secret_env:
+      GH_TOKEN:
+        secret: brass-sandbox-github
+        key: developer-token
+      GITHUB_TOKEN:
+        secret: brass-sandbox-github
+        key: developer-token
+    cpu_request: 250m
+    cpu_limit: "2"
+    memory_request: 256Mi
+    memory_limit: 1Gi
+  github-review:
+    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
+    workdir: /workspace
+    timeout_seconds: 30
+    session_timeout_seconds: 900
+    max_output_chars: 12000
+    max_file_chars: 30000
+    max_patch_chars: 100000
+    network: true
+    env:
+      GIT_AUTHOR_NAME: brass-factory-bot
+      GIT_COMMITTER_NAME: brass-factory-bot
+      GIT_AUTHOR_EMAIL: brass-factory-bot@users.noreply.github.com
+      GIT_COMMITTER_EMAIL: brass-factory-bot@users.noreply.github.com
+    secret_env:
+      GH_TOKEN:
+        secret: brass-sandbox-github
+        key: reviewer-token
+      GITHUB_TOKEN:
+        secret: brass-sandbox-github
+        key: reviewer-token
     cpu_request: 100m
     cpu_limit: "1"
     memory_request: 128Mi

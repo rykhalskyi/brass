@@ -11,7 +11,12 @@ from app.services.kubernetes_sandbox import (
     KubernetesSandboxSession,
     build_pod_manifest,
 )
-from app.services.sandbox import SandboxConfig, SandboxError, SandboxProfile
+from app.services.sandbox import (
+    SandboxConfig,
+    SandboxError,
+    SandboxManager,
+    SandboxProfile,
+)
 
 
 def _configure(monkeypatch, root: Path):
@@ -60,6 +65,40 @@ def test_runner_timeout_and_git_patch(tmp_path, monkeypatch):
     sandbox_runner.write_file("README.md", "two\n")
     patch = sandbox_runner.extract_patch()
     assert "-one" in patch and "+two" in patch
+
+
+def test_runner_redacts_configured_secret_env(tmp_path, monkeypatch):
+    _configure(monkeypatch, tmp_path)
+    token = "ghp_verysecretvalue12345"
+    monkeypatch.setenv("GH_TOKEN", token)
+    monkeypatch.setenv("SANDBOX_REDACT_ENV", "GH_TOKEN")
+
+    result = sandbox_runner.exec_command('printf "%s" "$GH_TOKEN"')
+    assert result["stdout"] == "[redacted]"
+
+    sandbox_runner.write_file("note.txt", f"token={token}\n")
+    assert token not in sandbox_runner.read_file("note.txt")
+    assert "[redacted]" in sandbox_runner.read_file("note.txt")
+    assert token not in sandbox_runner.grep("token", path="note.txt")
+
+    monkeypatch.setenv("SANDBOX_MAX_OUTPUT_CHARS", "10")
+    partial = sandbox_runner.exec_command('printf "123456789%s" "$GH_TOKEN"')
+    assert "ghp_" not in partial["stdout"]
+    assert "ghp_" not in partial["stderr"]
+
+    multiline = "line-one-secret\nline-two-secret"
+    monkeypatch.setenv("MULTI_SECRET", multiline)
+    monkeypatch.setenv("SANDBOX_REDACT_ENV", "GH_TOKEN,MULTI_SECRET")
+    sandbox_runner.write_file("multi.txt", f"before\n{multiline}\nafter\n")
+    content = sandbox_runner.read_file("multi.txt")
+    assert "line-one-secret" not in content
+    assert "line-two-secret" not in content
+    assert "[redacted]" in content
+    assert sandbox_runner.grep("secret", path="multi.txt") == "(no matches)"
+
+    sandbox_runner.write_file(token, "x")
+    assert token not in sandbox_runner.list_dir(".")
+    assert token not in sandbox_runner.write_file(token, "x")
 
 
 def test_runner_http_auth_and_endpoints(tmp_path, monkeypatch):
@@ -114,6 +153,121 @@ def test_sandbox_config_overrides_and_validation():
     )
     with pytest.raises(ValueError):
         SandboxConfig().with_overrides(backend="invalid")
+
+
+def test_sandbox_secret_env_validation_and_config():
+    config = SandboxConfig.load(
+        Path(__file__).resolve().parents[1] / "config" / "sandbox.yaml"
+    )
+    profile = config.profile("github-dev")
+    assert profile.network is True
+    assert profile.secret_env["GH_TOKEN"].secret == "brass-sandbox-github"
+    assert profile.secret_env["GH_TOKEN"].key == "developer-token"
+    assert config.profile("github-review").secret_env["GH_TOKEN"].key == "reviewer-token"
+
+    with pytest.raises(ValueError, match="allowed_secrets"):
+        SandboxConfig(
+            allowed_secrets=[],
+            profiles={
+                "p": {
+                    "network": True,
+                    "secret_env": {"GH_TOKEN": {"secret": "s", "key": "k"}},
+                }
+            },
+        )
+    with pytest.raises(ValueError, match="network"):
+        SandboxConfig(
+            allowed_secrets=["s"],
+            profiles={
+                "p": {
+                    "network": False,
+                    "secret_env": {"GH_TOKEN": {"secret": "s", "key": "k"}},
+                }
+            },
+        )
+    with pytest.raises(ValueError, match="both env and secret_env"):
+        SandboxConfig(
+            allowed_secrets=["s"],
+            profiles={
+                "p": {
+                    "network": True,
+                    "env": {"GH_TOKEN": "plain"},
+                    "secret_env": {"GH_TOKEN": {"secret": "s", "key": "k"}},
+                }
+            },
+        )
+    with pytest.raises(ValueError, match="invalid secret env var"):
+        SandboxProfile(
+            network=True,
+            secret_env={"bad-name": {"secret": "s", "key": "k"}},
+        )
+    with pytest.raises(ValueError, match="reserved"):
+        SandboxProfile(
+            network=True,
+            secret_env={"SANDBOX_FOO": {"secret": "s", "key": "k"}},
+        )
+    with pytest.raises(ValueError, match="Kubernetes Secret name"):
+        SandboxProfile(
+            network=True,
+            secret_env={"GH_TOKEN": {"secret": "Bad_Name", "key": "k"}},
+        )
+    for bad_name in ("a..b", "-bad", "bad-", "x" * 64):
+        with pytest.raises(ValueError, match="Kubernetes Secret name"):
+            SandboxProfile(
+                network=True,
+                secret_env={"GH_TOKEN": {"secret": bad_name, "key": "k"}},
+            )
+        with pytest.raises(ValueError, match="allowed secret"):
+            SandboxConfig(allowed_secrets=[bad_name])
+    with pytest.raises(ValueError, match="reserved env var"):
+        SandboxProfile(env={"SANDBOX_REDACT_ENV": "GH_TOKEN"})
+    with pytest.raises(ValueError, match="reserved env var"):
+        SandboxProfile(env={"BRASS_SANDBOX_TOKEN": "x"})
+
+
+async def test_sandbox_secret_env_requires_kubernetes_backend():
+    config = SandboxConfig(
+        backend="local",
+        allow_local_backend=True,
+        allowed_secrets=["brass-sandbox-github"],
+        profiles={
+            "github-dev": {
+                "network": True,
+                "secret_env": {
+                    "GH_TOKEN": {"secret": "brass-sandbox-github", "key": "developer-token"}
+                },
+            }
+        },
+    )
+    with pytest.raises(SandboxError, match="kubernetes"):
+        await SandboxManager(config).open("github-dev")
+
+
+def test_pod_manifest_secret_refs_and_no_secret_values():
+    config = SandboxConfig(
+        namespace="brass-sandboxes",
+        allowed_secrets=["brass-sandbox-github"],
+    )
+    profile = SandboxProfile(
+        network=True,
+        secret_env={
+            "GH_TOKEN": {"secret": "brass-sandbox-github", "key": "developer-token"},
+            "GITHUB_TOKEN": {"secret": "brass-sandbox-github", "key": "developer-token"},
+        },
+    )
+    manifest = build_pod_manifest(
+        session_id="secrets", profile=profile, token="tok", config=config
+    )
+    container = manifest["spec"]["containers"][0]
+    env = {item["name"]: item for item in container["env"]}
+    assert env["GH_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": "brass-sandbox-github",
+        "key": "developer-token",
+        "optional": False,
+    }
+    assert "value" not in env["GH_TOKEN"]
+    assert env["SANDBOX_REDACT_ENV"]["value"] == "GH_TOKEN,GITHUB_TOKEN"
+    assert "secret-token-value" not in str(manifest)
 
 
 def test_pod_manifest_security_and_workspace():

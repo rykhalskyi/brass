@@ -149,6 +149,34 @@ def _child_env() -> dict[str, str]:
     return env
 
 
+_MIN_REDACT_CHARS = 4
+
+
+def _secret_values() -> list[str]:
+    names = [
+        name.strip()
+        for name in os.environ.get("SANDBOX_REDACT_ENV", "").split(",")
+        if name.strip()
+    ]
+    values: list[str] = []
+    for name in names:
+        value = os.environ.get(name, "")
+        # Short values are skipped to avoid mangling ordinary output.
+        if len(value) >= _MIN_REDACT_CHARS and value not in values:
+            values.append(value)
+    return sorted(values, key=len, reverse=True)
+
+
+def _redaction_headroom() -> int:
+    return max((len(value) for value in _secret_values()), default=0) + 16
+
+
+def redact(text: str) -> str:
+    for value in _secret_values():
+        text = text.replace(value, "[redacted]")
+    return text
+
+
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -168,7 +196,9 @@ def _run_process(
     max_chars: int | None = None,
 ) -> dict[str, Any]:
     limit = max_chars or max_output_chars()
-    cap = max(1, int(limit)) * 4 + 4
+    # Buffer extra chars beyond the output limit so a secret straddling the
+    # truncation point is still fully present before redaction.
+    cap = (max(1, int(limit)) + _redaction_headroom()) * 4 + 4
     timeout = max(1, min(int(timeout_seconds), 600))
     started = time.perf_counter()
     proc = subprocess.Popen(
@@ -249,8 +279,8 @@ def _run_process(
             "truncated": False,
             "duration_ms": (time.perf_counter() - started) * 1000,
         }
-    stdout_text = bytes(out).decode(errors="replace")
-    stderr_text = bytes(err).decode(errors="replace")
+    stdout_text = redact(bytes(out).decode(errors="replace"))
+    stderr_text = redact(bytes(err).decode(errors="replace"))
     stdout_text, truncated_out = truncate(stdout_text, limit)
     stderr_text, truncated_err = truncate(stderr_text, limit)
     return {
@@ -265,11 +295,11 @@ def _run_process(
 
 def _read_line_range(
     path: Path, *, offset: int, limit: int, max_chars: int
-) -> tuple[list[str], bool]:
+) -> tuple[list[tuple[int, str]], bool]:
     start = max(0, offset - 1)
-    max_line_bytes = max(1024, max_chars * 4)
+    max_line_bytes = max(1024, max_chars * 4) + _redaction_headroom() * 4
     max_scan_bytes = max(8_000_000, max_chars * 256)
-    selected: list[str] = []
+    selected: list[tuple[int, str]] = []
     more = False
     line_no = 0
     scanned = 0
@@ -292,7 +322,7 @@ def _read_line_range(
             text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             index = line_no - 1
             if start <= index < start + limit:
-                selected.append(f"{line_no}: {text}")
+                selected.append((line_no, text))
             elif index >= start + limit:
                 more = True
                 break
@@ -344,11 +374,19 @@ def read_file(
     selected, more = _read_line_range(
         target, offset=offset, limit=limit, max_chars=max_file_chars()
     )
-    rendered = "\n".join(selected)
+    raw = "\n".join(text for _, text in selected)
+    redacted = redact(raw)
+    redacted_lines = redacted.split("\n") if selected else []
+    first_line = selected[0][0] if selected else offset
+    rendered = "\n".join(
+        f"{first_line + index}: {text}"
+        for index, text in enumerate(redacted_lines)
+    )
     if not rendered:
         rendered = "(no lines)"
     if more:
         rendered += f"\n... [more lines; use offset={offset + len(selected)}]"
+    rendered = redact(rendered)
     rendered, _ = truncate(rendered, max_file_chars())
     return rendered
 
@@ -366,7 +404,7 @@ def write_file(path: str, content: str, *, root: Path | None = None) -> str:
     if not target.parent.resolve().is_relative_to(root):
         raise RunnerError(f"path {path!r} escapes the workspace")
     target.write_text(content)
-    return f"Wrote {len(content.encode())} bytes to {relative_path(target, root)}"
+    return redact(f"Wrote {len(content.encode())} bytes to {relative_path(target, root)}")
 
 
 def apply_patch(patch: str, *, root: Path | None = None) -> dict[str, Any]:
@@ -391,7 +429,10 @@ def list_dir(path: str = ".", *, root: Path | None = None) -> str:
     if not target.is_dir():
         raise RunnerError(f"directory not found: {path}")
     entries = sorted(target.iterdir(), key=lambda item: item.name)
-    lines = [f"{entry.name}/" if entry.is_dir() else entry.name for entry in entries]
+    lines = [
+        redact(f"{entry.name}/") if entry.is_dir() else redact(entry.name)
+        for entry in entries
+    ]
     if len(lines) > 500:
         lines = [*lines[:500], f"... [{len(lines) - 500} more entries]"]
     return "\n".join(lines) if lines else "(empty directory)"
@@ -447,13 +488,14 @@ def grep(
         try:
             if file_path.is_symlink() or not file_path.is_file():
                 continue
-            lines = file_path.read_text(errors="replace").splitlines()
+            lines = redact(file_path.read_text(errors="replace")).splitlines()
         except OSError:
             continue
         for number, line in enumerate(lines, start=1):
             if regex.search(line[:10_000]):
-                relative = file_path.relative_to(root).as_posix()
-                hits.append(f"{relative}:{number}:{line[:240]}")
+                relative = redact(file_path.relative_to(root).as_posix())
+                hit = redact(f"{relative}:{number}:{line}")
+                hits.append(hit[:240])
                 if len(hits) >= max_hits:
                     break
         if len(hits) >= max_hits:
@@ -462,7 +504,7 @@ def grep(
         return "(no matches)"
     if len(hits) == max_hits:
         hits.append(f"... [capped at {max_hits} matches]")
-    return "\n".join(hits)
+    return redact("\n".join(hits))
 
 
 def git_status(*, root: Path | None = None) -> dict[str, Any]:
