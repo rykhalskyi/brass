@@ -28,7 +28,11 @@ from ..security.approval import Approver
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_security_event
-from ..services.citations import citation_from_dict, format_sources_footer
+from ..services.citations import (
+    citation_from_dict,
+    citations_requested,
+    format_sources_footer,
+)
 from ..services.sandbox import SandboxManager
 from ..services.tracing import span
 from .expressions import ExpressionError
@@ -734,11 +738,22 @@ def build_graph(
                 )
             else:
                 final = ""
-        footer = format_sources_footer(
-            [citation_from_dict(citation) for citation in citations]
+        workflow_card = workflows.get(workflow_id)
+        node_cards = (
+            [registry.get(agent_id) for agent_id in workflow_agent_ids(workflow_card)]
+            if workflow_card is not None
+            else []
         )
-        if footer:
-            final = f"{final}{footer}" if final else footer.lstrip("\n")
+        citations_on = citations_requested(state.get("messages") or []) or any(
+            card is not None and card.execution.citations != "off"
+            for card in node_cards
+        )
+        if citations_on:
+            footer = format_sources_footer(
+                [citation_from_dict(citation) for citation in citations]
+            )
+            if footer:
+                final = f"{final}{footer}" if final else footer.lstrip("\n")
         if state.get("stream"):
             writer = _stream_writer()
             for chunk in _workflow_chunks(

@@ -9,12 +9,51 @@ a deterministic footer for the final answer.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
 # Keep provenance compact for the local 4K-context model.
 MAX_CITATIONS_PER_RESULT = 10
 MAX_CITATIONS = 12
+
+_CITATION_REQUEST_RE = re.compile(
+    r"(?i)(?:"
+    r"\bcit(?:e|es|ed|ing|ation|citations?)\b"
+    r"|\b(?:with|include|including|add|show|list|give|provide|need|want)\b"
+    r"[^.\n]{0,40}\b(?:sources?|references?)\b"
+    r"|\b(?:sources?|references?)\s+(?:please|pls)\b"
+    r")"
+)
+
+_WORKFLOW_CONTEXT_PREFIX = "Workflow context from previous steps:"
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text", ""))
+            for part in content
+            if isinstance(part, dict)
+        )
+    return ""
+
+
+def citations_requested(messages: list[dict[str, Any]]) -> bool:
+    """Whether the latest user turn explicitly asks for citations/sources."""
+    for message in reversed(messages):
+        if message.get("role") != "user":
+            continue
+        text = _message_text(message).strip()
+        if not text:
+            continue
+        if text.startswith(_WORKFLOW_CONTEXT_PREFIX):
+            continue
+        return bool(_CITATION_REQUEST_RE.search(text))
+    return False
 
 
 @dataclass(frozen=True)
