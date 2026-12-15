@@ -5,13 +5,14 @@
 ## Overview
 - [project-overview](pages/project-overview.md) — What Brass Section is, its stack, architecture and repo layout.
 - [build-deploy](pages/build-deploy.md) — Build, test, lint, run and deploy commands for the scaffolded application.
+- [approvals](pages/approvals.md) — Approval architecture — current fail-closed webhook seam and policy, its limitations, and a proposed durable in-chat approve/deny flow with buttons and resume.
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 - [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 - [as-built-architecture](pages/as-built-architecture.md) — As-built architecture — what the code actually wires today, distinct from the target design in architecture-diagrams.md.
 - [workflows-and-sandboxes](pages/workflows-and-sandboxes.md) — Practical guide to Brass multi-agent workflows and sandboxed code execution — workflow cards, sandbox lifecycle, tool calls, context handoffs, sandbox image building, and a bug-fix factory example.
 
 ## Specs
-- [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
+- [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
 
 ## Plans
 - [plans/brass-presentation](pages/plans/brass-presentation.md) — Plan for a 30-minute external-team presentation on Brass Section — thesis, slide outline, time budget, two demo storyboards, risks and next steps.

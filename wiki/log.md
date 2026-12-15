@@ -50,3 +50,4 @@
 ## [2026-12-15] implementation | Sandbox GitHub credentials Phase 1: profiles support Kubernetes secretKeyRef via secret_env + allowed_secrets, github-dev/github-review profiles, runner redacts configured secret env, tests; 256 passed
 ## [2026-12-15] plan | Swapped roadmap phases (D-42): Phase 5 = Production readiness & admin control plane (Admin API/DB-backed registries/brassctl/Web UI), Phase 6 = Advanced prompt and history management
 ## [2026-12-15] plan | Inserted A2 persistent registry store prerequisite into admin control-plane plan: authn/authz → DB-backed registry store → Admin API read/write → brassctl → Web UI; renumbered milestones A0–A6
+## [2026-12-15] docs | Added approvals architecture page: current fail-closed webhook seam/policy, limitations, and proposed durable in-chat approve/deny flow with buttons/resume
