@@ -2,7 +2,7 @@
 created: 2026-12-09
 type: spec
 status: proposed
-summary: Single plan for the admin/management side — ordered as authn/authz → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
+summary: Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
 ---
 
 # Admin control plane — single plan
@@ -30,14 +30,18 @@ authentication/authorization are the gate; the operations are the content.
 
 1. **Authentication + authorization** (two layers; §2). *First* — nothing else is
    safe to expose before this.
-2. **Admin API** — the authoritative write path (§3). *Second* — the CLI and UI
-   are clients of it.
-3. **`brassctl`** — thin CLI over the Admin API + offline validate (§5).
-4. **Brass Section Web UI** — separate management app over the same API (§6).
+2. **Persistent registry store** — PostgreSQL-backed agents/MCP/skills/workflows
+   store seeded from YAML/git (§7, A2). *Prerequisite* — the Admin API write path
+   cannot exist while registries are read-only files baked into the image.
+3. **Admin API** — the authoritative read/write path (§3). *Next* — the CLI and
+   UI are clients of it.
+4. **`brassctl`** — thin CLI over the Admin API + offline validate (§5).
+5. **Brass Section Web UI** — separate management app over the same API (§6).
 
 Why this order: `brassctl` and the UI are *clients*; they need a safe API beneath
-them. YAML + git stays the source of truth now; the API becomes the write path
-once registries are DB-backed.
+them, and the API needs a durable registry store. YAML + git stays the source of
+truth until the store lands; after that the API is the writer and git/YAML remain
+seed/export/GitOps.
 
 ## 2. Authorization — two layers
 
@@ -63,24 +67,27 @@ Both layers share one policy vocabulary but apply to different actors: end users
 
 - **Authoritative write path (D-07)**: validate → resolve references → write/enable
   → embed (for agents) → audit. Versioned. **No arbitrary code upload.**
-- **Entities**: agents, MCP servers, skills (later: model aliases); plus
-  registry/status inspection.
+- **Entities**: agents, workflows, MCP servers, skills (later: model aliases);
+  plus registry/status inspection.
 - **Endpoints (sketch)** — names, not final:
   - `GET/POST/PUT/DELETE /api/agents`, `/api/agents/{id}/enable|disable`
+  - `GET/POST/PUT/DELETE /api/workflows`, `.../enable|disable`
   - `GET/POST/PUT/DELETE /api/mcp`, `.../enable|disable`
   - `GET/POST/PUT/DELETE /api/skills`, `.../enable|disable`
   - `GET /api/registries` (read-only inspection)
   - `POST /api/registry/reload`
   - `GET /api/status`
-- **Requires authentication + authorization** (§2.2).
-- **Storage**: YAML in git now (read-only at boot); PostgreSQL when registries
-  are DB-backed — then the API is the writer and git becomes seed/GitOps.
+- **Requires authentication + authorization** (§2.2) and the persistent
+  registry store (A2).
+- **Storage**: YAML in git now (read-only at boot); PostgreSQL-backed registry
+  store is the prerequisite (A2) — the API is then the writer and git/YAML
+  become seed/export/GitOps.
 
 ## 4. "Manage configs" vs "manage Brass itself"
 
 This is the *scope* of operations (the content behind the auth gate):
 
-- **Config CRUD**: create/edit/enable/disable/delete agents, MCP servers, skills.
+- **Config CRUD**: create/edit/enable/disable/delete agents, workflows, MCP servers, skills.
 - **Operational**: registry reload, enable/disable agents (runtime), later
   reconcile/sync.
 - **Inspection (read-only)**: health, registries, routes, traces/evals (later).
@@ -91,7 +98,7 @@ This is the *scope* of operations (the content behind the auth gate):
 
 - Thin client over the Admin API; **offline `validate`** for CI/pre-commit
   (D-08, [`../research/brassctl-cli.md`](../research/brassctl-cli.md)).
-- Commands: `agents|mcp|skills validate|apply|list|get|enable|disable|delete`,
+- Commands: `agents|workflows|mcp|skills validate|apply|list|get|enable|disable|delete`,
   `registry list`, `status`, `config set-endpoint|login`.
 - Authenticates with the admin credential; the API re-validates and is the only
   component that commits state.
@@ -105,40 +112,61 @@ This is the *scope* of operations (the content behind the auth gate):
 
 ## 7. Source of truth & GitOps
 
-- **Now**: YAML in git (`config/agents`, `config/registries`, `config/skills`),
-  loaded at boot; registries are implemented but not yet wired (Phase 2 M1–M3).
-- **Later**: DB-backed registries; the Admin API is authoritative; the file
-  watcher / git remain a declarative path; `brassctl` offline validate in CI.
+- **Now**: YAML in git (`config/agents`, `config/workflows`, `config/registries`,
+  `config/skills`) copied into the Brass image and loaded at boot — so card
+  changes require rebuilding the image.
+- **Prerequisite (A2)**: PostgreSQL-backed registry store (use the existing CNPG
+  database): versioned tables/records for agents, workflows, MCP servers and
+  skills; schema migrations; idempotent import/seed from the current YAML/git
+  files; validation through the existing registry models; atomic reload with
+  last-good on error; rebuild routing index when agents/workflows change. Keep a
+  YAML mode/config switch for local dev/tests.
+- **Then**: the Admin API is authoritative; YAML/git remain seed, export and
+  declarative GitOps paths; `brassctl` offline validate in CI.
 - Always preserve **registration ≠ assignment ≠ authorization** (§11).
 
 ## 8. Milestones
 
 - **A0 — Enforce request identity.** Shared-bearer check + `UserContext` from
-  `X-OpenWebUI-User-*` (D-13). *Acceptance:* unauthenticated calls rejected;
-  identity available in state/traces.
+  `X-OpenWebUI-User-*` (D-13). *Status:* implemented (request path).
+  *Acceptance:* unauthenticated calls rejected; identity available in
+  state/traces.
 - **A1 — Authorization.** Request-time policy (§2.1) + admin RBAC (§2.2).
+  *Status:* request-time policy implemented; admin RBAC pending.
   *Acceptance:* non-admin `/api/*` mutations rejected; per-user agent/tool rules
   enforced; decisions audited.
-- **A2 — Admin API (read).** `GET /api/agents`, `/api/registries`, `/api/status`.
-  *Acceptance:* authenticated viewers can inspect; others 401/403.
-- **A3 — Admin API (write).** Agents/MCP/skills create/edit/enable/disable/delete
-  with validate → resolve → audit. *Acceptance:* invalid refs fail closed;
-  changes versioned and audited; (embed on agent apply).
-- **A4 — `brassctl`.** Thin client + offline validate. *Acceptance:* apply/list/
+- **A2 — Persistent registry store (prerequisite).** PostgreSQL-backed store for
+  agents, workflows, MCP servers and skills, seeded from YAML/git; validation,
+  versioning/audit, atomic reload and routing-index rebuild; YAML mode retained
+  for local/tests. *Acceptance:* Brass boots from and reloads the store without
+  image rebuild; invalid refs fail closed; last-good registry preserved on failed
+  reload; admin edits persist across restarts; migration/seed is repeatable.
+- **A3 — Admin API (read).** `GET /api/agents`, `/api/workflows`,
+  `/api/registries`, `/api/status`. *Acceptance:* authenticated viewers can
+  inspect; others 401/403.
+- **A4 — Admin API (write).** Agents/workflows/MCP/skills
+  create/edit/enable/disable/delete with validate → resolve → persist → audit.
+  *Acceptance:* invalid refs fail closed; changes versioned and audited; agent
+  apply updates embeddings/index; changes take effect without image rebuild.
+- **A5 — `brassctl`.** Thin client + offline validate. *Acceptance:* apply/list/
   enable/disable work against the API; CI validate passes/fails correctly.
-- **A5 — Web UI.** Forms over the API. *Acceptance:* no code upload path; all
+- **A6 — Web UI.** Forms over the API. *Acceptance:* no code upload path; all
   writes go through the authorized API.
 
 ## 9. Non-goals / timing
 
-- **Roadmap phase: Phase 6 — Production readiness** (§15: "Add authentication and
-  authorization" + "Add administrative management capabilities"). Request-time
-  *resource* authorization is Phase 4 ("Implement resource authorization"); this
-  spec covers the control-plane slice.
+- **Roadmap phase: Phase 5 — Production readiness & admin control plane**
+  (D-42; §15: "Add control-plane authentication and authorization" + "Add
+  administrative management capabilities"). Request-time *resource*
+  authorization is Phase 4 ("Implement resource authorization"); this spec covers
+  the control-plane slice.
 - **Not part of Phase 1/2 core.** Admin is its own track, taken after the runtime
   is alive. This resolves the MVP-vs-Phase-6 wording in
   [`../research/agent-registration.md`](../research/agent-registration.md): its
   "MVP" column means *first surface to build within the admin track*, not
   platform Phase 1.
+- **A4 prerequisite:** the persistent registry store (A2) must land before the
+  Admin API read/write (A3/A4) so card/config changes do not require rebuilding
+  the Brass image.
 - No arbitrary code upload; no direct DB/YAML writes from CLI/UI; no admin
   endpoints before A0/A1.
