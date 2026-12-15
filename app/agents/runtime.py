@@ -53,6 +53,15 @@ def _sources_footer(citations: list[Any]) -> str:
     return format_sources_footer(records)
 
 
+def _citations_mode(card: AgentCard, agent: RuntimeAgent) -> str:
+    value = getattr(agent, "citations_mode", None)
+    if callable(value):
+        value = value()
+    if isinstance(value, str):
+        return value
+    return card.execution.citations
+
+
 def _content_chunk(card: AgentCard, content: str) -> dict[str, Any]:
     return {
         "id": f"chatcmpl-{card.id}",
@@ -124,7 +133,7 @@ async def run_agent(
         parts_output = "".join(parts)
         output = parts_output or f"Agent timed out after {timeout}s."
         citations = _agent_citations(agent)
-        footer = "" if card.execution.citations == "off" else _sources_footer(citations)
+        footer = "" if _citations_mode(card, agent) == "off" else _sources_footer(citations)
         footer_chunk = ""
         if footer:
             footer_chunk = footer if parts_output else footer.lstrip("\n")

@@ -6,6 +6,7 @@ from app.services.citations import (
     Citation,
     attach_sources,
     citation_from_dict,
+    citations_requested,
     extract_citations,
     format_sources_block,
     format_sources_footer,
@@ -283,6 +284,30 @@ def test_format_helpers_cap_total_citations():
     footer = format_sources_footer(citations)
     assert len(block.splitlines()) == MAX_CITATIONS + 1
     assert len([line for line in footer.splitlines() if line.startswith("- [S")]) == MAX_CITATIONS
+
+
+def test_citations_requested_detects_explicit_user_ask():
+    assert citations_requested([{"role": "user", "content": "explain pods"}]) is False
+    assert citations_requested([{"role": "user", "content": "explain pods with sources"}]) is True
+    assert citations_requested([{"role": "user", "content": "please cite your sources"}]) is True
+    assert citations_requested(
+        [
+            {"role": "user", "content": "explain pods"},
+            {
+                "role": "user",
+                "content": "Workflow context from previous steps:\n[a]\ncite this",
+            },
+        ]
+    ) is False
+    assert citations_requested(
+        [
+            {"role": "user", "content": "explain pods and show references"},
+            {
+                "role": "user",
+                "content": "Workflow context from previous steps:\n[a]\nok",
+            },
+        ]
+    ) is True
 
 
 def test_citation_from_dict_round_trips():

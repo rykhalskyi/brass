@@ -780,6 +780,34 @@ async def test_citations_off_omits_sources_from_context_and_output():
 
 
 @pytest.mark.asyncio
+async def test_citations_off_turns_on_when_user_asks():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__ping")]),
+            _response(content="Use the runbook [S1]."),
+        ],
+        citations="off",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("chunk body", citations=[_citation()])),
+        ),
+    ):
+        result = await agent.run(
+            [{"role": "user", "content": "pod crash - include sources please"}]
+        )
+
+    tool_message = agent._client.chat.completions.calls[1]["messages"][-1]
+    assert tool_message["content"].startswith("[Sources]\n[S1]")
+    system = agent._client.chat.completions.calls[0]["messages"][0]["content"]
+    assert "cite the matching id inline like [S1]" in system
+    assert "Sources:\n- [S1] runbook.md (chunk: 3)" in result["output"]
+
+
+@pytest.mark.asyncio
 async def test_citations_off_streaming_omits_footer():
     agent = _agent(
         [

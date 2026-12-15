@@ -751,6 +751,63 @@ async def test_workflow_citation_rewrite_and_single_footer():
     assert "[S1] a.md" in final and "[S2] b.md" in final
 
 
+async def test_workflow_citations_off_only_when_user_asks():
+    agents = AgentRegistry(
+        [
+            AgentCard(
+                id="developer",
+                name="Developer",
+                execution={"citations": "off"},
+            ),
+            AgentCard(
+                id="reviewer",
+                name="Reviewer",
+                execution={"citations": "off"},
+            ),
+        ]
+    )
+    citation = {
+        "id": "S1",
+        "server": "ragatool",
+        "tool": "query_collection",
+        "document_id": "doc-a",
+        "title": "a.md",
+        "source": "a.md",
+        "url": None,
+        "metadata": {},
+    }
+    factory = ScriptedFactory(
+        {
+            "developer": {"output": "dev", "citations": [citation]},
+            "reviewer": {"output": "rev", "citations": [citation]},
+        }
+    )
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+
+    off = await graph.ainvoke(
+        {
+            "request_id": "req-off",
+            "conversation_id": "conv-off",
+            "messages": [{"role": "user", "content": "do the task"}],
+            "explicit_workflow_id": "dev_review",
+        },
+        config={"configurable": {"thread_id": "conv-off"}},
+    )
+    assert "Sources:" not in off["final"]
+
+    on = await graph.ainvoke(
+        {
+            "request_id": "req-on",
+            "conversation_id": "conv-on",
+            "messages": [{"role": "user", "content": "do the task with sources"}],
+            "explicit_workflow_id": "dev_review",
+        },
+        config={"configurable": {"thread_id": "conv-on"}},
+    )
+    assert "Sources:\n- [S1] a.md" in on["final"]
+
+
 async def test_workflow_node_authz_denial_is_audited(caplog):
     agents = _agents("developer", "reviewer")
     factory = ScriptedFactory({"developer": "dev", "reviewer": "rev"})

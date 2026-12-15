@@ -36,6 +36,7 @@ from ..services.citations import (
     MAX_CITATIONS_PER_RESULT,
     Citation,
     attach_sources,
+    citations_requested,
     format_sources_footer,
 )
 from ..services.langfuse import resolve_prompt
@@ -175,6 +176,7 @@ class GenericAgent:
         self._loaded_skills: set[str] = set()
         self._citations: list[Citation] = []
         self._citation_ids: dict[tuple[str, str], Citation] = {}
+        self._citations_requested = False
         self._skill_tool_name: str | None = None
         if bundle is not None:
             if skills:
@@ -343,7 +345,14 @@ class GenericAgent:
         return registered
 
     def _citations_mode(self) -> str:
-        return self.card.execution.citations
+        mode = self.card.execution.citations
+        if mode == "off" and self._citations_requested:
+            return "inline"
+        return mode
+
+    @property
+    def citations_mode(self) -> str:
+        return self._citations_mode()
 
     def _sources_footer(self, *, has_output: bool) -> str:
         if self._citations_mode() == "off":
@@ -578,6 +587,7 @@ class GenericAgent:
         )
 
     async def run(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        self._citations_requested = citations_requested(messages)
         self._reset_citations()
         if not self._has_tools():
             return await self._run_plain(messages)
@@ -870,6 +880,7 @@ class GenericAgent:
         emitted before the first upstream call, so an early failure still yields
         a 502.
         """
+        self._citations_requested = citations_requested(messages)
         self._reset_citations()
         if not self._has_tools():
             async for chunk in self._astream_plain(messages):
