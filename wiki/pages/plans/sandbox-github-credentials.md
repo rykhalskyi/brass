@@ -10,6 +10,10 @@ summary: Sandbox GitHub credential injection — Kubernetes Secret references fo
 Status: Phase 1 (Kubernetes Secret refs + bot PAT profiles) implemented
 2026-12-15; Phase 2 (per-run GitHub App token broker) proposed.
 
+Redaction note: returned tool output redacts configured secret env values of
+length >= 4 chars (single- and multi-line) before truncation; shorter values are
+intentionally not redacted to avoid mangling ordinary output.
+
 Related: [`../../decisions.md`](../../decisions.md) D-41;
 [`../workflows-and-sandboxes.md`](../workflows-and-sandboxes.md);
 [`phase-4-5-multiagent-workflows-v1.md`](phase-4-5-multiagent-workflows-v1.md).

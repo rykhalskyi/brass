@@ -40,9 +40,19 @@ class SandboxError(RuntimeError):
 BackendName = Literal["local", "docker", "kubernetes"]
 
 _ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
-_SECRET_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
+_K8S_LABEL_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 _SECRET_KEY_RE = re.compile(r"^[-._a-zA-Z0-9]+$")
 _RESERVED_SECRET_ENV = {"BRASS_SANDBOX_TOKEN", "SANDBOX_REDACT_ENV"}
+
+
+def _valid_k8s_secret_name(value: str) -> bool:
+    if not value or len(value) > 253:
+        return False
+    labels = value.split(".")
+    return all(
+        bool(label) and len(label) <= 63 and _K8S_LABEL_RE.fullmatch(label) is not None
+        for label in labels
+    )
 
 
 class SecretEnvRef(BaseModel):
@@ -54,7 +64,7 @@ class SecretEnvRef(BaseModel):
     @field_validator("secret")
     @classmethod
     def _validate_secret_name(cls, value: str) -> str:
-        if not _SECRET_NAME_RE.fullmatch(value):
+        if not _valid_k8s_secret_name(value):
             raise ValueError(f"invalid Kubernetes Secret name: {value!r}")
         return value
 
@@ -86,6 +96,9 @@ class SandboxProfile(BaseModel):
 
     @model_validator(mode="after")
     def _validate_secret_env(self) -> SandboxProfile:
+        for var in self.env:
+            if var in _RESERVED_SECRET_ENV or var.startswith("SANDBOX_"):
+                raise ValueError(f"reserved env var name: {var!r}")
         for var in self.secret_env:
             if not _ENV_NAME_RE.fullmatch(var):
                 raise ValueError(f"invalid secret env var name: {var!r}")
@@ -120,7 +133,7 @@ class SandboxConfig(BaseModel):
     @classmethod
     def _validate_allowed_secrets(cls, values: list[str]) -> list[str]:
         for value in values:
-            if not _SECRET_NAME_RE.fullmatch(value):
+            if not _valid_k8s_secret_name(value):
                 raise ValueError(f"invalid allowed secret name: {value!r}")
         return values
 

@@ -81,6 +81,25 @@ def test_runner_redacts_configured_secret_env(tmp_path, monkeypatch):
     assert "[redacted]" in sandbox_runner.read_file("note.txt")
     assert token not in sandbox_runner.grep("token", path="note.txt")
 
+    monkeypatch.setenv("SANDBOX_MAX_OUTPUT_CHARS", "10")
+    partial = sandbox_runner.exec_command('printf "123456789%s" "$GH_TOKEN"')
+    assert "ghp_" not in partial["stdout"]
+    assert "ghp_" not in partial["stderr"]
+
+    multiline = "line-one-secret\nline-two-secret"
+    monkeypatch.setenv("MULTI_SECRET", multiline)
+    monkeypatch.setenv("SANDBOX_REDACT_ENV", "GH_TOKEN,MULTI_SECRET")
+    sandbox_runner.write_file("multi.txt", f"before\n{multiline}\nafter\n")
+    content = sandbox_runner.read_file("multi.txt")
+    assert "line-one-secret" not in content
+    assert "line-two-secret" not in content
+    assert "[redacted]" in content
+    assert sandbox_runner.grep("secret", path="multi.txt") == "(no matches)"
+
+    sandbox_runner.write_file(token, "x")
+    assert token not in sandbox_runner.list_dir(".")
+    assert token not in sandbox_runner.write_file(token, "x")
+
 
 def test_runner_http_auth_and_endpoints(tmp_path, monkeypatch):
     _configure(monkeypatch, tmp_path)
@@ -192,6 +211,18 @@ def test_sandbox_secret_env_validation_and_config():
             network=True,
             secret_env={"GH_TOKEN": {"secret": "Bad_Name", "key": "k"}},
         )
+    for bad_name in ("a..b", "-bad", "bad-", "x" * 64):
+        with pytest.raises(ValueError, match="Kubernetes Secret name"):
+            SandboxProfile(
+                network=True,
+                secret_env={"GH_TOKEN": {"secret": bad_name, "key": "k"}},
+            )
+        with pytest.raises(ValueError, match="allowed secret"):
+            SandboxConfig(allowed_secrets=[bad_name])
+    with pytest.raises(ValueError, match="reserved env var"):
+        SandboxProfile(env={"SANDBOX_REDACT_ENV": "GH_TOKEN"})
+    with pytest.raises(ValueError, match="reserved env var"):
+        SandboxProfile(env={"BRASS_SANDBOX_TOKEN": "x"})
 
 
 async def test_sandbox_secret_env_requires_kubernetes_backend():

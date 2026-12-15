@@ -408,7 +408,9 @@ policy and keep the token unprivileged.
   `allowed_secrets: [brass-sandbox-github]` and `github-dev` / `github-review`
   profiles with `secret_env` maps. Brass turns those into Pod `secretKeyRef`
   entries (never plain values) and the runner redacts configured secret env
-  values from returned exec/file/grep output.
+  values (single- and multi-line, length >= 4 chars) from returned exec/file/
+  grep/list output. Values shorter than 4 chars are not redacted by design to
+  avoid mangling ordinary output.
 - Store the bot PAT in the SOPS-managed `brass-sandbox-github` Secret in
   namespace `brass-sandboxes` (`developer-token`, optional `reviewer-token`);
   never put PATs or tokens in YAML, prompts, logs or checkpoints.
