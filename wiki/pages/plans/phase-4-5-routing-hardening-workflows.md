@@ -42,8 +42,8 @@ In:
 
 Out:
 - Live tool/RAG execution — Phase 4 (prerequisite, not part of this track).
-- Authn/authz, admin management — Phase 6.
-- Prompt evals/scoring, conversation analytics — Phase 5.
+- Authn/authz, admin management — Phase 5.
+- Prompt evals/scoring, conversation analytics — Phase 6.
 
 ## Design summary
 

@@ -988,16 +988,17 @@ A phased implementation keeps the initial platform manageable and delivers usabl
    - Multi-agent workflow cards, composition, complexity gate, approval, eval.
    - Opened by evidence after Phase 4 (D-32); plan:
      [`plans/phase-4-5-routing-hardening-workflows.md`](plans/phase-4-5-routing-hardening-workflows.md).
-5. **Phase 5 — Advanced prompt and history management**
+5. **Phase 5 — Production readiness & admin control plane (D-42/D-43)**
+   - Add control-plane authentication and authorization (request-time authz already implemented in Phase 4.5).
+   - **Prerequisite (A2):** implement a PostgreSQL-backed persistent registry store (agents/workflows/MCP/skills, YAML/git seed, validation, atomic reload, routing reindex) so card/config changes no longer require rebuilding the Brass image.
+   - Implement the Admin API and admin track: admin RBAC, authoritative read/write path with validation/auditing, then `brassctl` and Web UI (see [`specs/admin-control-plane.md`](specs/admin-control-plane.md)).
+   - Implement structured logging and monitoring.
+   - Add remaining execution limits and failure handling.
+   - Prepare for horizontal scaling.
+6. **Phase 6 — Advanced prompt and history management (D-42)**
    - Add prompt evals and scoring workflows.
    - Add dataset experiments and regression gates.
    - Implement conversation and execution history and analytics.
-6. **Phase 6 — Production readiness**
-   - Add authentication and authorization.
-   - Implement structured logging and monitoring.
-   - Add execution limits and failure handling.
-   - Add administrative management capabilities (admin track: see [`specs/admin-control-plane.md`](specs/admin-control-plane.md)).
-   - Prepare for horizontal scaling.
 
 # **16. Architectural decisions**
 

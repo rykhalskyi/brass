@@ -74,9 +74,9 @@ Out (deferred, D-32):
 - Multi-agent workflows and the complexity gate — same deferred plan.
 - Live tool/RAG execution and MCP client — **Phase 4**
   ([`phase-4-knowledge-tools.md`](phase-4-knowledge-tools.md)).
-- Authn/authz, admin management — **Phase 6** /
+- Authn/authz, admin management — **Phase 5** /
   [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md).
-- Prompt evals/scoring, conversation analytics — **Phase 5**.
+- Prompt evals/scoring, conversation analytics — **Phase 6**.
 
 ## Design summary (as shipped)
 

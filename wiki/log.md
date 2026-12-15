@@ -48,3 +48,5 @@
 ## [2026-12-14] docs | Documented factory GitHub credentials: dedicated bot/GitHub App token, per-role scopes, secret-injection gap, bot git identity, and human-only merge safety in workflows-and-sandboxes guide
 ## [2026-12-15] plan | Added sandbox GitHub credentials plan: v1 Kubernetes Secret-ref injection for dedicated bot PAT, v2 per-run GitHub App installation-token broker with role scoping, cleanup, audit and tests
 ## [2026-12-15] implementation | Sandbox GitHub credentials Phase 1: profiles support Kubernetes secretKeyRef via secret_env + allowed_secrets, github-dev/github-review profiles, runner redacts configured secret env, tests; 256 passed
+## [2026-12-15] plan | Swapped roadmap phases (D-42): Phase 5 = Production readiness & admin control plane (Admin API/DB-backed registries/brassctl/Web UI), Phase 6 = Advanced prompt and history management
+## [2026-12-15] plan | Inserted A2 persistent registry store prerequisite into admin control-plane plan: authn/authz → DB-backed registry store → Admin API read/write → brassctl → Web UI; renumbered milestones A0–A6
