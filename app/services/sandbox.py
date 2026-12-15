@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .mcp import McpTool, McpToolResult
 
@@ -38,6 +38,32 @@ class SandboxError(RuntimeError):
 
 
 BackendName = Literal["local", "docker", "kubernetes"]
+
+_ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_SECRET_NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
+_SECRET_KEY_RE = re.compile(r"^[-._a-zA-Z0-9]+$")
+_RESERVED_SECRET_ENV = {"BRASS_SANDBOX_TOKEN", "SANDBOX_REDACT_ENV"}
+
+
+class SecretEnvRef(BaseModel):
+    """Reference to a Kubernetes Secret key; never carries the value."""
+
+    secret: str = Field(min_length=1, max_length=253)
+    key: str = Field(min_length=1, max_length=253)
+
+    @field_validator("secret")
+    @classmethod
+    def _validate_secret_name(cls, value: str) -> str:
+        if not _SECRET_NAME_RE.fullmatch(value):
+            raise ValueError(f"invalid Kubernetes Secret name: {value!r}")
+        return value
+
+    @field_validator("key")
+    @classmethod
+    def _validate_secret_key(cls, value: str) -> str:
+        if not _SECRET_KEY_RE.fullmatch(value):
+            raise ValueError(f"invalid Kubernetes Secret key: {value!r}")
+        return value
 
 
 class SandboxProfile(BaseModel):
@@ -51,11 +77,30 @@ class SandboxProfile(BaseModel):
     max_patch_chars: int = 50000
     network: bool = False
     env: dict[str, str] = Field(default_factory=dict)
+    secret_env: dict[str, SecretEnvRef] = Field(default_factory=dict)
     keep_alive_command: str = "sleep infinity"
     cpu_request: str = "100m"
     cpu_limit: str = "1"
     memory_request: str = "128Mi"
     memory_limit: str = "512Mi"
+
+    @model_validator(mode="after")
+    def _validate_secret_env(self) -> SandboxProfile:
+        for var in self.secret_env:
+            if not _ENV_NAME_RE.fullmatch(var):
+                raise ValueError(f"invalid secret env var name: {var!r}")
+            if var in _RESERVED_SECRET_ENV or var.startswith("SANDBOX_"):
+                raise ValueError(f"reserved secret env var name: {var!r}")
+            if var in self.env:
+                raise ValueError(f"env var {var!r} is set in both env and secret_env")
+        if self.secret_env:
+            if not self.network:
+                raise ValueError("secret_env requires network: true")
+            if self.backend in ("local", "docker"):
+                raise ValueError(
+                    f"secret_env is not supported by the {self.backend!r} sandbox backend"
+                )
+        return self
 
 
 class SandboxConfig(BaseModel):
@@ -66,9 +111,30 @@ class SandboxConfig(BaseModel):
     runner_port: int = 8080
     startup_timeout_seconds: int = 60
     default_profile: str = "default"
+    allowed_secrets: list[str] = Field(default_factory=list)
     profiles: dict[str, SandboxProfile] = Field(
         default_factory=lambda: {"default": SandboxProfile()}
     )
+
+    @field_validator("allowed_secrets")
+    @classmethod
+    def _validate_allowed_secrets(cls, values: list[str]) -> list[str]:
+        for value in values:
+            if not _SECRET_NAME_RE.fullmatch(value):
+                raise ValueError(f"invalid allowed secret name: {value!r}")
+        return values
+
+    @model_validator(mode="after")
+    def _validate_secret_refs(self) -> SandboxConfig:
+        allowed = set(self.allowed_secrets)
+        for profile_name, profile in self.profiles.items():
+            for ref in profile.secret_env.values():
+                if ref.secret not in allowed:
+                    raise ValueError(
+                        f"sandbox profile {profile_name!r} references secret "
+                        f"{ref.secret!r} not in allowed_secrets"
+                    )
+        return self
 
     @classmethod
     def load(cls, path: Path) -> SandboxConfig:
@@ -718,6 +784,10 @@ class SandboxSession:
                 "local sandbox backend is disabled; set allow_local_backend=true "
                 "only for development/tests"
             )
+        if self.profile.secret_env and self.backend_name != "kubernetes":
+            raise SandboxError(
+                "sandbox secret_env requires the kubernetes backend"
+            )
         root = Path(tempfile.mkdtemp(prefix=f"brass-sandbox-{self.id}-"))
         self.root = root
         if self.backend_name == "docker":
@@ -1003,6 +1073,8 @@ class SandboxManager:
     async def open(self, profile_name: str | None = None) -> SandboxSession:
         profile = self.config.profile(profile_name)
         backend = profile.backend or self.config.backend
+        if profile.secret_env and backend != "kubernetes":
+            raise SandboxError("sandbox secret_env requires the kubernetes backend")
         if backend == "local" and not self.config.allow_local_backend:
             raise SandboxError(
                 "local sandbox backend is disabled; set allow_local_backend=true "

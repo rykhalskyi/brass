@@ -149,6 +149,26 @@ def _child_env() -> dict[str, str]:
     return env
 
 
+def _secret_values() -> list[str]:
+    names = [
+        name.strip()
+        for name in os.environ.get("SANDBOX_REDACT_ENV", "").split(",")
+        if name.strip()
+    ]
+    values: list[str] = []
+    for name in names:
+        value = os.environ.get(name, "")
+        if len(value) >= 4 and value not in values:
+            values.append(value)
+    return sorted(values, key=len, reverse=True)
+
+
+def redact(text: str) -> str:
+    for value in _secret_values():
+        text = text.replace(value, "[redacted]")
+    return text
+
+
 def _kill_group(proc: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -249,8 +269,8 @@ def _run_process(
             "truncated": False,
             "duration_ms": (time.perf_counter() - started) * 1000,
         }
-    stdout_text = bytes(out).decode(errors="replace")
-    stderr_text = bytes(err).decode(errors="replace")
+    stdout_text = redact(bytes(out).decode(errors="replace"))
+    stderr_text = redact(bytes(err).decode(errors="replace"))
     stdout_text, truncated_out = truncate(stdout_text, limit)
     stderr_text, truncated_err = truncate(stderr_text, limit)
     return {
@@ -349,6 +369,7 @@ def read_file(
         rendered = "(no lines)"
     if more:
         rendered += f"\n... [more lines; use offset={offset + len(selected)}]"
+    rendered = redact(rendered)
     rendered, _ = truncate(rendered, max_file_chars())
     return rendered
 
@@ -462,7 +483,7 @@ def grep(
         return "(no matches)"
     if len(hits) == max_hits:
         hits.append(f"... [capped at {max_hits} matches]")
-    return "\n".join(hits)
+    return redact("\n".join(hits))
 
 
 def git_status(*, root: Path | None = None) -> dict[str, Any]:

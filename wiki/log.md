@@ -46,3 +46,5 @@
 ## [2026-12-14] implementation | Added Kubernetes sandbox backend (Pod + HTTP runner, Dockerfile.sandbox + build workflow, SANDBOX_* env overrides, 9 tool endpoints) and homelab manifests (brass-sandboxes namespace/RBAC/NetworkPolicy, brass ServiceAccount/config); 202+ tests green
 ## [2026-12-14] docs | Added workflows-and-sandboxes guide (workflow anatomy, sandbox lifecycle, image build, context handoffs, bug-fix factory example with v1 finite config and target loop caveats)
 ## [2026-12-14] docs | Documented factory GitHub credentials: dedicated bot/GitHub App token, per-role scopes, secret-injection gap, bot git identity, and human-only merge safety in workflows-and-sandboxes guide
+## [2026-12-15] plan | Added sandbox GitHub credentials plan: v1 Kubernetes Secret-ref injection for dedicated bot PAT, v2 per-run GitHub App installation-token broker with role scoping, cleanup, audit and tests
+## [2026-12-15] implementation | Sandbox GitHub credentials Phase 1: profiles support Kubernetes secretKeyRef via secret_env + allowed_secrets, github-dev/github-review profiles, runner redacts configured secret env, tests; 256 passed
