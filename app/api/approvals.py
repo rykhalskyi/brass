@@ -414,8 +414,8 @@ def _approval_page(record: ApprovalRecord) -> HTMLResponse:
   var params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   var token = document.getElementById("brass-approval-token");
   var csrf = document.getElementById("brass-approval-csrf");
-  if (token) token.value = params.get("token") || "";
-  if (csrf) csrf.value = params.get("csrf") || "";
+  if (token) token.value = params.get("token") || params.get("amp;token") || "";
+  if (csrf) csrf.value = params.get("csrf") || params.get("amp;csrf") || "";
 }})();
 </script>"""
     return _page("Brass approval", body)

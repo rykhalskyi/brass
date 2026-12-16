@@ -66,13 +66,14 @@ def test_parse_and_render_inline_approval_marker(monkeypatch):
     assert payload is not None
     assert payload["id"] == record.id
 
-    card = plugin.render_approval_card(payload)
-    assert "<form" in card
-    assert 'value="approve"' in card
-    assert 'value="deny"' in card
-    assert "Review and approve" in card
-    assert "TOP_SECRET" not in card
-    assert plugin.transform_approval_content(message).count("<form") == 1
+    embed = plugin.render_approval_embed(payload)
+    assert "<form" in embed
+    assert 'value="approve"' in embed
+    assert 'value="deny"' in embed
+    assert "Review and approve" in embed
+    assert "TOP_SECRET" not in embed
+    assert "<form" not in plugin.transform_approval_content(message)
+    assert "brass:approval:" not in plugin.transform_approval_content(message)
     get_settings.cache_clear()
 
 
@@ -87,13 +88,12 @@ def test_marker_without_inline_buttons_keeps_fallback_link(monkeypatch):
     plugin = _load_plugin()
     record = _record()
     payload = approval_payload(record, get_settings())
-    card = plugin.render_approval_card(payload)
-    assert "<form" not in card
-    assert "Review and approve" in card
+    embed = plugin.render_approval_embed(payload)
+    assert "<form" not in embed
+    assert "Review and approve" in embed
     marker = approval_marker(payload)
     transformed = plugin.transform_approval_content(f"text {marker}")
-    assert "brass:approval:" not in transformed
-    assert "Review and approve" in transformed
+    assert transformed == "text"
     get_settings.cache_clear()
 
 
@@ -113,6 +113,11 @@ async def test_stream_handles_split_marker_and_clears_buffer(monkeypatch):
     split_at = marker.index("brass:approval:") + 5
     chunks = ["hello ", marker[:split_at], marker[split_at:], " world"]
     filt = plugin.Filter()
+    events = []
+
+    async def emitter(event):
+        events.append(event)
+
     outputs = []
     for index, chunk in enumerate(chunks):
         event = {
@@ -125,12 +130,14 @@ async def test_stream_handles_split_marker_and_clears_buffer(monkeypatch):
                 }
             ],
         }
-        result = await filt.stream(event)
+        result = await filt.stream(event, __event_emitter__=emitter)
         outputs.append(result["choices"][0]["delta"]["content"])
     combined = "".join(outputs)
     assert "brass:approval:" not in combined
-    assert "<form" in combined
     assert "hello" in combined and "world" in combined
+    assert "<form" not in combined
+    assert events and events[0]["type"] == "embeds"
+    assert "<form" in events[0]["data"]["embeds"][0]
     assert filt._buffers == {}
     get_settings.cache_clear()
 
@@ -183,3 +190,39 @@ async def test_stream_flushes_pending_partial_marker_on_finish():
     out2 = await filt.stream(finished)
     assert "<!-- brass:appro" in out2["choices"][0]["delta"]["content"]
     assert filt._buffers == {}
+
+
+@pytest.mark.asyncio
+async def test_outlet_strips_marker_and_emits_embed(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
+    monkeypatch.setenv("APPROVAL_INLINE_BUTTONS", "true")
+    monkeypatch.setenv("APPROVAL_FALLBACK_LINK", "true")
+    monkeypatch.setenv("APPROVAL_HTML_ENABLED", "true")
+    get_settings.cache_clear()
+    plugin = _load_plugin()
+    record = _record()
+    settings = get_settings()
+    message = format_approval_message(record, settings)
+    events = []
+
+    async def emitter(event):
+        events.append(event)
+
+    body = {
+        "messages": [
+            {"id": "m1", "role": "assistant", "content": message},
+        ]
+    }
+    result = await plugin.Filter().outlet(body, __event_emitter__=emitter)
+    content = result["messages"][0]["content"]
+    assert "brass:approval:" not in content
+    assert "<form" not in content
+    assert "Review and approve" in content
+    assert events[0]["type"] == "embeds"
+    embed = events[0]["data"]["embeds"][0]
+    assert "<form" in embed
+    assert 'value="approve"' in embed
+    assert 'value="deny"' in embed
+    get_settings.cache_clear()
