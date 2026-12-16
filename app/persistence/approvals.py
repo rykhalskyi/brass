@@ -262,7 +262,7 @@ def _row_to_record(
         except ContinuationDecryptError as exc:
             logger.warning(
                 "approval continuation decrypt failed for %s: %s",
-                row.get("id") if isinstance(row, dict) else "unknown",
+                row["id"],
                 type(exc).__name__,
             )
             continuation = {}

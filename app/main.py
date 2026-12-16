@@ -70,6 +70,12 @@ async def lifespan(app: FastAPI):
         approver = build_approver(settings.approval_url, settings.approval_token)
     else:
         if settings.database_url:
+            if not settings.approval_encryption_key:
+                logger.warning(
+                    "APPROVAL_ENCRYPTION_KEY is not set; deriving the approval "
+                    "continuation encryption key from DATABASE_URL (set a stable "
+                    "key in production)"
+                )
             await approval_store.ensure_schema()
         else:
             logger.warning(
