@@ -173,6 +173,11 @@ class FakeApprovalStore:
             record.resume_status = status
             record.resume_error = error
 
+    async def update_continuation(self, approval_id, continuation):
+        record = self.records.get(approval_id)
+        if record is not None and record.status == "pending":
+            record.continuation = continuation
+
 
 def _record(
     *,
@@ -609,7 +614,8 @@ def _enable_app(monkeypatch, store: FakeApprovalStore):
     monkeypatch.setenv("DATABASE_URL", "")
     monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
     monkeypatch.setattr(
-        "app.main.make_approval_store", lambda _database_url: store
+        "app.main.make_approval_store",
+        lambda _database_url, **_kwargs: store,
     )
     from app.config import get_settings
 
@@ -706,11 +712,12 @@ def test_approval_api_expiry_and_fallback_html(monkeypatch):
 
     with TestClient(app) as client:
         app.state.graph = _RecordingGraph()
-        page = client.get(f"/approvals/{record.id}?token={record.link_token}")
+        page = client.get(f"/approvals/{record.id}")
         assert page.status_code == 200
         assert "Approve" in page.text
         assert "echo hi" in page.text
-        assert record.csrf_token in page.text
+        assert record.link_token not in page.text
+        assert record.csrf_token not in page.text
 
         bad = client.post(
             f"/approvals/{record.id}/decision",
@@ -775,8 +782,11 @@ def test_approval_message_and_payload_modes(monkeypatch):
     message = format_approval_message(record, settings)
     assert payload["inline"] is True
     assert payload["form_action"].endswith(f"/approvals/{record.id}/decision")
-    assert payload["fallback_url"] == f"https://brass.test/approvals/{record.id}"
-    assert "token=" not in message
+    assert payload["fallback_url"].startswith(
+        f"https://brass.test/approvals/{record.id}#token="
+    )
+    assert "?token=" not in message
+    assert f"#token={record.link_token}&csrf={record.csrf_token}" in message
     assert "Review and approve" in message
     assert "<!-- brass:approval:" in message
 
@@ -1187,3 +1197,298 @@ def test_checkpoints_scrub_approval_markers_and_tokens():
     assert "approval" not in compacted
     assert "token=secret" not in encoded
     assert scrub_approval_secrets(marker) == "[approval requested]"
+
+
+def test_continuation_cipher_encrypts_at_rest():
+    from app.services.approval_crypto import ContinuationCipher
+
+    cipher = ContinuationCipher("postgresql://brass:secret@db/brass")
+    payload = {
+        "messages": [{"role": "tool", "content": "TOP_SECRET"}],
+        "agent": {"pending_call": {"arguments": '{"token":"TOP_SECRET"}'}},
+    }
+    encrypted = cipher.encrypt(payload)
+    encoded = json.dumps(encrypted)
+    assert "__brass_encrypted__" in encrypted
+    assert "TOP_SECRET" not in encoded
+    assert cipher.decrypt(encrypted) == payload
+    # Legacy plaintext rows remain readable.
+    assert cipher.decrypt({"legacy": True}) == {"legacy": True}
+
+
+@pytest.mark.asyncio
+async def test_sandbox_retention_reaps_expired_session_and_get_cancels():
+    import asyncio
+    from datetime import timedelta
+    from pathlib import Path
+
+    from app.services.sandbox import SandboxConfig, SandboxManager
+
+    manager = SandboxManager(SandboxConfig.load(Path("config/sandbox.yaml")))
+
+    class DummySession:
+        def __init__(self, session_id):
+            self.id = session_id
+            self._started = True
+            self.stopped = False
+
+        async def stop(self):
+            self.stopped = True
+            self._started = False
+
+    expired = DummySession("expired")
+    manager._sessions[expired.id] = expired
+    manager.retain_until(expired, utcnow() + timedelta(milliseconds=20))
+    await asyncio.sleep(0.08)
+    assert expired.stopped is True
+    assert manager._sessions.get(expired.id) is None
+
+    reattached = DummySession("reattached")
+    manager._sessions[reattached.id] = reattached
+    manager.retain_until(reattached, utcnow() + timedelta(seconds=60))
+    assert manager.get(reattached.id) is reattached
+    task = manager._retention_tasks.get(reattached.id)
+    assert task is None
+    await asyncio.sleep(0.02)
+    assert reattached.stopped is False
+
+
+@pytest.mark.asyncio
+async def test_parallel_branch_approval_skips_completed_sibling_and_reuses_pending():
+    from app.agents.registry import AgentRegistry
+    from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
+    from app.security.approval import ApprovalRequest
+
+    store = FakeApprovalStore()
+    approver = DurableApprover(store)
+    counts: dict[str, int] = {}
+    require_approval = {"developer", "reviewer"}
+
+    class BranchAgent:
+        def __init__(self, card, **kwargs):
+            self.card = card
+            self.kwargs = kwargs
+
+        async def run(self, messages):
+            counts[self.card.id] = counts.get(self.card.id, 0) + 1
+            approver_arg = self.kwargs.get("approver")
+            if self.card.id in require_approval and approver_arg is not None:
+                await approver_arg.approve(
+                    ApprovalRequest(
+                        actor=(self.kwargs.get("user") or UserContext()).actor,
+                        agent_id=self.card.id,
+                        server="sandbox",
+                        tool="exec",
+                        arguments={"agent": self.card.id},
+                        request_id=self.kwargs.get("request_id"),
+                        conversation_id=self.kwargs.get("conversation_id"),
+                        workflow_id=self.kwargs.get("workflow_id"),
+                        node_id=self.kwargs.get("node_id"),
+                        call_id=self.kwargs.get("node_id"),
+                        resume=self.kwargs.get("resume_state") or {},
+                    )
+                )
+            return {
+                "agent_id": self.card.id,
+                "output": f"{self.card.id} ok",
+                "status": "ok",
+                "usage": {},
+                "citations": [],
+            }
+
+    class Factory:
+        def build(self, card, bundle=None, **kwargs):
+            return BranchAgent(card, **kwargs)
+
+    registry = AgentRegistry(
+        [
+            AgentCard(id="developer", name="Developer"),
+            AgentCard(id="reviewer", name="Reviewer"),
+        ]
+    )
+    card = WorkflowCard.model_validate(
+        {
+            "id": "par_gate",
+            "nodes": [
+                {
+                    "id": "both",
+                    "kind": "parallel",
+                    "refs": ["developer", "reviewer"],
+                    "read_only": True,
+                }
+            ],
+        }
+    )
+    workflows = WorkflowRegistry.from_cards(
+        [card], agents=registry, factory=Factory(), approver=approver
+    )
+    graph = build_graph(
+        registry, Factory(), approver=approver, workflow_registry=workflows
+    )
+    config = {"configurable": {"thread_id": "wf-par"}}
+    state = {
+        "request_id": "req-par",
+        "conversation_id": "wf-par",
+        "messages": [{"role": "user", "content": "go"}],
+        "explicit_workflow_id": "par_gate",
+    }
+
+    paused = await graph.ainvoke(state, config=config)
+    assert paused["status"] == "approval_required"
+    first_id = paused["approval_id"]
+    assert counts == {"developer": 1, "reviewer": 1}
+    pending = [r for r in store.records.values() if r.status == "pending"]
+    assert len(pending) == 2
+
+    await store.decide(first_id, status="approved", decided_by="user:alice")
+    record1 = await store.get(first_id)
+    assert record1 is not None
+    again = await resume_record(graph, record1)
+    assert again is not None
+    assert again["status"] == "approval_required"
+    second_id = again["approval_id"]
+    assert second_id != first_id
+    # Both branches had paused the first time; on this resume one branch
+    # completed and its progress was recorded before returning the other pause.
+    assert counts == {"developer": 2, "reviewer": 2}
+    assert again["approval"]["id"] == second_id
+
+    await store.decide(second_id, status="approved", decided_by="user:alice")
+    record2 = await store.get(second_id)
+    assert record2 is not None
+    finished = await resume_record(graph, record2)
+    assert finished is not None
+    assert finished["status"] == "ok"
+    # The branch completed during the prior resume is skipped; the other runs.
+    assert sorted(counts.values()) == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_resumed_tool_loop_restores_prior_citations():
+    from app.services.citations import Citation
+
+    store = FakeApprovalStore()
+    approver = DurableApprover(store)
+    policy = SecurityPolicy(
+        default="deny",
+        authenticated=AccessRule(tools=["ragatool:*"]),
+        approval_required=["ragatool:delete"],
+    )
+    card = AgentCard(id="general_assistant", name="General")
+    server = McpServer(
+        id="ragatool",
+        name="Ragatool",
+        transport="streamable-http",
+        endpoint="http://ragatool/mcp",
+    )
+    tools = [
+        McpTool(
+            name="ping",
+            description="Ping",
+            input_schema={"type": "object", "properties": {}},
+        ),
+        McpTool(
+            name="delete",
+            description="Delete",
+            input_schema={"type": "object", "properties": {}},
+        ),
+    ]
+    bundle = ResourceBundle(
+        agent_id=card.id,
+        prompt="system",
+        model="fake-model",
+        mcp=[server],
+        skills=[],
+    )
+    client = _Client(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__ping", call_id="c1")]),
+            _response(tool_calls=[_tool_call(name="ragatool__delete", call_id="c2")]),
+            _response(content="delete approved"),
+        ]
+    )
+
+    async def call_side_effect(server, tool_name, arguments):
+        if tool_name == "ping":
+            return McpToolResult(
+                "runbook says...",
+                citations=[
+                    Citation(
+                        server="ragatool",
+                        tool="ping",
+                        document_id="doc-1",
+                        title="Runbook",
+                    )
+                ],
+            )
+        return McpToolResult("deleted")
+
+    def make_agent(resume_state=None):
+        return GenericAgent(
+            card,
+            client,
+            bundle,
+            user=UserContext(user_id="alice", role="user", auth_method="forwarded"),
+            authorizer=Authorizer(policy),
+            approver=approver,
+            request_id="req-cite",
+            conversation_id="conv-cite",
+            resume_state=resume_state,
+        )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=tools)),
+        patch("app.agents.generic.call_tool", AsyncMock(side_effect=call_side_effect)),
+    ):
+        with pytest.raises(ApprovalPending) as pending:
+            await make_agent().run([{"role": "user", "content": "go"}])
+        record = pending.value.record
+        cursor = record.continuation["agent"]
+        assert cursor["citations"][0]["document_id"] == "doc-1"
+        await store.decide(record.id, status="approved", decided_by="user:alice")
+        record = await store.get(record.id)
+        assert record is not None
+        result = await make_agent(record.continuation).run(
+            [{"role": "user", "content": "go"}]
+        )
+
+    assert result["output"].startswith("delete approved")
+    assert [item["document_id"] for item in result["citations"]] == ["doc-1"]
+
+
+@pytest.mark.asyncio
+async def test_streaming_approval_conflict_emits_message():
+    from app.persistence.approvals import ApprovalConflict
+
+    class ConflictFactory:
+        def build(self, card, bundle=None, **kwargs):
+            class ConflictAgent:
+                async def run(self, messages):
+                    raise ApprovalConflict("used")
+
+                async def astream_chunks(self, messages):
+                    raise ApprovalConflict("used")
+                    yield {}
+
+            return ConflictAgent()
+
+    registry = AgentRegistry([AgentCard(id="general_assistant", name="General")])
+    graph = build_graph(registry, ConflictFactory())
+    chunks = []
+    async for chunk in graph.astream(
+        {
+            "request_id": "req-conflict",
+            "conversation_id": "conv-conflict",
+            "stream": True,
+            "messages": [{"role": "user", "content": "go"}],
+        },
+        config={"configurable": {"thread_id": "conv-conflict"}},
+        stream_mode="custom",
+    ):
+        chunks.append(chunk)
+    content = "".join(
+        (chunk.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+        for chunk in chunks
+        if isinstance(chunk, dict)
+    )
+    assert "Approval decision was already used" in content

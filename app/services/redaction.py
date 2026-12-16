@@ -81,7 +81,7 @@ def sanitize_arguments(arguments: Any) -> Any:
 
 
 _APPROVAL_MARKER_RE = re.compile(r"<!--\s*brass:approval:.*?-->", re.DOTALL)
-_QUERY_TOKEN_RE = re.compile(r"([?&](?:token|csrf)=)[^&\s)\]]+", re.IGNORECASE)
+_QUERY_TOKEN_RE = re.compile(r"([?&#](?:token|csrf)=)[^&\s)\]]+", re.IGNORECASE)
 
 
 def scrub_approval_secrets(value: str) -> str:

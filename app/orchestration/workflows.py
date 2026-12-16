@@ -539,7 +539,7 @@ class _AgentRunner:
                 "stream": False,
                 "workflow": {
                     "workflow_id": state.get("workflow_id"),
-                    "nodes": copy.deepcopy(progress) if isinstance(progress, dict) else {},
+                    "nodes": progress if isinstance(progress, dict) else {},
                 },
             }
             if isinstance(prior.get("agent"), dict):
@@ -649,27 +649,58 @@ def _compile_workflow(
                 messages = _context_messages(
                     state.get("messages", []), state.get("nodes_state") or {}, exclude={node.id}
                 )
-                tasks = [
-                    asyncio.create_task(
-                        runner.run(
-                            ref,
-                            messages,
-                            state,
-                            config,
-                            node_id=f"{node.id}:{ref}",
-                            read_only=node.read_only,
-                        )
+                configurable = (config or {}).get("configurable") or {}
+                progress = configurable.get("workflow_progress")
+
+                async def run_branch(ref: str) -> dict[str, Any]:
+                    key = f"{node.id}:{ref}"
+                    if isinstance(progress, dict) and key in progress:
+                        stored = progress[key]
+                        if isinstance(stored, dict):
+                            return stored
+                    result = await runner.run(
+                        ref,
+                        messages,
+                        state,
+                        config,
+                        node_id=f"{node.id}:{ref}",
+                        read_only=node.read_only,
                     )
-                    for ref in node.refs
-                ]
-                try:
-                    results = await asyncio.gather(*tasks)
-                except BaseException:
-                    for task in tasks:
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    raise
+                    if isinstance(progress, dict):
+                        progress[key] = copy.deepcopy(result)
+                    return result
+
+                tasks = [asyncio.create_task(run_branch(ref)) for ref in node.refs]
+                done, pending_tasks = await asyncio.wait(
+                    tasks, return_when=asyncio.FIRST_EXCEPTION
+                )
+                exceptions: list[BaseException] = []
+                for task in tasks:
+                    if task.done():
+                        task_error = task.exception()
+                        if task_error is not None:
+                            exceptions.append(task_error)
+                approval_exception: BaseException | None = next(
+                    (
+                        exc
+                        for exc in exceptions
+                        if isinstance(exc, (ApprovalPending, ApprovalConflict))
+                    ),
+                    None,
+                )
+                if approval_exception is not None:
+                    if pending_tasks:
+                        await asyncio.gather(*pending_tasks, return_exceptions=True)
+                    raise approval_exception
+                if exceptions:
+                    for task in pending_tasks:
+                        task.cancel()
+                    if pending_tasks:
+                        await asyncio.gather(*pending_tasks, return_exceptions=True)
+                    raise exceptions[0]
+                if pending_tasks:
+                    await asyncio.gather(*pending_tasks)
+                results = [task.result() for task in tasks]
                 citations: list[dict[str, Any]] = []
                 for result in results:
                     citations.extend(result.get("citations") or [])

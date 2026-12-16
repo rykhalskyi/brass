@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     approval_fallback_link: bool = True
     approval_html_enabled: bool = True
     approval_public_url: str = "http://localhost:8000"
+    approval_encryption_key: str | None = None
     approval_url: str | None = None
     approval_token: str | None = None
 

@@ -3,6 +3,7 @@ import secrets
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import httpx
 
@@ -140,9 +141,13 @@ def approval_link(record: ApprovalRecord, settings: Any) -> str | None:
     if not settings.approval_fallback_link:
         return None
     base = str(settings.approval_public_url).rstrip("/")
-    # The approval id is an unguessable capability; keep tokens out of the URL
-    # so access logs and referrers never carry them.
-    return f"{base}/approvals/{record.id}"
+    # Tokens live in the URL fragment: browsers do not send fragments to the
+    # server/access logs or referrers, and the page reads them via JS.
+    return (
+        f"{base}/approvals/{record.id}"
+        f"#token={quote(record.link_token, safe='')}"
+        f"&csrf={quote(record.csrf_token, safe='')}"
+    )
 
 
 def approval_payload(record: ApprovalRecord, settings: Any) -> dict[str, Any]:
@@ -216,6 +221,11 @@ class DurableApprover:
     ) -> None:
         self._store = store
         self._ttl_seconds = max(1, ttl_seconds)
+
+    async def update_continuation(
+        self, approval_id: str, continuation: dict[str, Any]
+    ) -> None:
+        await self._store.update_continuation(approval_id, continuation)
 
     async def approve(self, request: ApprovalRequest) -> ApprovalDecision:
         digest = arguments_digest(request.arguments)

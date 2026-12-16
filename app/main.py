@@ -62,7 +62,9 @@ async def lifespan(app: FastAPI):
     policy = SecurityPolicy.load(settings.security_policy_file)
     authorizer = Authorizer(policy, enforce=settings.brass_auth_enabled)
     app.state.authorizer = authorizer
-    approval_store = make_approval_store(settings.database_url)
+    approval_store = make_approval_store(
+        settings.database_url, encryption_key=settings.approval_encryption_key
+    )
     app.state.approval_store = approval_store
     if settings.approval_backend == "webhook":
         approver = build_approver(settings.approval_url, settings.approval_token)

@@ -591,6 +591,10 @@ def build_graph(
                     result = await run_agent(card, agent, messages, on_chunk=on_chunk)
                 except ApprovalPending as pending:
                     keep_sandbox = True
+                    if sandbox is not None and sandbox_manager is not None:
+                        retain = getattr(sandbox_manager, "retain_until", None)
+                        if callable(retain):
+                            retain(sandbox, pending.record.expires_at)
                     return _approval_update(
                         pending.record,
                         state=state,
@@ -599,9 +603,12 @@ def build_graph(
                         write_stream=True,
                     )
                 except ApprovalConflict:
+                    message = "Approval decision was already used; start a new request."
+                    if state.get("stream"):
+                        _write_stream_content(card.id, message)
                     return {
                         "status": "approval_conflict",
-                        "final": "Approval decision was already used; start a new request.",
+                        "final": message,
                         "approval": None,
                         "approval_id": None,
                         "citations": [],
@@ -771,6 +778,29 @@ def build_graph(
                         )
                 except ApprovalPending as pending:
                     keep_sandbox = True
+                    if sandbox is not None and sandbox_manager is not None:
+                        retain = getattr(sandbox_manager, "retain_until", None)
+                        if callable(retain):
+                            retain(sandbox, pending.record.expires_at)
+                    # Refresh the stored continuation with sibling-branch
+                    # progress accumulated while the pending result unwound.
+                    continuation = copy.deepcopy(pending.record.continuation or {})
+                    workflow_cont = continuation.get("workflow")
+                    if not isinstance(workflow_cont, dict):
+                        workflow_cont = {}
+                    workflow_cont["workflow_id"] = card.id
+                    workflow_cont["nodes"] = copy.deepcopy(progress)
+                    continuation["workflow"] = workflow_cont
+                    pending.record.continuation = continuation
+                    updater = getattr(approver, "update_continuation", None)
+                    if callable(updater):
+                        try:
+                            await updater(pending.record.id, continuation)
+                        except Exception:
+                            logger.exception(
+                                "failed to update continuation for approval %s",
+                                pending.record.id,
+                            )
                     emit_event(
                         "workflow_completed",
                         workflow_id=card.id,
@@ -909,7 +939,7 @@ def build_graph(
         citations = _merge_citations(results, current_citations)
         rewritten_results = _rewrite_result_outputs(results, citations)
         final: str
-        if state.get("status") == "approval_required":
+        if state.get("status") in ("approval_required", "approval_conflict"):
             final = (
                 state.get("final")
                 or "Approval required to continue this workflow."

@@ -397,8 +397,8 @@ def _approval_page(record: ApprovalRecord) -> HTMLResponse:
 <h2>Arguments preview</h2>
 <pre>{preview}</pre>
 <form method="post" action="/approvals/{html.escape(record.id)}/decision">
-  <input type="hidden" name="token" value="{html.escape(record.link_token)}">
-  <input type="hidden" name="csrf" value="{html.escape(record.csrf_token)}">
+  <input type="hidden" name="token" id="brass-approval-token" value="">
+  <input type="hidden" name="csrf" id="brass-approval-csrf" value="">
   <label>Reason (optional):<br>
     <input type="text" name="reason" maxlength="500" size="60">
   </label>
@@ -406,7 +406,16 @@ def _approval_page(record: ApprovalRecord) -> HTMLResponse:
     <button type="submit" name="decision" value="approve">Approve</button>
     <button type="submit" name="decision" value="deny" class="deny">Deny</button>
   </p>
-</form>"""
+</form>
+<script>
+(function () {{
+  var params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  var token = document.getElementById("brass-approval-token");
+  var csrf = document.getElementById("brass-approval-csrf");
+  if (token) token.value = params.get("token") || "";
+  if (csrf) csrf.value = params.get("csrf") || "";
+}})();
+</script>"""
     return _page("Brass approval", body)
 
 

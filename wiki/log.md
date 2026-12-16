@@ -55,3 +55,4 @@
 ## [2026-12-16] plan | Added approvals implementation plan across Brass and homelab (store, pause/resume, decision API, Open WebUI inline buttons, fallback page, rollout)
 ## [2026-12-16] implementation | Approvals M0-M4: durable PostgreSQL store, sanitized previews, graph/workflow pause/resume, decision API + HTML fallback, Open WebUI inline-buttons plugin; homelab config/runbook branch
 ## [2026-12-16] fix | Approval review fixes: resumable agent/workflow cursors + skip completed nodes, replay conflict handling, token scrubbing in traces/checkpoints, no-token fallback URL + no-store/no-referrer headers, non-empty token validation, retryable failed resumes, streaming plugin buffer fixes
+## [2026-12-16] fix | Approval review round 2: encrypt continuation at rest, reap sandbox sessions at approval expiry, fragment-token fallback page with no token disclosure, parallel branch progress, citation restoration on resume, streaming approval_conflict chunk

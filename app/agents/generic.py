@@ -37,6 +37,7 @@ from ..services.citations import (
     MAX_CITATIONS_PER_RESULT,
     Citation,
     attach_sources,
+    citation_from_dict,
     citations_requested,
     format_sources_footer,
 )
@@ -593,6 +594,7 @@ class GenericAgent:
     async def run(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         self._citations_requested = citations_requested(messages)
         self._reset_citations()
+        self._restore_cursor_citations()
         if not self._has_tools():
             return await self._run_plain(messages)
         bindings = await self._catalog()
@@ -740,9 +742,40 @@ class GenericAgent:
 
     def _approval_resume(self) -> dict[str, Any]:
         resume = dict(self._resume_state or {})
+        workflow = resume.get("workflow")
+        if isinstance(workflow, dict) and isinstance(workflow.get("nodes"), dict):
+            resume["workflow"] = {
+                **workflow,
+                "nodes": copy.deepcopy(workflow["nodes"]),
+            }
         if self._approval_cursor is not None:
-            resume["agent"] = self._approval_cursor
+            resume["agent"] = copy.deepcopy(self._approval_cursor)
         return resume
+
+    def _restore_cursor_citations(self) -> None:
+        cursor = (self._resume_state or {}).get("agent")
+        if not isinstance(cursor, dict):
+            return
+        if cursor.get("agent_id") not in (None, self.card.id):
+            return
+        if cursor.get("workflow_id") not in (None, self._workflow_id):
+            return
+        if cursor.get("node_id") not in (None, self._node_id):
+            return
+        raw = cursor.get("citations")
+        if not isinstance(raw, list):
+            return
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            citation = citation_from_dict(item)
+            if not citation.id:
+                citation = replace(citation, id=f"S{len(self._citations) + 1}")
+            key = (citation.server, citation.document_id)
+            if key in self._citation_ids:
+                continue
+            self._citations.append(citation)
+            self._citation_ids[key] = citation
 
     def _agent_resume_cursor(self) -> dict[str, Any] | None:
         cursor = (self._resume_state or {}).get("agent")
@@ -784,6 +817,7 @@ class GenericAgent:
             "usage": dict(usage),
             "max_steps": max_steps,
             "output_parts": list(output_parts or []),
+            "citations": [citation.to_dict() for citation in self._citations],
         }
 
     @staticmethod
@@ -1027,6 +1061,7 @@ class GenericAgent:
         """
         self._citations_requested = citations_requested(messages)
         self._reset_citations()
+        self._restore_cursor_citations()
         if not self._has_tools():
             async for chunk in self._astream_plain(messages):
                 yield chunk

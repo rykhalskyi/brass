@@ -33,9 +33,10 @@ the Admin API/store is explicitly out of scope.
    - **inline metadata** (`brass.approval` on non-stream JSON, plus a harmless
      content marker for streams) for the Open WebUI plugin (primary UX);
    - optionally a human-readable message and fallback link to
-     `https://brass.lan.otakeessen.com/approvals/<id>` when
-     `APPROVAL_FALLBACK_LINK=true` (no capability token in the URL; tokens stay
-     in the page form/marker and are scrubbed from traces/checkpoints).
+     `https://brass.lan.otakeessen.com/approvals/<id>#token=...&csrf=...` when
+     `APPROVAL_FALLBACK_LINK=true` (tokens stay in the URL fragment, are never
+     sent to server logs, and are scrubbed from traces/checkpoints; id-only GET
+     returns no token values).
 4. The user clicks **Approve**/**Deny** inline in Open WebUI (plugin) or on the
    fallback Brass page. Either path calls the same Brass decision API.
 5. Brass validates auth/actor/expiry/single-use, records the decision, emits

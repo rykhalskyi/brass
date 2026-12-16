@@ -11,6 +11,8 @@ from typing import Any, Protocol
 import psycopg
 from psycopg.types.json import Jsonb
 
+from ..services.approval_crypto import ContinuationCipher
+
 _SCHEMA_VERSION = 2
 _SCHEMA_LOCK_KEY = 734632198
 
@@ -227,8 +229,14 @@ class ApprovalStore(Protocol):
         self, approval_id: str, *, status: str, error: str = ""
     ) -> None: ...
 
+    async def update_continuation(
+        self, approval_id: str, continuation: dict[str, Any]
+    ) -> None: ...
 
-def _row_to_record(row: Any) -> ApprovalRecord:
+
+def _row_to_record(
+    row: Any, cipher: ContinuationCipher | None = None
+) -> ApprovalRecord:
     if not isinstance(row, dict):
         row = dict(zip(_COLUMNS, row, strict=True))
     preview = row["args_preview"]
@@ -243,6 +251,8 @@ def _row_to_record(row: Any) -> ApprovalRecord:
             continuation = json.loads(continuation)
         except ValueError:
             continuation = {}
+    if cipher is not None:
+        continuation = cipher.decrypt(continuation)
     return ApprovalRecord(
         id=str(row["id"]),
         request_id=row["request_id"],
@@ -282,8 +292,14 @@ def _normalize_time(value: datetime | None) -> datetime:
 class PostgresApprovalStore:
     """PostgreSQL approval store; the only production persistence path (D-44)."""
 
-    def __init__(self, database_url: str | None) -> None:
+    def __init__(
+        self,
+        database_url: str | None,
+        *,
+        encryption_key: str | None = None,
+    ) -> None:
         self._database_url = database_url
+        self._cipher = ContinuationCipher(database_url, encryption_key)
 
     def _require_url(self) -> str:
         if not self._database_url:
@@ -352,7 +368,7 @@ class PostgresApprovalStore:
                     record.decided_at,
                     record.reason,
                     record.consumed_at,
-                    Jsonb(record.continuation),
+                    Jsonb(self._cipher.encrypt(record.continuation)),
                     record.link_token,
                     record.csrf_token,
                     record.resume_status,
@@ -373,7 +389,7 @@ class PostgresApprovalStore:
                 )
                 row = await cur.fetchone()
             await conn.commit()
-        return _row_to_record(row) if row else None
+        return _row_to_record(row, self._cipher) if row else None
 
     async def list(
         self,
@@ -403,7 +419,7 @@ class PostgresApprovalStore:
                 )
                 rows = await cur.fetchall()
             await conn.commit()
-        return [_row_to_record(row) for row in rows]
+        return [_row_to_record(row, self._cipher) for row in rows]
 
     async def find_by_signature(
         self,
@@ -455,7 +471,7 @@ class PostgresApprovalStore:
                 )
                 row = await cur.fetchone()
             await conn.commit()
-        return _row_to_record(row) if row else None
+        return _row_to_record(row, self._cipher) if row else None
 
     async def decide(
         self,
@@ -477,7 +493,7 @@ class PostgresApprovalStore:
                 row = await cur.fetchone()
                 if row is None:
                     raise ApprovalNotFound(approval_id)
-                record = _row_to_record(row)
+                record = _row_to_record(row, self._cipher)
                 if record.status in ("pending", "approved", "denied") and record.expires_at <= now:
                     if record.status == "pending":
                         await cur.execute(
@@ -502,7 +518,7 @@ class PostgresApprovalStore:
                 updated = await cur.fetchone()
             await conn.commit()
         assert updated is not None
-        return _row_to_record(updated)
+        return _row_to_record(updated, self._cipher)
 
     async def consume(
         self, approval_id: str, *, now: datetime | None = None
@@ -524,7 +540,7 @@ class PostgresApprovalStore:
                 )
                 row = await cur.fetchone()
             await conn.commit()
-        return _row_to_record(row) if row else None
+        return _row_to_record(row, self._cipher) if row else None
 
     async def update_resume(
         self, approval_id: str, *, status: str, error: str = ""
@@ -537,9 +553,22 @@ class PostgresApprovalStore:
             )
             await conn.commit()
 
+    async def update_continuation(
+        self, approval_id: str, continuation: dict[str, Any]
+    ) -> None:
+        async with await self._connect() as conn:
+            await conn.execute(
+                "UPDATE brass_approvals SET continuation = %s "
+                "WHERE id = %s AND status = 'pending'",
+                (Jsonb(self._cipher.encrypt(continuation)), approval_id),
+            )
+            await conn.commit()
 
-def make_approval_store(database_url: str | None) -> PostgresApprovalStore:
-    return PostgresApprovalStore(database_url)
+
+def make_approval_store(
+    database_url: str | None, *, encryption_key: str | None = None
+) -> PostgresApprovalStore:
+    return PostgresApprovalStore(database_url, encryption_key=encryption_key)
 
 
 def new_approval_id() -> str:
