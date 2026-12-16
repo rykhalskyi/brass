@@ -9,13 +9,15 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from ..config import get_settings
+from ..services.redaction import scrub_approval_secrets
 
-_EPHEMERAL_KEYS = {"messages"}
+_EPHEMERAL_KEYS = {"messages", "approval", "approval_resume"}
 _MAX_CHECKPOINT_STRING = 2000
 
 
 def _compact_value(value: Any) -> Any:
     if isinstance(value, str):
+        value = scrub_approval_secrets(value)
         if len(value) <= _MAX_CHECKPOINT_STRING:
             return value
         over = len(value) - _MAX_CHECKPOINT_STRING

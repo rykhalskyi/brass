@@ -6,6 +6,7 @@ on runs/checkpoints.
 """
 
 import asyncio
+import copy
 import json
 import logging
 import re
@@ -22,9 +23,15 @@ from ..agents.registry import AgentRegistry
 from ..agents.resolver import resolve_dependencies
 from ..agents.runtime import emit_event, run_agent
 from ..config import get_settings
+from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
 from ..registries.skill_registry import SkillRegistry
-from ..security.approval import Approver
+from ..security.approval import (
+    ApprovalPending,
+    Approver,
+    approval_payload,
+    format_approval_message,
+)
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_security_event
@@ -151,6 +158,84 @@ def _reset_run_fields() -> dict[str, Any]:
         "final": None,
         "sandbox_id": None,
         "status": "",
+        "approval": None,
+        "approval_id": None,
+    }
+
+
+def _write_stream_content(agent_id: str, content: str, *, stop: bool = True) -> None:
+    writer = _stream_writer()
+    writer(
+        {
+            "id": f"chatcmpl-{agent_id}",
+            "object": "chat.completion.chunk",
+            "choices": [
+                {"index": 0, "delta": {"content": content}, "finish_reason": None}
+            ],
+        }
+    )
+    if stop:
+        writer(
+            {
+                "id": f"chatcmpl-{agent_id}",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            }
+        )
+
+
+def _agent_resume_state(
+    state: OrchestratorState,
+    user: UserContext,
+    agent_id: str,
+    *,
+    sandbox_id: str | None = None,
+) -> dict[str, Any]:
+    workflow_id = state.get("workflow_id")
+    prior = state.get("approval_resume")
+    resume: dict[str, Any] = {
+        "request_id": state.get("request_id"),
+        "conversation_id": state.get("conversation_id"),
+        "messages": state.get("messages") or [],
+        "user": user.to_dict(),
+        "explicit_agent_id": None if workflow_id else agent_id,
+        "explicit_workflow_id": workflow_id,
+        "workflow_id": workflow_id,
+        "stream": False,
+    }
+    if isinstance(prior, dict):
+        for key in ("agent", "workflow"):
+            if isinstance(prior.get(key), dict):
+                resume[key] = prior[key]
+        if prior.get("sandbox_id"):
+            resume["sandbox_id"] = prior["sandbox_id"]
+    if sandbox_id:
+        resume["sandbox_id"] = sandbox_id
+    return resume
+
+
+def _approval_update(
+    record: Any,
+    *,
+    state: OrchestratorState,
+    agent_id: str | None,
+    sandbox_id: str | None,
+    write_stream: bool,
+) -> dict[str, Any]:
+    settings = get_settings()
+    payload = approval_payload(record, settings)
+    message = format_approval_message(record, settings)
+    if write_stream and state.get("stream"):
+        _write_stream_content(agent_id or "approval", message)
+    return {
+        "status": "approval_required",
+        "final": message,
+        "approval": payload,
+        "approval_id": record.id,
+        "agent_results": [],
+        "workflow_results": [],
+        "citations": [],
+        "sandbox_id": sandbox_id,
     }
 
 
@@ -456,6 +541,7 @@ def build_graph(
 
             sandbox = None
             sandbox_id = None
+            keep_sandbox = False
             if card.resources.sandbox:
                 if sandbox_manager is None:
                     return {
@@ -463,8 +549,16 @@ def build_graph(
                         "final": "Sandbox is not configured.",
                         "citations": [],
                     }
+                prior = state.get("approval_resume")
+                prior_sandbox_id = (
+                    prior.get("sandbox_id") if isinstance(prior, dict) else None
+                )
                 try:
-                    sandbox = await sandbox_manager.open(card.resources.sandbox)
+                    getter = getattr(sandbox_manager, "get", None)
+                    if prior_sandbox_id and callable(getter):
+                        sandbox = getter(prior_sandbox_id)
+                    if sandbox is None:
+                        sandbox = await sandbox_manager.open(card.resources.sandbox)
                 except Exception as exc:
                     logger.exception("failed to start sandbox for agent %s", card.id)
                     return {
@@ -485,14 +579,39 @@ def build_graph(
                     approver=approver,
                     sandbox_id=sandbox_id,
                     workflow_id=state.get("workflow_id"),
+                    resume_state=_agent_resume_state(
+                        state, user, card.id, sandbox_id=sandbox_id
+                    ),
                 )
                 messages = state.get("messages", [])
                 on_chunk = (
                     _stream_writer() if state.get("stream") else None
                 )
-                result = await run_agent(card, agent, messages, on_chunk=on_chunk)
+                try:
+                    result = await run_agent(card, agent, messages, on_chunk=on_chunk)
+                except ApprovalPending as pending:
+                    keep_sandbox = True
+                    return _approval_update(
+                        pending.record,
+                        state=state,
+                        agent_id=card.id,
+                        sandbox_id=sandbox_id,
+                        write_stream=True,
+                    )
+                except ApprovalConflict:
+                    return {
+                        "status": "approval_conflict",
+                        "final": "Approval decision was already used; start a new request.",
+                        "approval": None,
+                        "approval_id": None,
+                        "citations": [],
+                    }
             finally:
-                if sandbox is not None and sandbox_manager is not None:
+                if (
+                    sandbox is not None
+                    and sandbox_manager is not None
+                    and not keep_sandbox
+                ):
                     await sandbox_manager.close(sandbox)
             citations = result.get("citations") or []
             agent_span.update(
@@ -572,6 +691,10 @@ def build_graph(
             profile = workflow_sandbox_profile(card, registry)
             sandbox = None
             sandbox_id = None
+            keep_sandbox = False
+            prior = state.get("approval_resume")
+            if not isinstance(prior, dict):
+                prior = {}
             if profile:
                 if sandbox_manager is None:
                     message = "Sandbox is not configured."
@@ -582,8 +705,13 @@ def build_graph(
                         "workflow_results": [],
                         "citations": [],
                     }
+                prior_sandbox_id = prior.get("sandbox_id")
                 try:
-                    sandbox = await sandbox_manager.open(profile)
+                    getter = getattr(sandbox_manager, "get", None)
+                    if prior_sandbox_id and callable(getter):
+                        sandbox = getter(prior_sandbox_id)
+                    if sandbox is None:
+                        sandbox = await sandbox_manager.open(profile)
                 except Exception as exc:
                     logger.exception("failed to start sandbox for workflow %s", card.id)
                     message = f"Sandbox unavailable: {type(exc).__name__}."
@@ -595,9 +723,33 @@ def build_graph(
                         "citations": [],
                     }
                 sandbox_id = sandbox.id
+            workflow_prior = prior.get("workflow")
+            if not isinstance(workflow_prior, dict):
+                workflow_prior = {}
+            nodes_progress = workflow_prior.get("nodes")
+            if not isinstance(nodes_progress, dict):
+                nodes_progress = {}
+            initial_nodes_state: dict[str, Any] = {}
+            initial_agent_results: list[dict[str, Any]] = []
+            initial_citations: list[dict[str, Any]] = []
+            for entry in nodes_progress.values():
+                if not isinstance(entry, dict):
+                    continue
+                node_state = entry.get("nodes_state")
+                if isinstance(node_state, dict):
+                    initial_nodes_state.update(node_state)
+                node_results = entry.get("agent_results")
+                if isinstance(node_results, list):
+                    initial_agent_results.extend(node_results)
+                node_citations = entry.get("citations")
+                if isinstance(node_citations, list):
+                    initial_citations.extend(node_citations)
+            progress = copy.deepcopy(nodes_progress)
             try:
                 inner_configurable: dict[str, Any] = {
-                    "user": (config or {}).get("configurable", {}).get("user")
+                    "user": (config or {}).get("configurable", {}).get("user"),
+                    "workflow_progress": progress,
+                    "approval_prior": prior,
                 }
                 if sandbox is not None:
                     inner_configurable["sandbox_session"] = sandbox
@@ -606,6 +758,10 @@ def build_graph(
                     "conversation_id": state.get("conversation_id"),
                     "messages": state.get("messages", []),
                     "workflow_id": card.id,
+                    "nodes_state": initial_nodes_state,
+                    "agent_results": initial_agent_results,
+                    "citations": initial_citations,
+                    "approval_resume": prior,
                 }
                 timeout_cm = asyncio.timeout(card.execution.timeout_seconds)
                 try:
@@ -613,6 +769,38 @@ def build_graph(
                         result = await compiled.graph.ainvoke(
                             initial, config={"configurable": inner_configurable}
                         )
+                except ApprovalPending as pending:
+                    keep_sandbox = True
+                    emit_event(
+                        "workflow_completed",
+                        workflow_id=card.id,
+                        status="approval_required",
+                    )
+                    workflow_span.update(
+                        output=f"Approval required for workflow {card.id}.",
+                        metadata={"status": "approval_required"},
+                    )
+                    return {
+                        **_approval_update(
+                            pending.record,
+                            state=state,
+                            agent_id=None,
+                            sandbox_id=sandbox_id,
+                            write_stream=False,
+                        ),
+                        "workflow_id": card.id,
+                    }
+                except ApprovalConflict:
+                    message = "Approval decision was already used; start a new request."
+                    workflow_span.update(output=message)
+                    return {
+                        "status": "approval_conflict",
+                        "final": message,
+                        "workflow_results": [],
+                        "agent_results": [],
+                        "citations": [],
+                        "sandbox_id": sandbox_id,
+                    }
                 except TimeoutError:
                     if not timeout_cm.expired():
                         emit_event(
@@ -653,7 +841,11 @@ def build_graph(
                         "sandbox_id": sandbox_id,
                     }
             finally:
-                if sandbox is not None and sandbox_manager is not None:
+                if (
+                    sandbox is not None
+                    and sandbox_manager is not None
+                    and not keep_sandbox
+                ):
                     await sandbox_manager.close(sandbox)
 
             results = list(result.get("agent_results") or [])
@@ -718,7 +910,10 @@ def build_graph(
         rewritten_results = _rewrite_result_outputs(results, citations)
         final: str
         if state.get("status") == "approval_required":
-            final = "Approval required to continue this workflow."
+            final = (
+                state.get("final")
+                or "Approval required to continue this workflow."
+            )
         elif state.get("status") == "timeout" and state.get("final"):
             final = state.get("final") or ""
         elif state.get("status") == "failed" and state.get("final") and not results:
@@ -765,6 +960,8 @@ def build_graph(
             "citations": citations,
             "workflow_results": rewritten_results,
             "agent_results": rewritten_results,
+            "approval": state.get("approval"),
+            "approval_id": state.get("approval_id"),
         }
 
     def _after_route(state: OrchestratorState) -> str:

@@ -10,6 +10,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
+from ..security.approval import ApprovalPending
 from ..services.citations import (
     Citation,
     citation_from_dict,
@@ -150,6 +151,14 @@ async def run_agent(
             "usage": usage,
             "citations": citations,
         }
+    except ApprovalPending as pending:
+        emit_event(
+            "agent_completed",
+            agent_id=card.id,
+            status="approval_required",
+            approval_id=pending.record.id,
+        )
+        raise
     except Exception:
         emit_event("agent_failed", agent_id=card.id, status="error")
         raise

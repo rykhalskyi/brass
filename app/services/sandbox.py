@@ -1112,6 +1112,14 @@ class SandboxManager:
         self._sessions[session.id] = session
         return session
 
+    def get(self, session_id: str | None) -> SandboxSession | None:
+        if not session_id:
+            return None
+        session = self._sessions.get(session_id)
+        if session is not None and not getattr(session, "_started", True):
+            return None
+        return session
+
     async def close(self, session: SandboxSession) -> None:
         self._sessions.pop(session.id, None)
         await session.stop()

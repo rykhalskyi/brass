@@ -8,17 +8,18 @@ from fastapi.responses import JSONResponse
 from . import __version__
 from .agents.factory import AgentFactory
 from .agents.registry import AgentRegistry
-from .api import chat, health, models
+from .api import approvals, chat, health, models
 from .config import get_settings
 from .logging import install_access_log_filters
 from .orchestration.graph import build_graph
 from .orchestration.index import InMemoryIndex, index_registry
 from .orchestration.router import Router
 from .orchestration.workflows import WorkflowRegistryManager
+from .persistence.approvals import make_approval_store
 from .persistence.checkpoints import make_checkpointer
 from .registries.mcp_registry import McpRegistry
 from .registries.skill_registry import SkillRegistry
-from .security.approval import build_approver
+from .security.approval import DurableApprover, build_approver
 from .security.auth import AuthenticationError, build_authenticator
 from .security.policy import Authorizer, SecurityPolicy
 from .services.embeddings import Embeddings
@@ -61,7 +62,21 @@ async def lifespan(app: FastAPI):
     policy = SecurityPolicy.load(settings.security_policy_file)
     authorizer = Authorizer(policy, enforce=settings.brass_auth_enabled)
     app.state.authorizer = authorizer
-    approver = build_approver(settings.approval_url, settings.approval_token)
+    approval_store = make_approval_store(settings.database_url)
+    app.state.approval_store = approval_store
+    if settings.approval_backend == "webhook":
+        approver = build_approver(settings.approval_url, settings.approval_token)
+    else:
+        if settings.database_url:
+            await approval_store.ensure_schema()
+        else:
+            logger.warning(
+                "durable approvals require DATABASE_URL; approval-required tools "
+                "will fail closed without a database"
+            )
+        approver = DurableApprover(
+            approval_store, ttl_seconds=settings.approval_ttl_seconds
+        )
     app.state.approver = approver
 
     sandbox_config = SandboxConfig.load(settings.sandbox_config_file).with_overrides(
@@ -165,3 +180,4 @@ async def _authentication_error(_: Request, exc: AuthenticationError) -> JSONRes
 app.include_router(health.router)
 app.include_router(models.router)
 app.include_router(chat.router)
+app.include_router(approvals.router)

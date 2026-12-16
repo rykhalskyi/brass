@@ -14,7 +14,8 @@ from chat (with buttons where possible).
 Related: [`workflows-and-sandboxes.md`](workflows-and-sandboxes.md),
 [`as-built-architecture.md`](as-built-architecture.md),
 [`specs/admin-control-plane.md`](specs/admin-control-plane.md),
-[`plans/phase-4-knowledge-tools.md`](plans/phase-4-knowledge-tools.md).
+[`plans/phase-4-knowledge-tools.md`](plans/phase-4-knowledge-tools.md),
+[`plans/approvals-implementation.md`](plans/approvals-implementation.md).
 
 ## 1. Authorization vs approval
 
@@ -159,30 +160,13 @@ Workflow cards support `kind: approval` nodes (`app/orchestration/workflows.py`)
    enforcement, actor binding beyond the request context, idempotent decision,
    or record of which approver/user decided (beyond audit events/outcome).
 
-## 4. Recommended UX: approve in chat with buttons
+## 4. Recommended UX: Open WebUI inline buttons, hosted page as configurable fallback
 
-The simplest user experience is: when an agent needs approval, the chat shows
-the exact pending action and the user clicks **Approve** or **Deny** in the same
-conversation. Implementation can be incremental.
+The preferred experience is **inline Approve/Deny buttons in Open WebUI**, with a
+**configurable Brass-hosted approval page/link as fallback** when inline buttons
+are unavailable. Both use the same durable backend and decision API.
 
-### Option A — Brass-hosted approval link/page (minimum work, works in any chat)
-
-1. Brass persists a pending approval record and returns a normal assistant
-   message in the chat:
-
-   > **Approval required:** `sandbox__exec` wants to run `gh auth status`.
-   > [Review and approve](https://brass.lan/approvals/<id>)
-
-2. The link opens a tiny Brass-hosted page (plain HTML or a minimal FastAPI
-   route) showing agent, tool, sanitized arguments/command preview, workflow and
-   expiry, with **Approve** and **Deny** buttons.
-3. Clicking a button POSTs to Brass (session/bearer protected, CSRF-safe),
-   records the decision and resumes the paused run; the page shows the resumed
-   answer/status.
-4. No Open WebUI plugin is required. This is the least moving parts and still
-   “in the chat” as a one-click link.
-
-### Option B — Inline buttons in Open WebUI (target UX, needs a small plugin)
+### Option B — Inline buttons in Open WebUI (primary UX)
 
 Open WebUI already has a custom Filter/Pipe precedent
 (`integrations/openwebui/brass_conversation_id.py`). Add an Open WebUI
@@ -196,10 +180,31 @@ Filter/Pipe plugin that:
 - resumes the run and injects/appends the continuation (or tells the user a new
   message will arrive) in the same chat.
 
-This gives true in-chat buttons, at the cost of maintaining an Open WebUI
-plugin and defining a non-standard metadata/marker contract (keep SSE payloads
-OpenAI-compatible; put metadata in the JSON response `brass` object and/or a
-harmless content marker).
+Keep SSE payloads OpenAI-compatible; put approval metadata in the JSON response
+`brass` object and/or a harmless content marker parsed by the plugin. The
+approval payload carries id, status, tool/server preview, expiry and the
+optional fallback URL.
+
+### Option A — Brass-hosted approval link/page (configurable fallback)
+
+Enabled by configuration (for example `APPROVAL_UI_MODE=inline|link|both`, or a
+fallback-link toggle); the default prefers inline buttons and can include the
+link as a fallback. When enabled:
+
+1. Brass persists a pending approval record and returns a normal assistant
+   message in the chat:
+
+   > **Approval required:** `sandbox__exec` wants to run `gh auth status`.
+   > [Review and approve](https://brass.lan/approvals/<id>)
+
+2. The link opens a tiny Brass-hosted page (plain HTML or a minimal FastAPI
+   route) showing agent, tool, sanitized arguments/command preview, workflow and
+   expiry, with **Approve** and **Deny** buttons.
+3. Clicking a button POSTs to Brass (session/bearer protected, CSRF-safe),
+   records the decision and resumes the paused run; the page shows the resumed
+   answer/status.
+4. No Open WebUI plugin is required, so this works in any chat client and acts
+   as the fallback path.
 
 ### Shared backend design (prerequisite for either UX)
 
@@ -256,10 +261,12 @@ harmless content marker).
 2. **Backend durable approvals:** Postgres-backed approvals + LangGraph
    interrupt/resume + decision API + tests (including expiry, actor mismatch,
    double-decision, denial path, audit redaction).
-3. **Option A UI:** minimal FastAPI approval page + chat message with link;
+3. **Open WebUI inline buttons (Option B, primary):** add a Filter/Pipe plugin
+   in `integrations/openwebui/` that renders buttons and calls the decision API;
    verify end-to-end `sandbox__exec` approval → resume.
-4. **Open WebUI inline buttons (Option B):** add a Filter/Pipe plugin in
-   `integrations/openwebui/` that renders buttons and calls the decision API.
+4. **Option A fallback UI:** minimal FastAPI approval page + chat message with
+   link, gated by configurable mode/fallback setting; verify it works without the
+   plugin.
 5. **Phase 5 integration:** move security policy/approval rules and sandbox
    profiles into the persistent store/Admin API so policy edits no longer need
    image rebuilds.
@@ -273,17 +280,21 @@ Likely files:
   decision lifecycle.
 - `app/agents/generic.py`, `app/orchestration/graph.py` /
   `app/orchestration/workflows.py` — interrupt handling and resume with decision.
-- New `app/api/approvals.py`, `app/main.py` — endpoints + minimal HTML page.
+- New `app/api/approvals.py`, `app/main.py` — endpoints + minimal fallback HTML page.
 - `config/security.yaml` — risk-scoped approval policy (and Phase 5 store seed).
-- `integrations/openwebui/` — optional approval buttons plugin.
+- `integrations/openwebui/` — primary approval inline-buttons plugin (and shared
+  metadata/marker contract).
 - Tests: approval store lifecycle, API authz/actor binding/expiry/double
   decision, graph pause/resume approve/deny, workflow approval node, redaction,
   no secret leakage in chat/approver payloads.
 
 Acceptance:
 - A chat request that hits an approval-required tool stops without executing it,
-  shows a sanitized approval request with Approve/Deny (link/page and/or inline
-  buttons), and resumes correctly on approval or returns a clean denial on deny.
+  shows a sanitized approval request with Approve/Deny inline buttons in Open
+  WebUI (with the hosted link/page as a configurable fallback), and resumes
+  correctly on approval or returns a clean denial on deny.
+- Inline-button mode and link-fallback mode are both configurable and use the
+  same approval records/decision API.
 - Pending approvals expire safely; only the authorized actor can decide; every
   decision is audited; credentials never appear in approval records/UI/logs.
 - Existing synchronous webhook approval tests stay green and the seam remains

@@ -25,9 +25,10 @@ from openai.types.chat import (
 )
 
 from ..config import get_settings
+from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpServer
 from ..registries.skill_registry import Skill
-from ..security.approval import ApprovalDecision, Approver, maybe_request
+from ..security.approval import ApprovalDecision, ApprovalPending, Approver, maybe_request
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_tool_call, sanitize_text
@@ -157,6 +158,7 @@ class GenericAgent:
         sandbox_id: str | None = None,
         workflow_id: str | None = None,
         node_id: str | None = None,
+        resume_state: dict[str, Any] | None = None,
     ) -> None:
         self.card = card
         self._client = client
@@ -170,6 +172,8 @@ class GenericAgent:
         self._sandbox_id = sandbox_id or getattr(bundle_sandbox, "id", None)
         self._workflow_id = workflow_id
         self._node_id = node_id
+        self._resume_state = resume_state or {}
+        self._approval_cursor: dict[str, Any] | None = None
         self._tool_bindings: list[_ToolBinding] | None = None
         skills = bundle.skills if bundle is not None else []
         self._skills_by_id = {skill.id: skill for skill in skills}
@@ -643,7 +647,37 @@ class GenericAgent:
         schemas = self._tool_schemas(bindings)
         by_name = {binding.name: binding for binding in bindings}
         max_steps = max(1, self.card.execution.max_iterations)
-        for _ in range(max_steps):
+        start_step = 0
+        cursor = self._agent_resume_cursor()
+        if cursor is not None:
+            chat_messages = cast(
+                list[ChatCompletionMessageParam], copy.deepcopy(cursor["chat_messages"])
+            )
+            usage.update(
+                {
+                    key: int(value)
+                    for key, value in (cursor.get("usage") or {}).items()
+                    if isinstance(value, int)
+                }
+            )
+            if isinstance(cursor.get("max_steps"), int):
+                max_steps = max(1, min(max_steps, cursor["max_steps"]))
+            step = cursor.get("step")
+            if isinstance(step, int) and step >= 0:
+                start_step = step + 1
+            pending_call = self._restore_tool_call(cursor.get("pending_call"))
+            if pending_call is not None:
+                self._approval_cursor = cursor
+                try:
+                    chat_messages.append(
+                        cast(
+                            ChatCompletionMessageParam,
+                            await self._execute_tool_call(pending_call, by_name),
+                        )
+                    )
+                finally:
+                    self._approval_cursor = None
+        for step in range(start_step, max_steps):
             chat_messages = self._fit_context(chat_messages, bindings)
             response = await self._client.chat.completions.create(
                 model=self._model(),
@@ -671,12 +705,19 @@ class GenericAgent:
                 cast(ChatCompletionMessageParam, _assistant_tool_message(message, tool_calls))
             )
             for tool_call in tool_calls:
-                chat_messages.append(
-                    cast(
-                        ChatCompletionMessageParam,
-                        await self._execute_tool_call(tool_call, by_name),
-                    )
+                self._approval_cursor = self._build_agent_cursor(
+                    mode="run",
+                    step=step,
+                    chat_messages=chat_messages,
+                    tool_call=tool_call,
+                    usage=usage,
+                    max_steps=max_steps,
                 )
+                try:
+                    result_message = await self._execute_tool_call(tool_call, by_name)
+                finally:
+                    self._approval_cursor = None
+                chat_messages.append(cast(ChatCompletionMessageParam, result_message))
         # Budget exhausted: one final call without tools so the last tool result
         # still reaches the model.
         chat_messages.append(
@@ -696,6 +737,70 @@ class GenericAgent:
         _merge_usage(usage, response.usage)
         output = response.choices[0].message.content or "Reached the tool iteration limit."
         return output, "max_iterations"
+
+    def _approval_resume(self) -> dict[str, Any]:
+        resume = dict(self._resume_state or {})
+        if self._approval_cursor is not None:
+            resume["agent"] = self._approval_cursor
+        return resume
+
+    def _agent_resume_cursor(self) -> dict[str, Any] | None:
+        cursor = (self._resume_state or {}).get("agent")
+        if not isinstance(cursor, dict):
+            return None
+        if cursor.get("agent_id") not in (None, self.card.id):
+            return None
+        if cursor.get("workflow_id") not in (None, self._workflow_id):
+            return None
+        if cursor.get("node_id") not in (None, self._node_id):
+            return None
+        if not isinstance(cursor.get("chat_messages"), list):
+            return None
+        return cursor
+
+    def _build_agent_cursor(
+        self,
+        *,
+        mode: str,
+        step: int,
+        chat_messages: list[Any],
+        tool_call: Any,
+        usage: dict[str, int],
+        max_steps: int,
+        output_parts: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "agent_id": self.card.id,
+            "workflow_id": self._workflow_id,
+            "node_id": self._node_id,
+            "mode": mode,
+            "step": step,
+            "chat_messages": copy.deepcopy(chat_messages),
+            "pending_call": {
+                "id": getattr(tool_call, "id", None),
+                "name": tool_call.function.name,
+                "arguments": getattr(tool_call.function, "arguments", None) or "{}",
+            },
+            "usage": dict(usage),
+            "max_steps": max_steps,
+            "output_parts": list(output_parts or []),
+        }
+
+    @staticmethod
+    def _restore_tool_call(payload: Any) -> Any | None:
+        if not isinstance(payload, dict):
+            return None
+        name = payload.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        return SimpleNamespace(
+            id=payload.get("id"),
+            type="function",
+            function=SimpleNamespace(
+                name=name,
+                arguments=payload.get("arguments") or "{}",
+            ),
+        )
 
     async def _execute_tool_call(
         self, tool_call: Any, by_name: dict[str, _ToolBinding]
@@ -784,9 +889,47 @@ class GenericAgent:
                     sandbox_id=self._sandbox_id,
                     workflow_id=self._workflow_id,
                     node_id=self._node_id,
+                    call_id=getattr(tool_call, "id", None),
+                    resume=self._approval_resume(),
                 )
                 try:
                     decision = await self._approver.approve(request)
+                except ApprovalPending as pending:
+                    self._audit(
+                        binding=binding,
+                        server=None,
+                        tool=binding.tool.name,
+                        arguments=arguments,
+                        outcome="approval_required",
+                        started=started,
+                        reason="requires_approval",
+                    )
+                    emit_event(
+                        "tool_execution_failed",
+                        agent_id=self.card.id,
+                        **_tool_event_fields(binding),
+                        reason="approval_required",
+                        approval_id=pending.record.id,
+                    )
+                    raise
+                except ApprovalConflict as conflict:
+                    self._audit(
+                        binding=binding,
+                        server=None,
+                        tool=binding.tool.name,
+                        arguments=arguments,
+                        outcome="approval_conflict",
+                        started=started,
+                        reason="approval_already_consumed",
+                    )
+                    emit_event(
+                        "tool_execution_failed",
+                        agent_id=self.card.id,
+                        **_tool_event_fields(binding),
+                        reason="approval_conflict",
+                        approval_id=str(conflict),
+                    )
+                    raise
                 except Exception as exc:  # noqa: BLE001 - fail closed on approver errors
                     decision = ApprovalDecision(
                         allowed=False, reason=f"approver error: {type(exc).__name__}"
@@ -808,9 +951,11 @@ class GenericAgent:
                     **_tool_event_fields(binding),
                     reason="approval_required",
                 )
-                return _tool_message(
-                    call_id, f"Tool error: approval required for tool {name!r}."
-                )
+                if reason.lower().startswith("denied"):
+                    detail = f"approval denied for tool {name!r}"
+                else:
+                    detail = f"approval required for tool {name!r}"
+                return _tool_message(call_id, f"Tool error: {detail}.")
 
         emit_event(
             "tool_execution_started",
@@ -902,11 +1047,41 @@ class GenericAgent:
         by_name = {binding.name: binding for binding in bindings}
         usage: dict[str, int] = {}
         max_steps = max(1, self.card.execution.max_iterations)
+        start_step = 0
+        resumed_output_parts: list[str] = []
+        cursor = self._agent_resume_cursor()
+        if cursor is not None:
+            chat_messages = cast(
+                list[ChatCompletionMessageParam], copy.deepcopy(cursor["chat_messages"])
+            )
+            usage.update(
+                {
+                    key: int(value)
+                    for key, value in (cursor.get("usage") or {}).items()
+                    if isinstance(value, int)
+                }
+            )
+            resumed_output_parts = [
+                item for item in (cursor.get("output_parts") or []) if isinstance(item, str)
+            ]
+            if isinstance(cursor.get("max_steps"), int):
+                max_steps = max(1, min(max_steps, cursor["max_steps"]))
+            step = cursor.get("step")
+            if isinstance(step, int) and step >= 0:
+                start_step = step + 1
+            pending_call = self._restore_tool_call(cursor.get("pending_call"))
+            if pending_call is not None:
+                self._approval_cursor = cursor
+                try:
+                    result_message = await self._execute_tool_call(pending_call, by_name)
+                finally:
+                    self._approval_cursor = None
+                chat_messages.append(cast(ChatCompletionMessageParam, result_message))
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
         ) as generation_span:
-            output_parts: list[str] = []
-            for _ in range(max_steps):
+            output_parts: list[str] = list(resumed_output_parts)
+            for step in range(start_step, max_steps):
                 chat_messages = self._fit_context(chat_messages, bindings)
                 sink: dict[str, Any] = {}
                 content_parts: list[str] = []
@@ -948,12 +1123,20 @@ class GenericAgent:
                     )
                 )
                 for tool_call in tool_calls:
-                    chat_messages.append(
-                        cast(
-                            ChatCompletionMessageParam,
-                            await self._execute_tool_call(tool_call, by_name),
-                        )
+                    self._approval_cursor = self._build_agent_cursor(
+                        mode="stream",
+                        step=step,
+                        chat_messages=chat_messages,
+                        tool_call=tool_call,
+                        usage=usage,
+                        max_steps=max_steps,
+                        output_parts=output_parts,
                     )
+                    try:
+                        result_message = await self._execute_tool_call(tool_call, by_name)
+                    finally:
+                        self._approval_cursor = None
+                    chat_messages.append(cast(ChatCompletionMessageParam, result_message))
             # Budget exhausted: stream one final answer without tools.
             chat_messages.append(
                 cast(
