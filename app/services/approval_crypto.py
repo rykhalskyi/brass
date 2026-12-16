@@ -12,6 +12,10 @@ from cryptography.fernet import Fernet, InvalidToken
 _MARKER = "__brass_encrypted__"
 
 
+class ContinuationDecryptError(RuntimeError):
+    pass
+
+
 def _fernet_key(database_url: str | None, configured: str | None) -> bytes:
     if configured:
         try:
@@ -45,10 +49,16 @@ class ContinuationCipher:
             return payload
         try:
             raw = self._fernet.decrypt(token.encode("ascii"))
-        except InvalidToken:
-            return {}
+        except (InvalidToken, ValueError) as exc:
+            raise ContinuationDecryptError(
+                "approval continuation could not be decrypted"
+            ) from exc
         try:
             decoded = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return {}
-        return decoded if isinstance(decoded, dict) else {}
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ContinuationDecryptError(
+                "approval continuation payload is malformed"
+            ) from exc
+        if not isinstance(decoded, dict):
+            raise ContinuationDecryptError("approval continuation payload is invalid")
+        return decoded

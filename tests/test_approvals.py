@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import secrets
@@ -1200,7 +1201,7 @@ def test_checkpoints_scrub_approval_markers_and_tokens():
 
 
 def test_continuation_cipher_encrypts_at_rest():
-    from app.services.approval_crypto import ContinuationCipher
+    from app.services.approval_crypto import ContinuationCipher, ContinuationDecryptError
 
     cipher = ContinuationCipher("postgresql://brass:secret@db/brass")
     payload = {
@@ -1214,6 +1215,11 @@ def test_continuation_cipher_encrypts_at_rest():
     assert cipher.decrypt(encrypted) == payload
     # Legacy plaintext rows remain readable.
     assert cipher.decrypt({"legacy": True}) == {"legacy": True}
+    wrong = ContinuationCipher("postgresql://brass:secret@db/brass", "other-key")
+    with pytest.raises(ContinuationDecryptError):
+        wrong.decrypt(encrypted)
+    with pytest.raises(ContinuationDecryptError):
+        wrong.decrypt({"__brass_encrypted__": "not-a-token"})
 
 
 @pytest.mark.asyncio
@@ -1233,6 +1239,7 @@ async def test_sandbox_retention_reaps_expired_session_and_get_cancels():
             self.stopped = False
 
         async def stop(self):
+            await asyncio.sleep(0)
             self.stopped = True
             self._started = False
 
@@ -1492,3 +1499,105 @@ async def test_streaming_approval_conflict_emits_message():
         if isinstance(chunk, dict)
     )
     assert "Approval decision was already used" in content
+
+def test_approval_decrypt_failure_marks_resume_failed(monkeypatch):
+    store = FakeApprovalStore()
+    _enable_app(monkeypatch, store)
+    record = _record(
+        actor="user:alice",
+        continuation={
+            "messages": [{"role": "user", "content": "run"}],
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+            "explicit_agent_id": "general_assistant",
+        },
+    )
+    record.continuation_error = "approval continuation could not be decrypted"
+    store.records[record.id] = record
+    headers = {
+        "Authorization": "Bearer test-token",
+        "X-OpenWebUI-User-Id": "alice",
+        "X-OpenWebUI-User-Role": "user",
+    }
+
+    class FailIfCalledGraph:
+        async def ainvoke(self, state, config):
+            raise AssertionError("graph must not resume with unreadable continuation")
+
+    with TestClient(app) as client:
+        app.state.graph = FailIfCalledGraph()
+        response = client.post(
+            f"/api/approvals/{record.id}/decision",
+            headers=headers,
+            json={"decision": "approve"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["approval"]["resume_status"] == "failed"
+    assert body["final"] == "The approved action could not be resumed."
+
+
+@pytest.mark.asyncio
+async def test_parallel_node_cancels_branch_tasks_on_outer_cancellation():
+    from app.agents.registry import AgentRegistry
+    from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
+
+    state_flags = {"cancelled": False}
+
+    class SlowAgent:
+        def __init__(self, card):
+            self.card = card
+
+        async def run(self, messages):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                state_flags["cancelled"] = True
+                raise
+            return {
+                "agent_id": self.card.id,
+                "output": "slow",
+                "status": "ok",
+                "usage": {},
+                "citations": [],
+            }
+
+    class Factory:
+        def build(self, card, bundle=None, **kwargs):
+            return SlowAgent(card)
+
+    registry = AgentRegistry([AgentCard(id="slow", name="Slow")])
+    card = WorkflowCard.model_validate(
+        {
+            "id": "cancel_par",
+            "nodes": [
+                {
+                    "id": "both",
+                    "kind": "parallel",
+                    "refs": ["slow"],
+                    "read_only": True,
+                }
+            ],
+        }
+    )
+    workflows = WorkflowRegistry.from_cards(
+        [card], agents=registry, factory=Factory()
+    )
+    graph = build_graph(registry, Factory(), workflow_registry=workflows)
+    task = asyncio.create_task(
+        graph.ainvoke(
+            {
+                "request_id": "req-cancel",
+                "conversation_id": "conv-cancel",
+                "messages": [{"role": "user", "content": "go"}],
+                "explicit_workflow_id": "cancel_par",
+            },
+            config={"configurable": {"thread_id": "conv-cancel"}},
+        )
+    )
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.05)
+    assert state_flags["cancelled"] is True

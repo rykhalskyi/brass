@@ -671,51 +671,62 @@ def _compile_workflow(
                     return result
 
                 tasks = [asyncio.create_task(run_branch(ref)) for ref in node.refs]
-                done, pending_tasks = await asyncio.wait(
-                    tasks, return_when=asyncio.FIRST_EXCEPTION
-                )
-                exceptions: list[BaseException] = []
-                for task in tasks:
-                    if task.done():
-                        task_error = task.exception()
-                        if task_error is not None:
-                            exceptions.append(task_error)
-                approval_exception: BaseException | None = next(
-                    (
-                        exc
-                        for exc in exceptions
-                        if isinstance(exc, (ApprovalPending, ApprovalConflict))
-                    ),
-                    None,
-                )
-                if approval_exception is not None:
+                try:
+                    done, pending_tasks = await asyncio.wait(
+                        tasks, return_when=asyncio.FIRST_EXCEPTION
+                    )
+                    exceptions: list[BaseException] = []
+                    for task in tasks:
+                        if task.done() and not task.cancelled():
+                            task_error = task.exception()
+                            if task_error is not None:
+                                exceptions.append(task_error)
+                    approval_exception: BaseException | None = next(
+                        (
+                            exc
+                            for exc in exceptions
+                            if isinstance(exc, (ApprovalPending, ApprovalConflict))
+                        ),
+                        None,
+                    )
+                    if approval_exception is not None:
+                        if pending_tasks:
+                            await asyncio.gather(*pending_tasks, return_exceptions=True)
+                        raise approval_exception
+                    if exceptions:
+                        for task in pending_tasks:
+                            task.cancel()
+                        if pending_tasks:
+                            await asyncio.gather(*pending_tasks, return_exceptions=True)
+                        raise exceptions[0]
                     if pending_tasks:
-                        await asyncio.gather(*pending_tasks, return_exceptions=True)
-                    raise approval_exception
-                if exceptions:
-                    for task in pending_tasks:
-                        task.cancel()
-                    if pending_tasks:
-                        await asyncio.gather(*pending_tasks, return_exceptions=True)
-                    raise exceptions[0]
-                if pending_tasks:
-                    await asyncio.gather(*pending_tasks)
-                results = [task.result() for task in tasks]
-                citations: list[dict[str, Any]] = []
-                for result in results:
-                    citations.extend(result.get("citations") or [])
-                status = "ok" if all(result["status"] == "ok" for result in results) else "failed"
-                payload = {
-                    "status": status,
-                    "results": results,
-                    "outputs": {result["agent_id"]: result["output"] for result in results},
-                    "output": "\n\n".join(result["output"] for result in results),
-                }
-                return {
-                    "nodes_state": {node.id: payload},
-                    "agent_results": results,
-                    "citations": citations,
-                }
+                        await asyncio.gather(*pending_tasks)
+                    results = [task.result() for task in tasks]
+                    citations: list[dict[str, Any]] = []
+                    for result in results:
+                        citations.extend(result.get("citations") or [])
+                    status = (
+                        "ok"
+                        if all(result["status"] == "ok" for result in results)
+                        else "failed"
+                    )
+                    payload = {
+                        "status": status,
+                        "results": results,
+                        "outputs": {result["agent_id"]: result["output"] for result in results},
+                        "output": "\n\n".join(result["output"] for result in results),
+                    }
+                    return {
+                        "nodes_state": {node.id: payload},
+                        "agent_results": results,
+                        "citations": citations,
+                    }
+                except BaseException:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
 
             if node.kind == "approval":
                 if approver is None:

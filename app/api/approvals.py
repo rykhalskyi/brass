@@ -83,6 +83,8 @@ async def resume_record(
     graph: Any, record: ApprovalRecord
 ) -> dict[str, Any] | None:
     continuation = record.continuation or {}
+    if record.continuation_error:
+        raise RuntimeError(record.continuation_error)
     if graph is None or not continuation:
         return None
     stored_user = UserContext.from_dict(continuation.get("user"))
@@ -131,11 +133,11 @@ async def _resume(
         logger.exception("approval resume failed for %s", record.id)
         try:
             await store.update_resume(
-                record.id, status="failed", error="resume failed"
+                record.id, status="failed", error="approval resume failed"
             )
         except Exception:
             logger.exception("failed to mark approval %s failed", record.id)
-        return _failed_resume(record), "failed", "resume failed"
+        return _failed_resume(record), "failed", "approval resume failed"
     if resumed is None:
         try:
             await store.update_resume(record.id, status="skipped")

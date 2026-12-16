@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,9 +12,11 @@ from typing import Any, Protocol
 import psycopg
 from psycopg.types.json import Jsonb
 
-from ..services.approval_crypto import ContinuationCipher
+from ..services.approval_crypto import ContinuationCipher, ContinuationDecryptError
 
 _SCHEMA_VERSION = 2
+
+logger = logging.getLogger(__name__)
 _SCHEMA_LOCK_KEY = 734632198
 
 _COLUMNS = (
@@ -153,6 +156,7 @@ class ApprovalRecord:
     csrf_token: str = ""
     resume_status: str = "not_started"
     resume_error: str = ""
+    continuation_error: str = ""
 
     def is_expired(self, now: datetime | None = None) -> bool:
         return self.expires_at <= (now or utcnow())
@@ -251,8 +255,18 @@ def _row_to_record(
             continuation = json.loads(continuation)
         except ValueError:
             continuation = {}
+    continuation_error = ""
     if cipher is not None:
-        continuation = cipher.decrypt(continuation)
+        try:
+            continuation = cipher.decrypt(continuation)
+        except ContinuationDecryptError as exc:
+            logger.warning(
+                "approval continuation decrypt failed for %s: %s",
+                row.get("id") if isinstance(row, dict) else "unknown",
+                type(exc).__name__,
+            )
+            continuation = {}
+            continuation_error = str(exc)
     return ApprovalRecord(
         id=str(row["id"]),
         request_id=row["request_id"],
@@ -279,6 +293,7 @@ def _row_to_record(
         csrf_token=row["csrf_token"] or "",
         resume_status=row["resume_status"] or "not_started",
         resume_error=row["resume_error"] or "",
+        continuation_error=continuation_error,
     )
 
 

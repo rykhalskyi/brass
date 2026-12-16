@@ -1116,7 +1116,13 @@ class SandboxManager:
 
     def _cancel_retention(self, session_id: str) -> None:
         task = self._retention_tasks.pop(session_id, None)
-        if task is not None and not task.done():
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
             task.cancel()
 
     def retain_until(self, session: SandboxSession, expires_at: datetime) -> None:
@@ -1132,6 +1138,8 @@ class SandboxManager:
                 await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 return
+            # Remove our own entry before close() cancels retention tasks.
+            self._retention_tasks.pop(session.id, None)
             if self._sessions.get(session.id) is not session:
                 return
             logger.info("closing expired sandbox session %s", session.id)
