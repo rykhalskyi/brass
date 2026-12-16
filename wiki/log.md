@@ -57,3 +57,4 @@
 ## [2026-12-16] fix | Approval review fixes: resumable agent/workflow cursors + skip completed nodes, replay conflict handling, token scrubbing in traces/checkpoints, no-token fallback URL + no-store/no-referrer headers, non-empty token validation, retryable failed resumes, streaming plugin buffer fixes
 ## [2026-12-16] fix | Approval review round 2: encrypt continuation at rest, reap sandbox sessions at approval expiry, fragment-token fallback page with no token disclosure, parallel branch progress, citation restoration on resume, streaming approval_conflict chunk
 ## [2026-12-16] fix | Approval review round 3: sandbox reaper self-cancel guard, parallel branch task cleanup on outer cancellation, surface continuation decrypt failures as failed resumes
+## [2026-12-16] release | Bump Brass to 0.3.0 for durable approvals (PostgreSQL store, pause/resume, decision API, Open WebUI buttons, fallback page)
