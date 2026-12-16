@@ -125,9 +125,10 @@ wheels = [
 
 [[package]]
 name = "brass-section"
-version = "0.2.3"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "langfuse" },
@@ -155,6 +156,7 @@ pullini = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=42" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "langfuse", specifier = ">=3.0" },

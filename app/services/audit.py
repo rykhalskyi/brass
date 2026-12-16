@@ -100,6 +100,7 @@ def audit_security_event(
     sandbox_id: str | None = None,
     workflow_id: str | None = None,
     node_id: str | None = None,
+    approval_id: str | None = None,
 ) -> dict[str, Any]:
     record: dict[str, Any] = {
         "event": sanitize_text(event, _MAX_IDENTIFIER_CHARS),
@@ -117,6 +118,7 @@ def audit_security_event(
         ("sandbox_id", sandbox_id),
         ("workflow_id", workflow_id),
         ("node_id", node_id),
+        ("approval_id", approval_id),
     ):
         if value is not None:
             record[key] = sanitize_text(value, _MAX_IDENTIFIER_CHARS)

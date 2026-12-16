@@ -25,3 +25,6 @@ class OrchestratorState(TypedDict, total=False):
     tool_calls: list[dict[str, Any]]
     status: str
     final: str | None
+    approval: dict[str, Any] | None
+    approval_id: str | None
+    approval_resume: dict[str, Any] | None

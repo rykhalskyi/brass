@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 
 @dataclass(frozen=True)
@@ -46,3 +47,8 @@ class UserContext:
             service_id=data.get("service_id"),
             auth_method=data.get("auth_method", "anonymous"),
         )
+
+
+def thread_id_for(user: UserContext, conversation_id: str) -> str:
+    """Actor-scoped checkpoint/trace key so users cannot share a thread id."""
+    return f"{quote(user.actor, safe='')}:{quote(conversation_id, safe='')}"

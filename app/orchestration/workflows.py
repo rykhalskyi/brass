@@ -9,6 +9,7 @@ last-good registry when a reload fails.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -27,9 +28,16 @@ from ..agents.factory import AgentFactory
 from ..agents.registry import Activation, AgentRegistry, ModelRef
 from ..agents.resolver import resolve_dependencies
 from ..agents.runtime import emit_event, run_agent
+from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
 from ..registries.skill_registry import SkillRegistry
-from ..security.approval import ApprovalDecision, ApprovalRequest, Approver
+from ..security.approval import (
+    ApprovalDecision,
+    ApprovalPending,
+    ApprovalRequest,
+    Approver,
+    DurableApprover,
+)
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_security_event
@@ -118,6 +126,7 @@ class WorkflowState(TypedDict, total=False):
     status: str
     final: str | None
     approval_denied: bool
+    approval_resume: dict[str, Any] | None
 
 
 class _WorkflowGraph(Protocol):
@@ -516,6 +525,28 @@ class _AgentRunner:
             if isinstance(sandbox, SandboxSession):
                 bundle = replace(bundle, sandbox=sandbox, sandbox_read_only=read_only)
                 sandbox_id = sandbox.id
+            progress = configurable.get("workflow_progress")
+            prior = configurable.get("approval_prior")
+            if not isinstance(prior, dict):
+                prior = {}
+            resume_state = {
+                "request_id": state.get("request_id"),
+                "conversation_id": state.get("conversation_id"),
+                "messages": state.get("messages") or [],
+                "user": user.to_dict(),
+                "explicit_workflow_id": state.get("workflow_id"),
+                "workflow_id": state.get("workflow_id"),
+                "stream": False,
+                "workflow": {
+                    "workflow_id": state.get("workflow_id"),
+                    "nodes": progress if isinstance(progress, dict) else {},
+                },
+            }
+            if isinstance(prior.get("agent"), dict):
+                resume_state["agent"] = prior["agent"]
+            prior_sandbox = prior.get("sandbox_id")
+            if sandbox_id or prior_sandbox:
+                resume_state["sandbox_id"] = sandbox_id or prior_sandbox
             agent = self._factory.build(
                 card,
                 bundle,
@@ -527,6 +558,7 @@ class _AgentRunner:
                 sandbox_id=sandbox_id,
                 workflow_id=state.get("workflow_id"),
                 node_id=node_id,
+                resume_state=resume_state,
             )
             result = _normalize_result(
                 card.id,
@@ -584,7 +616,7 @@ def _compile_workflow(
 
     for node in card.nodes:
 
-        async def run_node(
+        async def execute_node(
             state: WorkflowState,
             config: RunnableConfig,
             node: WorkflowNode = node,
@@ -617,53 +649,124 @@ def _compile_workflow(
                 messages = _context_messages(
                     state.get("messages", []), state.get("nodes_state") or {}, exclude={node.id}
                 )
-                tasks = [
-                    asyncio.create_task(
-                        runner.run(
-                            ref,
-                            messages,
-                            state,
-                            config,
-                            node_id=f"{node.id}:{ref}",
-                            read_only=node.read_only,
-                        )
+                configurable = (config or {}).get("configurable") or {}
+                progress = configurable.get("workflow_progress")
+
+                async def run_branch(ref: str) -> dict[str, Any]:
+                    key = f"{node.id}:{ref}"
+                    if isinstance(progress, dict) and key in progress:
+                        stored = progress[key]
+                        if isinstance(stored, dict):
+                            return stored
+                    result = await runner.run(
+                        ref,
+                        messages,
+                        state,
+                        config,
+                        node_id=f"{node.id}:{ref}",
+                        read_only=node.read_only,
                     )
-                    for ref in node.refs
-                ]
+                    if isinstance(progress, dict):
+                        progress[key] = copy.deepcopy(result)
+                    return result
+
+                tasks = [asyncio.create_task(run_branch(ref)) for ref in node.refs]
                 try:
-                    results = await asyncio.gather(*tasks)
+                    done, pending_tasks = await asyncio.wait(
+                        tasks, return_when=asyncio.FIRST_EXCEPTION
+                    )
+                    exceptions: list[BaseException] = []
+                    for task in tasks:
+                        if task.done() and not task.cancelled():
+                            task_error = task.exception()
+                            if task_error is not None:
+                                exceptions.append(task_error)
+                    approval_exception: BaseException | None = next(
+                        (
+                            exc
+                            for exc in exceptions
+                            if isinstance(exc, (ApprovalPending, ApprovalConflict))
+                        ),
+                        None,
+                    )
+                    if approval_exception is not None:
+                        if pending_tasks:
+                            await asyncio.gather(*pending_tasks, return_exceptions=True)
+                        raise approval_exception
+                    if exceptions:
+                        for task in pending_tasks:
+                            task.cancel()
+                        if pending_tasks:
+                            await asyncio.gather(*pending_tasks, return_exceptions=True)
+                        raise exceptions[0]
+                    if pending_tasks:
+                        await asyncio.gather(*pending_tasks)
+                    results = [task.result() for task in tasks]
+                    citations: list[dict[str, Any]] = []
+                    for result in results:
+                        citations.extend(result.get("citations") or [])
+                    status = (
+                        "ok"
+                        if all(result["status"] == "ok" for result in results)
+                        else "failed"
+                    )
+                    payload = {
+                        "status": status,
+                        "results": results,
+                        "outputs": {result["agent_id"]: result["output"] for result in results},
+                        "output": "\n\n".join(result["output"] for result in results),
+                    }
+                    return {
+                        "nodes_state": {node.id: payload},
+                        "agent_results": results,
+                        "citations": citations,
+                    }
                 except BaseException:
                     for task in tasks:
                         if not task.done():
                             task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
                     raise
-                citations: list[dict[str, Any]] = []
-                for result in results:
-                    citations.extend(result.get("citations") or [])
-                status = "ok" if all(result["status"] == "ok" for result in results) else "failed"
-                payload = {
-                    "status": status,
-                    "results": results,
-                    "outputs": {result["agent_id"]: result["output"] for result in results},
-                    "output": "\n\n".join(result["output"] for result in results),
-                }
-                return {
-                    "nodes_state": {node.id: payload},
-                    "agent_results": results,
-                    "citations": citations,
-                }
 
             if node.kind == "approval":
                 if approver is None:
                     decision = ApprovalDecision(allowed=False, reason="approver unavailable")
                 else:
-                    emit_event(
-                        "approval_requested",
-                        workflow_id=card.id,
-                        node_id=node.id,
-                    )
+                    durable = isinstance(approver, DurableApprover)
+                    if not durable:
+                        emit_event(
+                            "approval_requested",
+                            workflow_id=card.id,
+                            node_id=node.id,
+                        )
                     user = _user_from_config(config)
+                    configurable = (config or {}).get("configurable") or {}
+                    progress = configurable.get("workflow_progress")
+                    prior = configurable.get("approval_prior")
+                    if not isinstance(prior, dict):
+                        prior = {}
+                    sandbox = configurable.get("sandbox_session")
+                    resume: dict[str, Any] = {
+                        "request_id": state.get("request_id"),
+                        "conversation_id": state.get("conversation_id"),
+                        "messages": state.get("messages") or [],
+                        "user": user.to_dict(),
+                        "explicit_workflow_id": card.id,
+                        "workflow_id": card.id,
+                        "node_id": node.id,
+                        "stream": False,
+                        "workflow": {
+                            "workflow_id": card.id,
+                            "nodes": copy.deepcopy(progress)
+                            if isinstance(progress, dict)
+                            else {},
+                        },
+                    }
+                    if isinstance(prior.get("agent"), dict):
+                        resume["agent"] = prior["agent"]
+                    resume["sandbox_id"] = getattr(sandbox, "id", None) or prior.get(
+                        "sandbox_id"
+                    )
                     request = ApprovalRequest(
                         actor=user.actor,
                         agent_id=card.id,
@@ -678,20 +781,24 @@ def _compile_workflow(
                         conversation_id=state.get("conversation_id"),
                         workflow_id=card.id,
                         node_id=node.id,
+                        resume=resume,
                     )
                     try:
                         decision = await approver.approve(request)
+                    except (ApprovalPending, ApprovalConflict):
+                        raise
                     except Exception as exc:  # noqa: BLE001 - fail closed
                         decision = ApprovalDecision(
                             allowed=False,
                             reason=f"approver error: {type(exc).__name__}",
                         )
-                emit_event(
-                    "approval_decided",
-                    workflow_id=card.id,
-                    node_id=node.id,
-                    allowed=decision.allowed,
-                )
+                if not isinstance(approver, DurableApprover):
+                    emit_event(
+                        "approval_decided",
+                        workflow_id=card.id,
+                        node_id=node.id,
+                        allowed=decision.allowed,
+                    )
                 if not decision.allowed:
                     return {
                         "nodes_state": {
@@ -729,6 +836,21 @@ def _compile_workflow(
                 return {"nodes_state": {node.id: {"selected": selected}}}
 
             raise ValueError(f"unsupported workflow node kind: {node.kind!r}")
+
+        async def run_node(
+            state: WorkflowState,
+            config: RunnableConfig,
+            node: WorkflowNode = node,
+            execute: Any = execute_node,
+        ) -> dict[str, Any]:
+            configurable = (config or {}).get("configurable") or {}
+            progress = configurable.get("workflow_progress")
+            if isinstance(progress, dict) and node.id in progress:
+                return {}
+            result = await execute(state, config, node)
+            if isinstance(progress, dict):
+                progress[node.id] = result
+            return result
 
         builder.add_node(node.id, run_node)
 

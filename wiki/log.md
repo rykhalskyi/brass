@@ -51,3 +51,10 @@
 ## [2026-12-15] plan | Swapped roadmap phases (D-42): Phase 5 = Production readiness & admin control plane (Admin API/DB-backed registries/brassctl/Web UI), Phase 6 = Advanced prompt and history management
 ## [2026-12-15] plan | Inserted A2 persistent registry store prerequisite into admin control-plane plan: authn/authz → DB-backed registry store → Admin API read/write → brassctl → Web UI; renumbered milestones A0–A6
 ## [2026-12-15] docs | Added approvals architecture page: current fail-closed webhook seam/policy, limitations, and proposed durable in-chat approve/deny flow with buttons/resume
+## [2026-12-16] plan | Updated approvals architecture: Open WebUI inline buttons primary, configurable hosted link/page fallback (D-45)
+## [2026-12-16] plan | Added approvals implementation plan across Brass and homelab (store, pause/resume, decision API, Open WebUI inline buttons, fallback page, rollout)
+## [2026-12-16] implementation | Approvals M0-M4: durable PostgreSQL store, sanitized previews, graph/workflow pause/resume, decision API + HTML fallback, Open WebUI inline-buttons plugin; homelab config/runbook branch
+## [2026-12-16] fix | Approval review fixes: resumable agent/workflow cursors + skip completed nodes, replay conflict handling, token scrubbing in traces/checkpoints, no-token fallback URL + no-store/no-referrer headers, non-empty token validation, retryable failed resumes, streaming plugin buffer fixes
+## [2026-12-16] fix | Approval review round 2: encrypt continuation at rest, reap sandbox sessions at approval expiry, fragment-token fallback page with no token disclosure, parallel branch progress, citation restoration on resume, streaming approval_conflict chunk
+## [2026-12-16] fix | Approval review round 3: sandbox reaper self-cancel guard, parallel branch task cleanup on outer cancellation, surface continuation decrypt failures as failed resumes
+## [2026-12-16] release | Bump Brass to 0.3.0 for durable approvals (PostgreSQL store, pause/resume, decision API, Open WebUI buttons, fallback page)

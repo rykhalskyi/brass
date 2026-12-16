@@ -14,6 +14,7 @@ from ..orchestration.workflows import resolve_workflow_registry, workflow_agent_
 from ..security.auth import require_user
 from ..security.context import UserContext
 from ..services.audit import audit_security_event
+from ..services.redaction import scrub_approval_secrets
 from ..services.tracing import request_trace
 
 router = APIRouter()
@@ -274,6 +275,7 @@ async def chat_completions(
                                 "route": values.get("route"),
                                 "status": values.get("status"),
                                 "citations": values.get("citations", []),
+                                "approval_id": values.get("approval_id"),
                             }
                         }
                         if values.get("status") == "timeout":
@@ -284,7 +286,7 @@ async def chat_completions(
                         if values.get("status") == "stale_config" and not started:
                             raise _Conflict()
                 finally:
-                    trace.update(output="".join(parts))
+                    trace.update(output=scrub_approval_secrets("".join(parts)))
             yield "data: [DONE]\n\n"
 
         return _ChatStream(event_stream(), media_type="text/event-stream")
@@ -298,7 +300,7 @@ async def chat_completions(
     ) as trace:
         result = await request.app.state.graph.ainvoke(state, config=config)
         trace.update(
-            output=result.get("final"),
+            output=scrub_approval_secrets(result.get("final") or ""),
             metadata={
                 "agent_id": result.get("agent_id"),
                 "workflow_id": result.get("workflow_id"),
@@ -307,6 +309,7 @@ async def chat_completions(
                 "route": result.get("route"),
                 "status": result.get("status"),
                 "citations": result.get("citations", []),
+                "approval_id": result.get("approval_id"),
             },
         )
 
@@ -364,5 +367,7 @@ async def chat_completions(
             "workflow_id": result.get("workflow_id"),
             "route": result.get("route"),
             "citations": result.get("citations", []),
+            "status": result.get("status"),
+            "approval": result.get("approval"),
         },
     }

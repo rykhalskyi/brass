@@ -22,6 +22,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -1075,6 +1076,7 @@ class SandboxManager:
     def __init__(self, config: SandboxConfig) -> None:
         self.config = config
         self._sessions: dict[str, SandboxSession] = {}
+        self._retention_tasks: dict[str, asyncio.Task[None]] = {}
 
     @classmethod
     def from_file(cls, path: Path) -> SandboxManager:
@@ -1112,7 +1114,56 @@ class SandboxManager:
         self._sessions[session.id] = session
         return session
 
+    def _cancel_retention(self, session_id: str) -> None:
+        task = self._retention_tasks.pop(session_id, None)
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
+            task.cancel()
+
+    def retain_until(self, session: SandboxSession, expires_at: datetime) -> None:
+        """Close a paused sandbox when its approval expires if never resumed."""
+        self._cancel_retention(session.id)
+        now = datetime.now(UTC)
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        delay = max(0.0, (expires_at - now).total_seconds())
+
+        async def _reap() -> None:
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return
+            # Remove our own entry before close() cancels retention tasks.
+            self._retention_tasks.pop(session.id, None)
+            if self._sessions.get(session.id) is not session:
+                return
+            logger.info("closing expired sandbox session %s", session.id)
+            try:
+                await self.close(session)
+            except Exception:
+                logger.exception("failed to close expired sandbox %s", session.id)
+
+        self._retention_tasks[session.id] = asyncio.create_task(
+            _reap(), name=f"sandbox-retention-{session.id}"
+        )
+
+    def get(self, session_id: str | None) -> SandboxSession | None:
+        if not session_id:
+            return None
+        session = self._sessions.get(session_id)
+        if session is not None and not getattr(session, "_started", True):
+            return None
+        if session is not None:
+            self._cancel_retention(session.id)
+        return session
+
     async def close(self, session: SandboxSession) -> None:
+        self._cancel_retention(session.id)
         self._sessions.pop(session.id, None)
         await session.stop()
 
@@ -1125,6 +1176,9 @@ class SandboxManager:
             await self.close(sandbox)
 
     async def close_all(self) -> None:
+        for session_id in list(self._retention_tasks):
+            self._cancel_retention(session_id)
+        self._retention_tasks.clear()
         sessions = list(self._sessions.values())
         self._sessions.clear()
         for session in sessions:

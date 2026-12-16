@@ -30,6 +30,7 @@ class AgentFactory:
         sandbox_id: str | None = None,
         workflow_id: str | None = None,
         node_id: str | None = None,
+        resume_state: dict | None = None,
     ):
         if card.kind == "generic":
             return GenericAgent(
@@ -44,5 +45,6 @@ class AgentFactory:
                 sandbox_id=sandbox_id,
                 workflow_id=workflow_id,
                 node_id=node_id,
+                resume_state=resume_state,
             )
         raise ValueError(f"unsupported agent kind: {card.kind!r}")
