@@ -15,8 +15,9 @@ activation:
   priority: 1
 
 prompt:
-  provider: local
-  name: github_smoke
+  provider: langfuse
+  name: github-smoke-prompt
+  label: production
 
 model:
   provider: litellm
