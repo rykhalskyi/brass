@@ -1591,6 +1591,13 @@ async def test_streaming_approval_conflict_emits_message():
         if isinstance(chunk, dict)
     )
     assert "Approval decision was already used" in content
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert statuses[-1]["description"] == "Agent General failed"
+    assert statuses[-1]["done"] is True
 
 def test_approval_decrypt_failure_marks_resume_failed(monkeypatch):
     store = FakeApprovalStore()

@@ -206,11 +206,19 @@ def _display_name(card: Any) -> str:
 
 
 def _emit_workflow_final(
-    state: OrchestratorState, workflow_name: str, status: str
+    state: OrchestratorState,
+    workflow_name: str,
+    status: str,
+    *,
+    denied: bool = False,
 ) -> None:
-    if not state.get("stream") or status == "approval_required":
+    if not state.get("stream"):
         return
-    if status == "ok":
+    if status == "approval_required" and not denied:
+        return
+    if denied:
+        _write_stream_status(f"Workflow {workflow_name} stopped", done=True)
+    elif status == "ok":
         _write_stream_status(f"Workflow {workflow_name} finished", done=True)
     elif status == "timeout":
         _write_stream_status(f"Workflow {workflow_name} timed out", done=True)
@@ -653,6 +661,9 @@ def build_graph(
                 except ApprovalConflict:
                     message = "Approval decision was already used; start a new request."
                     if state.get("stream"):
+                        _write_stream_status(
+                            f"Agent {agent_name} failed", done=True
+                        )
                         _write_stream_content(card.id, message)
                     return {
                         "status": "approval_conflict",
@@ -976,7 +987,12 @@ def build_graph(
                 output=result.get("final"),
                 metadata={"status": status, "agents": len(results)},
             )
-            _emit_workflow_final(state, workflow_name, status)
+            _emit_workflow_final(
+                state,
+                workflow_name,
+                status,
+                denied=bool(result.get("approval_denied")),
+            )
             update: dict[str, Any] = {
                 "workflow_results": results,
                 "agent_results": results,

@@ -28,7 +28,7 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -162,7 +162,12 @@ def format_decision_response(status_code: int, document: str) -> str:
     if status_code >= 400:
         heading = title or "Approval request failed"
         return f"\n\n**{heading}.**"
-    heading = title or "Approval decision submitted"
+    if status_code != 200 or not title.lower().startswith("approval "):
+        return (
+            "\n\n**Approval response was not recognized.** "
+            "Use the Brass link above to review it."
+        )
+    heading = title
     if result:
         return f"\n\n**{heading}.**\n\n{result}"
     return f"\n\n**{heading}.**"
@@ -171,32 +176,43 @@ def format_decision_response(status_code: int, document: str) -> str:
 async def _post_decision_form(action: str, data: dict[str, str], timeout: float) -> Any:
     import httpx
 
-    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
         return await client.post(action, data=data, headers={"Accept": "text/html"})
 
 
-def _decision_actions(approval: dict[str, Any], base_url: str) -> list[str]:
-    action = str(approval.get("form_action") or "")
-    if not action:
+def _decision_actions(approval: dict[str, Any], base_urls: list[str]) -> list[str]:
+    approval_id = str(approval.get("id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", approval_id):
         return []
     actions: list[str] = []
-    if base_url:
-        parsed = urlsplit(action)
-        candidate = base_url.rstrip("/") + parsed.path
-        if parsed.query:
-            candidate = f"{candidate}?{parsed.query}"
-        actions.append(candidate)
-    if action not in actions:
-        actions.append(action)
+    for base in base_urls:
+        if not isinstance(base, str) or not base.strip():
+            continue
+        parsed = urlsplit(base.strip())
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            continue
+        normalized = (
+            f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}"
+        )
+        action = f"{normalized}/approvals/{quote(approval_id, safe='')}/decision"
+        if action not in actions:
+            actions.append(action)
     return actions
 
 
 def _inline_ready(approval: dict[str, Any]) -> bool:
-    return bool(
-        approval.get("form_action")
-        and approval.get("token")
-        and approval.get("csrf")
-    )
+    return bool(approval.get("id") and approval.get("token") and approval.get("csrf"))
 
 
 async def submit_decision(
@@ -204,7 +220,7 @@ async def submit_decision(
     decision: str,
     *,
     timeout: float = _DECISION_TIMEOUT_SECONDS,
-    base_url: str = "",
+    base_urls: list[str] | None = None,
 ) -> str:
     """Submit the approval decision to Brass's capability form endpoint."""
     if not _inline_ready(approval):
@@ -214,8 +230,14 @@ async def submit_decision(
         "csrf": str(approval["csrf"]),
         "decision": decision,
     }
+    actions = _decision_actions(approval, base_urls or [])
+    if not actions:
+        return (
+            "\n\n**Approval was not submitted.** "
+            "No allowed Brass URL is configured; use the Brass link above."
+        )
     last_error: Exception | None = None
-    for action in _decision_actions(approval, base_url):
+    for action in actions:
         try:
             response = await _post_decision_form(action, data, timeout)
         except Exception as exc:
@@ -271,7 +293,7 @@ async def handle_approval(
     event_call: Any,
     *,
     event_emitter: Any = None,
-    base_url: str = "",
+    base_urls: list[str] | None = None,
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> str:
     if not callable(event_call) or not _inline_ready(approval):
@@ -284,7 +306,7 @@ async def handle_approval(
     else:
         await _emit_status(event_emitter, "Denied.", True)
     return await submit_decision(
-        approval, decision, base_url=base_url, timeout=timeout
+        approval, decision, base_urls=base_urls, timeout=timeout
     )
 
 
@@ -301,7 +323,7 @@ async def _resolve_markers(
     seen: set[str] | None = None,
     *,
     event_emitter: Any = None,
-    base_url: str = "",
+    base_urls: list[str] | None = None,
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> str:
     cleaned, payloads = extract_approval_markers(text)
@@ -319,7 +341,7 @@ async def _resolve_markers(
             payload,
             event_call,
             event_emitter=event_emitter,
-            base_url=base_url,
+            base_urls=base_urls,
             timeout=timeout,
         )
         if addition:
@@ -334,7 +356,7 @@ async def _transform_value(
     seen: set[str],
     *,
     event_emitter: Any = None,
-    base_url: str = "",
+    base_urls: list[str] | None = None,
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> None:
     value = container.get(key)
@@ -344,7 +366,7 @@ async def _transform_value(
             event_call,
             seen,
             event_emitter=event_emitter,
-            base_url=base_url,
+            base_urls=base_urls,
             timeout=timeout,
         )
 
@@ -355,7 +377,7 @@ async def _transform_messages(
     seen: set[str],
     *,
     event_emitter: Any = None,
-    base_url: str = "",
+    base_urls: list[str] | None = None,
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> None:
     if not isinstance(messages, list):
@@ -368,7 +390,7 @@ async def _transform_messages(
                 event_call,
                 seen,
                 event_emitter=event_emitter,
-                base_url=base_url,
+                base_urls=base_urls,
                 timeout=timeout,
             )
 
@@ -378,8 +400,15 @@ class Filter:
         brass_internal_url: str = Field(
             default="http://brass.brass.svc.cluster.local:8000",
             description=(
-                "Brass base URL reachable from Open WebUI's backend. "
-                "Leave empty to use the public form_action URL from Brass."
+                "Primary allowed Brass base URL reachable from Open WebUI's backend. "
+                "Approval decisions are only sent to configured Brass origins."
+            ),
+        )
+        brass_public_url: str = Field(
+            default="",
+            description=(
+                "Optional secondary allowed Brass base URL for fallback, "
+                "for example https://brass.lan.example.com."
             ),
         )
         decision_timeout_seconds: float = Field(
@@ -400,7 +429,10 @@ class Filter:
     ) -> dict:
         if not isinstance(body, dict):
             return body
-        base_url = self.valves.brass_internal_url
+        base_urls = [
+            self.valves.brass_internal_url,
+            self.valves.brass_public_url,
+        ]
         timeout = self.valves.decision_timeout_seconds
         seen: set[str] = set()
         await _transform_value(
@@ -409,7 +441,7 @@ class Filter:
             __event_call__,
             seen,
             event_emitter=__event_emitter__,
-            base_url=base_url,
+            base_urls=base_urls,
             timeout=timeout,
         )
         await _transform_messages(
@@ -417,7 +449,7 @@ class Filter:
             __event_call__,
             seen,
             event_emitter=__event_emitter__,
-            base_url=base_url,
+            base_urls=base_urls,
             timeout=timeout,
         )
         for choice in body.get("choices") or []:
@@ -430,7 +462,7 @@ class Filter:
                         __event_call__,
                         seen,
                         event_emitter=__event_emitter__,
-                        base_url=base_url,
+                        base_urls=base_urls,
                         timeout=timeout,
                     )
                 delta = choice.get("delta")
@@ -441,7 +473,7 @@ class Filter:
                         __event_call__,
                         seen,
                         event_emitter=__event_emitter__,
-                        base_url=base_url,
+                        base_urls=base_urls,
                         timeout=timeout,
                     )
         return body
@@ -455,6 +487,7 @@ class Filter:
     ):
         if not isinstance(event, dict):
             return event
+        event = dict(event)
         status = event.pop("brass_status", None)
         if isinstance(status, dict):
             description = status.get("description")
@@ -468,7 +501,10 @@ class Filter:
         key = str(event.get("id") or event.get("chat_id") or "_default")
         if len(self._buffers) > 128 and key not in self._buffers:
             self._buffers.clear()
-        base_url = self.valves.brass_internal_url
+        base_urls = [
+            self.valves.brass_internal_url,
+            self.valves.brass_public_url,
+        ]
         timeout = self.valves.decision_timeout_seconds
         for choice in choices:
             if not isinstance(choice, dict):
@@ -493,7 +529,7 @@ class Filter:
                         combined,
                         __event_call__,
                         event_emitter=__event_emitter__,
-                        base_url=base_url,
+                        base_urls=base_urls,
                         timeout=timeout,
                     )
                 elif (

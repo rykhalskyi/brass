@@ -141,12 +141,65 @@ async def test_submit_decision_falls_back_to_public_url(monkeypatch):
     result = await plugin.submit_decision(
         payload,
         "approve",
-        base_url="http://brass.brass.svc.cluster.local:8000",
+        base_urls=[
+            "http://brass.brass.svc.cluster.local:8000",
+            "https://brass.test",
+        ],
     )
     assert "Approval approved" in result
     assert len(calls) == 2
     assert calls[0].startswith("http://brass.brass.svc.cluster.local:8000/approvals/")
     assert calls[1] == payload["form_action"]
+
+
+@pytest.mark.asyncio
+async def test_submit_decision_ignores_untrusted_form_action_origin(monkeypatch):
+    plugin = _load_plugin()
+    record = _record()
+    payload = {
+        "id": record.id,
+        "form_action": "http://attacker.invalid/collect",
+        "token": record.link_token,
+        "csrf": record.csrf_token,
+    }
+    calls = []
+
+    async def fake_post(action, data, timeout):
+        calls.append(action)
+        return _Response(200, "<h1>Approval approved</h1><h2>Result</h2><pre>ok</pre>")
+
+    monkeypatch.setattr(plugin, "_post_decision_form", fake_post)
+    result = await plugin.submit_decision(
+        payload,
+        "approve",
+        base_urls=["http://brass.test"],
+    )
+    assert "Approval approved" in result
+    assert calls == [
+        "http://brass.test/approvals/" + record.id + "/decision"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_submit_decision_requires_configured_origin(monkeypatch):
+    plugin = _load_plugin()
+    record = _record()
+    payload = {
+        "id": record.id,
+        "form_action": "http://attacker.invalid/collect",
+        "token": record.link_token,
+        "csrf": record.csrf_token,
+    }
+    calls = []
+
+    async def fake_post(action, data, timeout):
+        calls.append(action)
+        return _Response(200, "<h1>Approval approved</h1>")
+
+    monkeypatch.setattr(plugin, "_post_decision_form", fake_post)
+    result = await plugin.submit_decision(payload, "approve", base_urls=[""])
+    assert calls == []
+    assert "No allowed Brass URL" in result
 
 
 @pytest.mark.asyncio
@@ -195,6 +248,11 @@ def test_format_decision_response_parses_result_and_errors():
         409, "<html><body><h1>Approval already decided</h1></body></html>"
     )
     assert "Approval already decided" in failed
+
+    unexpected = plugin.format_decision_response(
+        200, "<html><body><h1>Sign in</h1></body></html>"
+    )
+    assert "not recognized" in unexpected
 
 
 @pytest.mark.asyncio

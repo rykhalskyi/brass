@@ -341,6 +341,57 @@ async def test_workflow_stream_reports_timeout_final_status():
     assert statuses[-1]["done"] is True
 
 
+async def test_workflow_stream_reports_stopped_status_after_denial():
+    class DenyApprover:
+        async def approve(self, request):
+            return ApprovalDecision(allowed=False, reason="denied")
+
+    agents = _agents("developer")
+    factory = ScriptedFactory({"developer": "dev"})
+    workflow = {
+        "id": "dev_review",
+        "name": "Developer Review",
+        "nodes": [
+            {"id": "develop", "kind": "agent", "ref": "developer"},
+            {"id": "approve", "kind": "approval", "reason": "needs signoff"},
+        ],
+        "edges": [{"from": "develop", "to": "approve"}],
+    }
+    workflows = WorkflowRegistry.from_cards(
+        [WorkflowCard.model_validate(workflow)],
+        agents=agents,
+        factory=factory,
+        approver=DenyApprover(),
+    )
+    graph = build_graph(
+        agents,
+        factory,
+        approver=DenyApprover(),
+        workflow_registry=workflows,
+    )
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-denied",
+                "conversation_id": "conv-denied",
+                "stream": True,
+                "messages": [{"role": "user", "content": "do the task"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={"configurable": {"thread_id": "conv-denied"}},
+            stream_mode="custom",
+        )
+    ]
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert statuses[-1]["description"] == "Workflow Developer Review stopped"
+    assert statuses[-1]["done"] is True
+
+
 async def test_workflow_conditional_edges_transform_and_branch():
     agents = _agents("developer", "reviewer", "summarizer")
     factory = ScriptedFactory(
