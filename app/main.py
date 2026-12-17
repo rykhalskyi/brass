@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from . import __version__
 from .agents.factory import AgentFactory
 from .agents.registry import AgentRegistry
-from .api import approvals, chat, health, models
+from .api import admin, approvals, chat, health, models
 from .config import get_settings
 from .logging import install_access_log_filters
 from .orchestration.graph import build_graph
@@ -19,6 +19,7 @@ from .persistence.approvals import make_approval_store
 from .persistence.checkpoints import make_checkpointer
 from .registries.mcp_registry import McpRegistry
 from .registries.skill_registry import SkillRegistry
+from .security.admin import AdminAuthorizationError, build_admin_authenticator
 from .security.approval import DurableApprover, build_approver
 from .security.auth import AuthenticationError, build_authenticator
 from .security.policy import Authorizer, SecurityPolicy
@@ -38,6 +39,13 @@ async def lifespan(app: FastAPI):
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(message)s")
     logger.info("Brass Section %s starting", __version__)
     settings = get_settings()
+    admin_authenticator = build_admin_authenticator(settings)
+    app.state.admin_authenticator = admin_authenticator
+    if not admin_authenticator.enabled:
+        logger.warning(
+            "admin authentication is not configured (BRASS_ADMIN_TOKENS unset); "
+            "admin endpoints will reject all requests"
+        )
     mcp_registry = McpRegistry.load(settings.registries_dir / "mcp.yaml")
     skill_registry = SkillRegistry.load(
         settings.registries_dir / "skills.yaml", settings.config_dir
@@ -185,7 +193,16 @@ async def _authentication_error(_: Request, exc: AuthenticationError) -> JSONRes
     )
 
 
+@app.exception_handler(AdminAuthorizationError)
+async def _admin_authorization_error(_: Request, exc: AdminAuthorizationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": exc.message},
+    )
+
+
 app.include_router(health.router)
 app.include_router(models.router)
 app.include_router(chat.router)
 app.include_router(approvals.router)
+app.include_router(admin.router)

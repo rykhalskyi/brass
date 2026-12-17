@@ -15,6 +15,7 @@
 - [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
 
 ## Plans
+- [plans/admin-control-plane-rbac](pages/plans/admin-control-plane-rbac.md) — Phase 5 / A1 first step — dedicated control-plane admin principals, token→role config, RBAC dependencies, audit and fail-closed behavior, separate from end-user request auth.
 - [plans/approvals-implementation](pages/plans/approvals-implementation.md) — Implementation plan for durable approvals across Brass and homelab — PostgreSQL approval store, graph pause/resume, decision API, Open WebUI inline buttons as primary UX with configurable hosted-page fallback, and cluster rollout wiring.
 - [plans/brass-presentation](pages/plans/brass-presentation.md) — Plan for a 30-minute external-team presentation on Brass Section — thesis, slide outline, time budget, two demo storyboards, risks and next steps.
 - [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A (rules + in-memory embedding nearest-card + simple stickiness) shipped 2026-12-11; Phase B (pgvector, Kev/Laya classifier, drift/hysteresis) moved to the post-Phase-4 deferred track (D-32).

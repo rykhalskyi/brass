@@ -1,0 +1,55 @@
+"""Admin control-plane router with mandatory role declarations."""
+
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+from fastapi import APIRouter, Depends
+
+from ..security.admin import AdminRole, require_admin, require_admin_identity
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+class AdminRouter(APIRouter):
+    def add_api_route(  # type: ignore[override]
+        self,
+        path: str,
+        endpoint: Callable[..., Any],
+        **kwargs: Any,
+    ) -> None:
+        admin_role = kwargs.pop("admin_role", None)
+        if not isinstance(admin_role, AdminRole):
+            raise ValueError("admin routes must declare admin_role")
+        dependencies = list(kwargs.pop("dependencies", None) or [])
+        dependencies.insert(0, Depends(require_admin(admin_role)))
+        super().add_api_route(path, endpoint, dependencies=dependencies, **kwargs)
+
+
+def create_admin_router() -> AdminRouter:
+    return AdminRouter(prefix="/api", dependencies=[Depends(require_admin_identity)])
+
+
+router = create_admin_router()
+
+
+def admin_route(
+    router: AdminRouter,
+    path: str,
+    *,
+    role: AdminRole,
+    methods: list[str] | None = None,
+    dependencies: list[Any] | None = None,
+    **kwargs: Any,
+) -> Callable[[F], F]:
+    def decorator(endpoint: F) -> F:
+        router.add_api_route(
+            path,
+            endpoint,
+            admin_role=role,
+            methods=methods,
+            dependencies=dependencies,
+            **kwargs,
+        )
+        return endpoint
+
+    return decorator

@@ -125,3 +125,53 @@ def audit_security_event(
     if reason:
         record["reason"] = sanitize_text(reason, _MAX_REASON_CHARS)
     return _emit(record, "audit.security_event")
+
+
+def audit_admin_event(
+    *,
+    event: str,
+    outcome: str,
+    actor: str | None = None,
+    role: str | None = None,
+    reason: str | None = None,
+    resource: str | None = None,
+    path: str | None = None,
+    method: str | None = None,
+) -> dict[str, Any]:
+    actor_value = actor or "anonymous"
+    record: dict[str, Any] = {
+        "event": sanitize_text(event, _MAX_IDENTIFIER_CHARS),
+        "outcome": sanitize_text(outcome, _MAX_IDENTIFIER_CHARS),
+        "actor": sanitize_text(actor_value, _MAX_IDENTIFIER_CHARS),
+        "auth_method": "admin_bearer" if actor_value != "anonymous" else "unknown",
+    }
+    if role is not None:
+        record["role"] = sanitize_text(role, _MAX_IDENTIFIER_CHARS)
+    for key, value in (("resource", resource), ("path", path), ("method", method)):
+        if value is not None:
+            record[key] = sanitize_text(value, _MAX_IDENTIFIER_CHARS)
+    if reason:
+        record["reason"] = sanitize_text(reason, _MAX_REASON_CHARS)
+    return _emit(record, f"audit.{record['event']}")
+
+
+def audit_admin_action(
+    *,
+    outcome: str,
+    actor: str,
+    role: str | None = None,
+    resource: str | None = None,
+    reason: str | None = None,
+    path: str | None = None,
+    method: str | None = None,
+) -> dict[str, Any]:
+    return audit_admin_event(
+        event="admin_action",
+        outcome=outcome,
+        actor=actor,
+        role=role,
+        resource=resource,
+        reason=reason,
+        path=path,
+        method=method,
+    )
