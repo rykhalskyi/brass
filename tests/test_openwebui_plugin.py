@@ -149,6 +149,38 @@ async def test_submit_decision_falls_back_to_public_url(monkeypatch):
     assert calls[1] == payload["form_action"]
 
 
+@pytest.mark.asyncio
+async def test_stream_converts_brass_status_to_openwebui_status():
+    plugin = _load_plugin()
+    emitted = []
+
+    async def event_emitter(event):
+        emitted.append(event)
+
+    event = {
+        "id": "chatcmpl-status",
+        "object": "chat.completion.chunk",
+        "choices": [],
+        "brass_status": {
+            "action": "brass",
+            "description": "Workflow Developer Review started",
+            "done": False,
+        },
+    }
+    result = await plugin.Filter().stream(event, __event_emitter__=event_emitter)
+    assert "brass_status" not in result
+    assert emitted == [
+        {
+            "type": "status",
+            "data": {
+                "action": "brass",
+                "description": "Workflow Developer Review started",
+                "done": False,
+            },
+        }
+    ]
+
+
 def test_format_decision_response_parses_result_and_errors():
     plugin = _load_plugin()
     approved = plugin.format_decision_response(
@@ -182,10 +214,14 @@ async def test_stream_handles_split_marker_and_submits_decision(monkeypatch):
         ),
     )
     seen_requests = []
+    statuses = []
 
     async def event_call(request):
         seen_requests.append(request)
         return True
+
+    async def event_emitter(event):
+        statuses.append(event)
 
     filt = plugin.Filter()
     outputs = []
@@ -200,7 +236,11 @@ async def test_stream_handles_split_marker_and_submits_decision(monkeypatch):
                 }
             ],
         }
-        result = await filt.stream(event, __event_call__=event_call)
+        result = await filt.stream(
+            event,
+            __event_call__=event_call,
+            __event_emitter__=event_emitter,
+        )
         outputs.append(result["choices"][0]["delta"]["content"])
     combined = "".join(outputs)
     assert "brass:approval:" not in combined
@@ -221,6 +261,11 @@ async def test_stream_handles_split_marker_and_submits_decision(monkeypatch):
     assert data["decision"] == "approve"
     assert data["token"] == record.link_token
     assert data["csrf"] == record.csrf_token
+    assert any(
+        event["type"] == "status"
+        and event["data"]["description"] == "Approved, continuing…"
+        for event in statuses
+    )
     assert filt._buffers == {}
     get_settings.cache_clear()
 

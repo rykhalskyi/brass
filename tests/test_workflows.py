@@ -262,6 +262,83 @@ async def test_workflow_streaming_aggregates_into_chunks():
     )
     assert "part one" in streamed
     assert "part two" in streamed
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert [status["description"] for status in statuses] == [
+        "Workflow Developer Review started",
+        "Agent Developer is working…",
+        "Agent Developer finished",
+        "Agent Reviewer is working…",
+        "Agent Reviewer finished",
+        "Workflow Developer Review finished",
+    ]
+    assert statuses[0]["done"] is False
+    assert statuses[-1]["done"] is True
+
+
+async def test_workflow_stream_reports_failed_final_status():
+    agents = _agents("developer")
+    factory = ScriptedFactory({"developer": {"output": "boom", "status": "failed"}})
+    workflow = _base_workflow()
+    workflow["nodes"] = [{"id": "develop", "kind": "agent", "ref": "developer"}]
+    workflow["edges"] = []
+    workflows = _workflow_registry(workflow, agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-failed",
+                "conversation_id": "conv-failed",
+                "stream": True,
+                "messages": [{"role": "user", "content": "do the task"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={"configurable": {"thread_id": "conv-failed"}},
+            stream_mode="custom",
+        )
+    ]
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert statuses[-1]["description"] == "Workflow Developer Review failed"
+    assert statuses[-1]["done"] is True
+
+
+async def test_workflow_stream_reports_timeout_final_status():
+    agents = _agents("developer")
+    factory = ScriptedFactory({"developer": {"output": "slow", "status": "timeout"}})
+    workflow = _base_workflow()
+    workflow["nodes"] = [{"id": "develop", "kind": "agent", "ref": "developer"}]
+    workflow["edges"] = []
+    workflows = _workflow_registry(workflow, agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-timeout-status",
+                "conversation_id": "conv-timeout-status",
+                "stream": True,
+                "messages": [{"role": "user", "content": "do the task"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={"configurable": {"thread_id": "conv-timeout-status"}},
+            stream_mode="custom",
+        )
+    ]
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert statuses[-1]["description"] == "Workflow Developer Review timed out"
+    assert statuses[-1]["done"] is True
 
 
 async def test_workflow_conditional_edges_transform_and_branch():

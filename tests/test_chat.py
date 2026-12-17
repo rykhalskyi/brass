@@ -120,6 +120,15 @@ def test_chat_completion_streams_sse_chunks():
         if frame["choices"]
     )
     assert streamed == "hello world"
+    statuses = [
+        frame["brass_status"]
+        for frame in frames
+        if isinstance(frame.get("brass_status"), dict)
+    ]
+    assert [status["description"] for status in statuses] == [
+        "Agent General Assistant is working…",
+        "Agent General Assistant finished",
+    ]
     assert captured["stream_options"] == {"include_usage": True}
 
 

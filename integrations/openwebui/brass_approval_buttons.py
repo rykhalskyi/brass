@@ -2,8 +2,8 @@
 title: Brass Approval Buttons
 author: brass
 author_url: https://github.com/rykhalskyi
-description: Shows Open WebUI's native approval dialog for Brass approvals and applies the decision.
-version: 0.3
+description: Shows Open WebUI status updates and native approval dialog for Brass.
+version: 0.4
 required_open_webui_version: 0.4.0
 """
 
@@ -12,11 +12,13 @@ required_open_webui_version: 0.4.0
 # Brass emits a harmless content marker after an approval-required tool call:
 #   <!-- brass:approval:{"id": "...", "preview": {...}, ...} -->
 #
-# This filter strips the marker and asks for confirmation through Open WebUI's
-# __event_call__ confirmation event. Using the tool_call payload renders the
-# native Tool Permissions dialog with Allow/Deny buttons. After the decision the
-# filter submits it to Brass's capability form endpoint and appends the result
-# to the assistant message.
+# It also converts Brass's streamed status chunks (``brass_status``) into
+# Open WebUI status events so workflow/agent progress appears as small status
+# lines above the assistant response. This filter strips the approval marker and
+# asks for confirmation through Open WebUI's __event_call__ confirmation event.
+# Using the tool_call payload renders the native Tool Permissions dialog with
+# Allow/Deny buttons. After the decision the filter submits it to Brass's
+# capability form endpoint and appends the result to the assistant message.
 
 from __future__ import annotations
 
@@ -43,6 +45,28 @@ _RESULT_RE = re.compile(
 _TAG_RE = re.compile(r"<[^>]+>")
 
 logger = logging.getLogger(__name__)
+
+
+async def _emit_status(
+    event_emitter: Any, description: str, done: bool = False
+) -> None:
+    if not callable(event_emitter):
+        return
+    try:
+        result = event_emitter(
+            {
+                "type": "status",
+                "data": {
+                    "action": "brass",
+                    "description": description,
+                    "done": done,
+                },
+            }
+        )
+        if inspect.isawaitable(result):
+            await result
+    except Exception:
+        logger.debug("failed to emit Open WebUI status", exc_info=True)
 
 
 def _partial_marker_start(text: str) -> int | None:
@@ -246,6 +270,7 @@ async def handle_approval(
     approval: dict[str, Any],
     event_call: Any,
     *,
+    event_emitter: Any = None,
     base_url: str = "",
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> str:
@@ -254,6 +279,10 @@ async def handle_approval(
     decision, note = await request_confirmation(approval, event_call)
     if decision is None:
         return note
+    if decision == "approve":
+        await _emit_status(event_emitter, "Approved, continuing…", True)
+    else:
+        await _emit_status(event_emitter, "Denied.", True)
     return await submit_decision(
         approval, decision, base_url=base_url, timeout=timeout
     )
@@ -271,6 +300,7 @@ async def _resolve_markers(
     event_call: Any,
     seen: set[str] | None = None,
     *,
+    event_emitter: Any = None,
     base_url: str = "",
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> str:
@@ -286,7 +316,11 @@ async def _resolve_markers(
             continue
         seen.add(key)
         addition = await handle_approval(
-            payload, event_call, base_url=base_url, timeout=timeout
+            payload,
+            event_call,
+            event_emitter=event_emitter,
+            base_url=base_url,
+            timeout=timeout,
         )
         if addition:
             additions.append(addition)
@@ -299,13 +333,19 @@ async def _transform_value(
     event_call: Any,
     seen: set[str],
     *,
+    event_emitter: Any = None,
     base_url: str = "",
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> None:
     value = container.get(key)
     if isinstance(value, str) and "brass:approval:" in value:
         container[key] = await _resolve_markers(
-            value, event_call, seen, base_url=base_url, timeout=timeout
+            value,
+            event_call,
+            seen,
+            event_emitter=event_emitter,
+            base_url=base_url,
+            timeout=timeout,
         )
 
 
@@ -314,6 +354,7 @@ async def _transform_messages(
     event_call: Any,
     seen: set[str],
     *,
+    event_emitter: Any = None,
     base_url: str = "",
     timeout: float = _DECISION_TIMEOUT_SECONDS,
 ) -> None:
@@ -326,6 +367,7 @@ async def _transform_messages(
                 "content",
                 event_call,
                 seen,
+                event_emitter=event_emitter,
                 base_url=base_url,
                 timeout=timeout,
             )
@@ -353,6 +395,7 @@ class Filter:
         self,
         body: dict,
         __event_call__: Any = None,
+        __event_emitter__: Any = None,
         **_: Any,
     ) -> dict:
         if not isinstance(body, dict):
@@ -361,12 +404,19 @@ class Filter:
         timeout = self.valves.decision_timeout_seconds
         seen: set[str] = set()
         await _transform_value(
-            body, "content", __event_call__, seen, base_url=base_url, timeout=timeout
+            body,
+            "content",
+            __event_call__,
+            seen,
+            event_emitter=__event_emitter__,
+            base_url=base_url,
+            timeout=timeout,
         )
         await _transform_messages(
             body.get("messages"),
             __event_call__,
             seen,
+            event_emitter=__event_emitter__,
             base_url=base_url,
             timeout=timeout,
         )
@@ -379,6 +429,7 @@ class Filter:
                         "content",
                         __event_call__,
                         seen,
+                        event_emitter=__event_emitter__,
                         base_url=base_url,
                         timeout=timeout,
                     )
@@ -389,6 +440,7 @@ class Filter:
                         "content",
                         __event_call__,
                         seen,
+                        event_emitter=__event_emitter__,
                         base_url=base_url,
                         timeout=timeout,
                     )
@@ -398,10 +450,20 @@ class Filter:
         self,
         event: dict,
         __event_call__: Any = None,
+        __event_emitter__: Any = None,
         **_: Any,
     ):
         if not isinstance(event, dict):
             return event
+        status = event.pop("brass_status", None)
+        if isinstance(status, dict):
+            description = status.get("description")
+            if isinstance(description, str) and description.strip():
+                await _emit_status(
+                    __event_emitter__,
+                    description.strip(),
+                    bool(status.get("done")),
+                )
         choices = event.get("choices") or []
         key = str(event.get("id") or event.get("chat_id") or "_default")
         if len(self._buffers) > 128 and key not in self._buffers:
@@ -430,6 +492,7 @@ class Filter:
                     delta["content"] = await _resolve_markers(
                         combined,
                         __event_call__,
+                        event_emitter=__event_emitter__,
                         base_url=base_url,
                         timeout=timeout,
                     )

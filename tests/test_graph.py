@@ -166,7 +166,10 @@ async def test_graph_streams_custom_chunks_and_persists_state():
         )
     ]
 
-    assert "".join(c["choices"][0]["delta"]["content"] for c in chunks) == "fake reply"
+    streamed = "".join(
+        c["choices"][0]["delta"]["content"] for c in chunks if c.get("choices")
+    )
+    assert streamed == "fake reply"
 
     state = await graph.aget_state(config)
     assert state.values["final"] == "fake reply"
@@ -232,7 +235,10 @@ async def test_graph_carries_citations_into_state():
             stream_mode="custom",
         )
     ]
-    assert "".join(c["choices"][0]["delta"]["content"] for c in chunks) == "fake reply"
+    streamed = "".join(
+        c["choices"][0]["delta"]["content"] for c in chunks if c.get("choices")
+    )
+    assert streamed == "fake reply"
     snapshot = await graph.aget_state(
         {"configurable": {"thread_id": "conv-cites-stream"}}
     )
