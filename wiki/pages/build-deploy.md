@@ -260,3 +260,13 @@ Harden the direct path by stripping client-supplied `X-OpenWebUI-*` headers at
 the LAN ingress (Traefik middleware) and adding a Cilium network policy that
 limits Brass ingress to Open WebUI pods / Traefik. Never reuse the `openwebui`
 token in a direct client, or that client could claim a user identity.
+
+## Control-plane admin auth (Phase 5 / A1)
+
+Admin/CLI control-plane credentials are separate from request API tokens and
+from Open WebUI forwarded user headers. Configure them in a Secret as
+`BRASS_ADMIN_TOKENS="principal_id:role:token,..."` with role `viewer`,
+`operator`, or `admin` (hierarchical). Leave unset/empty to fail closed: admin
+routes reject all requests. Repeat the same `principal_id`/`role` with a second
+token to rotate without downtime. See
+[admin-control-plane-rbac](plans/admin-control-plane-rbac.md).

@@ -52,7 +52,9 @@ seed/export/GitOps.
   source? Enforced in the request path *before* tool execution or retrieval.
 - Today: request-time bearer auth + agent/tool policy are implemented (Phase 4.5,
   see [`../plans/phase-4-knowledge-tools.md`](../plans/phase-4-knowledge-tools.md));
-  admin RBAC/Admin API (§2.2/§3) are still planned.
+  admin RBAC foundation is implemented (Phase 5 / A1, see
+  [`../plans/admin-control-plane-rbac.md`](../plans/admin-control-plane-rbac.md));
+  Admin API endpoints (§2.2/§3) are still planned.
 
 ### 2.2 Control plane (admin/operator)
 - **Authentication**: admin clients present a bearer token (later OIDC).
@@ -132,7 +134,9 @@ This is the *scope* of operations (the content behind the auth gate):
   *Acceptance:* unauthenticated calls rejected; identity available in
   state/traces.
 - **A1 — Authorization.** Request-time policy (§2.1) + admin RBAC (§2.2).
-  *Status:* request-time policy implemented; admin RBAC pending.
+  *Status:* request-time policy implemented; admin RBAC foundation implemented
+  ([`../plans/admin-control-plane-rbac.md`](../plans/admin-control-plane-rbac.md));
+  Admin API routes must enforce it in A3/A4.
   *Acceptance:* non-admin `/api/*` mutations rejected; per-user agent/tool rules
   enforced; decisions audited.
 - **A2 — Persistent registry store (prerequisite).** PostgreSQL-backed store for

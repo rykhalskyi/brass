@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     brass_api_token: str | None = None
     brass_api_tokens: str | None = None
     brass_forwarded_identity_clients: str | None = None
+    brass_admin_tokens: SecretStr | None = None
     approval_backend: str = "durable"
     approval_ttl_seconds: int = 600
     approval_inline_buttons: bool = True
