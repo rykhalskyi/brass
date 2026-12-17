@@ -81,7 +81,7 @@ Both layers share one policy vocabulary but apply to different actors: end users
   - `GET/POST/PUT/DELETE /api/workflows`, `.../enable|disable`
   - `GET/POST/PUT/DELETE /api/mcp`, `.../enable|disable`
   - `GET/POST/PUT/DELETE /api/skills`, `.../enable|disable`
-  - `GET/POST/PUT/DELETE /api/sandbox-profiles`
+  - `GET/POST/PUT/DELETE /api/sandbox-profiles`, `.../enable|disable`
   - `GET /api/registries` (read-only inspection)
   - `POST /api/registry/reload`
   - `GET /api/status`
@@ -162,18 +162,25 @@ This is the *scope* of operations (the content behind the auth gate):
   security/approval policy, local prompt definitions, model aliases, routing
   settings and sandbox global runtime settings to the persistent store. Same
   validation/versioning/audit/atomic-reload semantics; secrets stay in
-  env/Secret; YAML/git remains seed/export. *Status:* implemented
-  ([`../plans/admin-extended-config-store.md`](../plans/admin-extended-config-store.md)).
+  env/Secret; YAML/git remains seed/export. *Status:* store implemented
+  ([`../plans/admin-extended-config-store.md`](../plans/admin-extended-config-store.md));
+  Admin API write endpoints land in A4 M4
+  ([`../plans/admin-api-write.md`](../plans/admin-api-write.md)).
   *Acceptance:* these configs load from the store with YAML fallback, can be
   edited through the Admin API without rebuilding the image, and failed reloads
   preserve last-good state.
 - **A3 — Admin API (read).** `GET /api/agents`, `/api/workflows`,
-  `/api/registries`, `/api/status`. *Acceptance:* authenticated viewers can
-  inspect; others 401/403.
+  `/api/registries`, `/api/status`. *Status:* planned
+  ([`../plans/admin-api-read.md`](../plans/admin-api-read.md)).
+  *Acceptance:* authenticated viewers can inspect; others 401/403.
 - **A4 — Admin API (write).** Agents/workflows/MCP/skills/sandbox profiles
-  create/edit/enable/disable/delete with validate → resolve → persist → audit.
-  *Acceptance:* invalid refs fail closed; changes versioned and audited; agent
-  apply updates embeddings/index; changes take effect without image rebuild.
+  and extended configs create/edit/enable/disable/delete with
+  validate → resolve → persist → reload/apply → audit. *Status:* planned
+  ([`../plans/admin-api-write.md`](../plans/admin-api-write.md)).
+  *Acceptance:* invalid refs fail closed with no store/live change; changes
+  versioned (including delete tombstones) and audited; agent apply updates
+  embeddings/index; apply failures keep last-good and are explicit; changes
+  take effect without image rebuild.
 - **A5 — `brassctl`.** Thin client + offline validate. *Acceptance:* apply/list/
   enable/disable work against the API; CI validate passes/fails correctly.
 - **A6 — Web UI.** Forms over the API. *Acceptance:* no code upload path; all
