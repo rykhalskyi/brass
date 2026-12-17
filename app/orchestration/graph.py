@@ -184,6 +184,48 @@ def _write_stream_content(agent_id: str, content: str, *, stop: bool = True) -> 
         )
 
 
+def _stream_status_chunk(description: str, done: bool = False) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-status",
+        "object": "chat.completion.chunk",
+        "choices": [],
+        "brass_status": {
+            "action": "brass",
+            "description": description,
+            "done": done,
+        },
+    }
+
+
+def _write_stream_status(description: str, done: bool = False) -> None:
+    _stream_writer()(_stream_status_chunk(description, done))
+
+
+def _display_name(card: Any) -> str:
+    return getattr(card, "name", "") or getattr(card, "id", "")
+
+
+def _emit_workflow_final(
+    state: OrchestratorState,
+    workflow_name: str,
+    status: str,
+    *,
+    denied: bool = False,
+) -> None:
+    if not state.get("stream"):
+        return
+    if status == "approval_required" and not denied:
+        return
+    if denied:
+        _write_stream_status(f"Workflow {workflow_name} stopped", done=True)
+    elif status == "ok":
+        _write_stream_status(f"Workflow {workflow_name} finished", done=True)
+    elif status == "timeout":
+        _write_stream_status(f"Workflow {workflow_name} timed out", done=True)
+    else:
+        _write_stream_status(f"Workflow {workflow_name} failed", done=True)
+
+
 def _agent_resume_state(
     state: OrchestratorState,
     user: UserContext,
@@ -225,8 +267,10 @@ def _approval_update(
     settings = get_settings()
     payload = approval_payload(record, settings)
     message = format_approval_message(record, settings)
-    if write_stream and state.get("stream"):
-        _write_stream_content(agent_id or "approval", message)
+    if state.get("stream"):
+        _write_stream_status("Waiting for approval…")
+        if write_stream:
+            _write_stream_content(agent_id or "approval", message)
     return {
         "status": "approval_required",
         "final": message,
@@ -568,6 +612,7 @@ def build_graph(
                     }
                 sandbox_id = sandbox.id
                 bundle = replace(bundle, sandbox=sandbox)
+            agent_name = _display_name(card)
             try:
                 agent = factory.build(
                     card,
@@ -584,9 +629,20 @@ def build_graph(
                     ),
                 )
                 messages = state.get("messages", [])
-                on_chunk = (
-                    _stream_writer() if state.get("stream") else None
-                )
+                on_chunk = None
+                if state.get("stream"):
+                    writer = _stream_writer()
+                    status_sent = False
+
+                    def on_chunk(chunk: dict[str, Any]) -> None:
+                        nonlocal status_sent
+                        if not status_sent:
+                            _write_stream_status(
+                                f"Agent {agent_name} is working…"
+                            )
+                            status_sent = True
+                        writer(chunk)
+
                 try:
                     result = await run_agent(card, agent, messages, on_chunk=on_chunk)
                 except ApprovalPending as pending:
@@ -605,6 +661,9 @@ def build_graph(
                 except ApprovalConflict:
                     message = "Approval decision was already used; start a new request."
                     if state.get("stream"):
+                        _write_stream_status(
+                            f"Agent {agent_name} failed", done=True
+                        )
                         _write_stream_content(card.id, message)
                     return {
                         "status": "approval_conflict",
@@ -620,6 +679,13 @@ def build_graph(
                     and not keep_sandbox
                 ):
                     await sandbox_manager.close(sandbox)
+            if state.get("stream"):
+                if result.get("status") == "timeout":
+                    _write_stream_status(f"Agent {agent_name} timed out", done=True)
+                elif result.get("status") == "ok":
+                    _write_stream_status(f"Agent {agent_name} finished", done=True)
+                else:
+                    _write_stream_status(f"Agent {agent_name} failed", done=True)
             citations = result.get("citations") or []
             agent_span.update(
                 output=result["output"],
@@ -688,6 +754,7 @@ def build_graph(
                 "workflow_results": [],
                 "citations": [],
             }
+        workflow_name = _display_name(card)
         with span(
             "workflow.run",
             metadata={
@@ -695,6 +762,8 @@ def build_graph(
                 "config_version": workflows.config_version if workflows else None,
             },
         ) as workflow_span:
+            if state.get("stream"):
+                _write_stream_status(f"Workflow {workflow_name} started")
             profile = workflow_sandbox_profile(card, registry)
             sandbox = None
             sandbox_id = None
@@ -706,6 +775,7 @@ def build_graph(
                 if sandbox_manager is None:
                     message = "Sandbox is not configured."
                     workflow_span.update(output=message)
+                    _emit_workflow_final(state, workflow_name, "failed")
                     return {
                         "status": "failed",
                         "final": message,
@@ -723,6 +793,7 @@ def build_graph(
                     logger.exception("failed to start sandbox for workflow %s", card.id)
                     message = f"Sandbox unavailable: {type(exc).__name__}."
                     workflow_span.update(output=message)
+                    _emit_workflow_final(state, workflow_name, "failed")
                     return {
                         "status": "failed",
                         "final": message,
@@ -760,6 +831,13 @@ def build_graph(
                 }
                 if sandbox is not None:
                     inner_configurable["sandbox_session"] = sandbox
+                if state.get("stream"):
+                    writer = _stream_writer()
+
+                    def emit_status(description: str, done: bool = False) -> None:
+                        writer(_stream_status_chunk(description, done))
+
+                    inner_configurable["status_emitter"] = emit_status
                 initial = {
                     "request_id": state.get("request_id"),
                     "conversation_id": state.get("conversation_id"),
@@ -823,6 +901,7 @@ def build_graph(
                 except ApprovalConflict:
                     message = "Approval decision was already used; start a new request."
                     workflow_span.update(output=message)
+                    _emit_workflow_final(state, workflow_name, "failed")
                     return {
                         "status": "approval_conflict",
                         "final": message,
@@ -848,6 +927,7 @@ def build_graph(
                         status="timeout",
                     )
                     workflow_span.update(output=message)
+                    _emit_workflow_final(state, workflow_name, "timeout")
                     return {
                         "status": "timeout",
                         "final": message,
@@ -863,6 +943,7 @@ def build_graph(
                         status="error",
                     )
                     workflow_span.update(output=message)
+                    _emit_workflow_final(state, workflow_name, "failed")
                     return {
                         "status": "failed",
                         "final": message,
@@ -905,6 +986,12 @@ def build_graph(
             workflow_span.update(
                 output=result.get("final"),
                 metadata={"status": status, "agents": len(results)},
+            )
+            _emit_workflow_final(
+                state,
+                workflow_name,
+                status,
+                denied=bool(result.get("approval_denied")),
             )
             update: dict[str, Any] = {
                 "workflow_results": results,

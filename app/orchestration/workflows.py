@@ -454,6 +454,23 @@ def _normalize_result(card_id: str, result: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _status_emitter(config: RunnableConfig | None) -> Callable[..., Any] | None:
+    configurable = (config or {}).get("configurable") or {}
+    emitter = configurable.get("status_emitter")
+    return emitter if callable(emitter) else None
+
+
+def _emit_agent_status(
+    emitter: Callable[..., Any] | None, description: str, done: bool = False
+) -> None:
+    if not callable(emitter):
+        return
+    try:
+        emitter(description, done)
+    except Exception:
+        logger.debug("workflow status emission failed", exc_info=True)
+
+
 class _AgentRunner:
     def __init__(
         self,
@@ -514,6 +531,8 @@ class _AgentRunner:
             }
         if self._factory is None:
             raise RuntimeError("workflow execution requires an agent factory")
+        emitter = _status_emitter(config)
+        agent_name = card.name or card.id
         with span(
             "workflow.agent",
             metadata={"agent_id": card.id, "node_id": node_id},
@@ -560,10 +579,17 @@ class _AgentRunner:
                 node_id=node_id,
                 resume_state=resume_state,
             )
+            _emit_agent_status(emitter, f"Agent {agent_name} is working…")
             result = _normalize_result(
                 card.id,
                 await run_agent(card, agent, messages, on_chunk=None),
             )
+            if result.get("status") == "timeout":
+                _emit_agent_status(emitter, f"Agent {agent_name} timed out", True)
+            elif result.get("status") == "ok":
+                _emit_agent_status(emitter, f"Agent {agent_name} finished", True)
+            else:
+                _emit_agent_status(emitter, f"Agent {agent_name} failed", True)
             agent_span.update(
                 output=result["output"],
                 metadata={"status": result["status"], "citations": result.get("citations", [])},

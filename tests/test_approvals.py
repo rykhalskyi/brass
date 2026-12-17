@@ -608,6 +608,98 @@ async def test_workflow_approval_node_pauses_and_resumes():
     assert "reviewer ok" in resumed["final"]
 
 
+@pytest.mark.asyncio
+async def test_workflow_approval_stream_emits_waiting_status(monkeypatch):
+    monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    store = FakeApprovalStore()
+    approver = DurableApprover(store)
+
+    class Agent:
+        def __init__(self, card):
+            self.card = card
+
+        async def astream_chunks(self, messages):
+            yield {
+                "id": f"chatcmpl-{self.card.id}",
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": f"{self.card.id} ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+
+        async def run(self, messages):
+            return {
+                "agent_id": self.card.id,
+                "output": f"{self.card.id} ok",
+                "status": "ok",
+                "usage": {},
+                "citations": [],
+            }
+
+    class Factory:
+        def build(self, card, bundle=None, **kwargs):
+            return Agent(card)
+
+    registry = AgentRegistry([AgentCard(id="developer", name="Developer")])
+    card = WorkflowCard.model_validate(
+        {
+            "id": "dev_review",
+            "name": "Developer Review",
+            "nodes": [
+                {"id": "develop", "kind": "agent", "ref": "developer"},
+                {"id": "approve", "kind": "approval", "reason": "needs signoff"},
+            ],
+            "edges": [{"from": "develop", "to": "approve"}],
+        }
+    )
+    workflows = WorkflowRegistry.from_cards(
+        [card],
+        agents=registry,
+        factory=Factory(),
+        approver=approver,
+    )
+    graph = build_graph(
+        registry,
+        Factory(),
+        approver=approver,
+        workflow_registry=workflows,
+    )
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-wf-status",
+                "conversation_id": "wf-status",
+                "stream": True,
+                "messages": [{"role": "user", "content": "do it"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={"configurable": {"thread_id": "wf-status"}},
+            stream_mode="custom",
+        )
+    ]
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert [status["description"] for status in statuses] == [
+        "Workflow Developer Review started",
+        "Agent Developer is working…",
+        "Agent Developer finished",
+        "Waiting for approval…",
+    ]
+    assert statuses[-1]["done"] is False
+    get_settings.cache_clear()
+
+
 def _enable_app(monkeypatch, store: FakeApprovalStore):
     monkeypatch.setenv("BRASS_AUTH_ENABLED", "true")
     monkeypatch.setenv("BRASS_API_TOKENS", "openwebui:test-token")
@@ -1499,6 +1591,13 @@ async def test_streaming_approval_conflict_emits_message():
         if isinstance(chunk, dict)
     )
     assert "Approval decision was already used" in content
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert statuses[-1]["description"] == "Agent General failed"
+    assert statuses[-1]["done"] is True
 
 def test_approval_decrypt_failure_marks_resume_failed(monkeypatch):
     store = FakeApprovalStore()
