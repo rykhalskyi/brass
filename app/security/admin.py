@@ -93,9 +93,7 @@ class AdminAuthenticator:
 
     def authenticate(self, headers: Mapping[str, str]) -> AdminPrincipal:
         if not self.enabled:
-            raise AdminAuthenticationError(
-                "admin authentication is disabled", reason="admin_auth_disabled"
-            )
+            raise AdminAuthenticationError("unauthorized", reason="admin_auth_disabled")
 
         normalized = {key.lower(): value for key, value in headers.items()}
         header = normalized.get("authorization", "").strip()
@@ -224,11 +222,12 @@ def _get_admin_principal(request: Request) -> AdminPrincipal:
         authenticator = AdminAuthenticator.disabled()
     try:
         principal = authenticator.authenticate(request.headers)
-    except AdminAuthenticationError as exc:
-        if exc.reason != "admin_auth_disabled":
+    except AuthenticationError as exc:
+        reason = getattr(exc, "reason", "authentication_failed")
+        if reason != "admin_auth_disabled":
             _audit_admin_denied(
                 event="admin_auth",
-                reason=exc.reason,
+                reason=reason,
                 request=request,
             )
         raise

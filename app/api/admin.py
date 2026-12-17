@@ -5,7 +5,12 @@ from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends
 
-from ..security.admin import AdminRole, require_admin, require_admin_identity
+from ..security.admin import (
+    ADMIN_REQUIRED_ROLE_ATTR,
+    AdminRole,
+    require_admin,
+    require_admin_identity,
+)
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -18,10 +23,25 @@ class AdminRouter(APIRouter):
         **kwargs: Any,
     ) -> None:
         admin_role = kwargs.pop("admin_role", None)
-        if not isinstance(admin_role, AdminRole):
-            raise ValueError("admin routes must declare admin_role")
         dependencies = list(kwargs.pop("dependencies", None) or [])
-        dependencies.insert(0, Depends(require_admin(admin_role)))
+        existing_roles = [
+            role
+            for dependency in dependencies
+            if isinstance(
+                role := getattr(
+                    getattr(dependency, "dependency", None),
+                    ADMIN_REQUIRED_ROLE_ATTR,
+                    None,
+                ),
+                AdminRole,
+            )
+        ]
+        if not isinstance(admin_role, AdminRole):
+            if not existing_roles:
+                raise ValueError("admin routes must declare admin_role")
+            admin_role = max(existing_roles, key=lambda role: role.rank)
+        if not existing_roles:
+            dependencies.insert(0, Depends(require_admin(admin_role)))
         super().add_api_route(path, endpoint, dependencies=dependencies, **kwargs)
 
 

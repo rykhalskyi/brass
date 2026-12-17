@@ -60,3 +60,4 @@
 ## [2026-12-16] release | Bump Brass to 0.3.0 for durable approvals (PostgreSQL store, pause/resume, decision API, Open WebUI buttons, fallback page)
 ## [2026-12-17] plan | Added admin RBAC foundation plan (Phase 5 A1 first step): dedicated admin principals, BRASS_ADMIN_TOKENS token→role config, RBAC dependency, audit and fail-closed behavior
 ## [2026-12-17] implementation | Admin RBAC foundation (Phase 5/A1): BRASS_ADMIN_TOKENS SecretStr config with rotation, AdminRole/AdminPrincipal/AdminAuthenticator, require_admin dependencies with admin router structural guard, unified admin audit events, lifespan wiring and tests (327 passed)
+## [2026-12-17] fix | Admin RBAC hardening: app-level admin route guard audit, inherited role deps for router include compatibility, base AuthenticationError audit fallback, generic disabled-auth response, and audit_admin_action coverage (33 admin tests; full suite green)

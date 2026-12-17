@@ -2,7 +2,7 @@ import json
 import logging
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
@@ -18,9 +18,11 @@ from app.security.admin import (
     AdminAuthorizer,
     AdminPrincipal,
     AdminRole,
+    require_admin,
     require_admin_identity,
 )
 from app.security.auth import AuthenticationError
+from app.services.audit import audit_admin_action
 
 
 def _settings(**overrides) -> Settings:
@@ -76,6 +78,23 @@ def _admin_roles_in_route(route) -> list[AdminRole]:
         if isinstance(role, AdminRole):
             roles.append(role)
     return roles
+
+
+def _iter_app_routes(routes):
+    for route in routes:
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            yield from _iter_app_routes(original.routes)
+        elif hasattr(route, "dependant"):
+            yield route
+
+
+def _assert_app_admin_routes_guarded(app: FastAPI) -> None:
+    for route in _iter_app_routes(app.routes):
+        path = getattr(route, "path", "")
+        if not path.startswith("/api/") or path.startswith("/api/approvals"):
+            continue
+        assert _admin_roles_in_route(route), f"admin route {path} missing role dependency"
 
 
 def test_admin_tokens_are_secret_and_not_in_repr_or_errors():
@@ -295,8 +314,39 @@ def test_disabled_admin_auth_fails_closed_without_per_request_audit(caplog):
         )
 
     assert response.status_code == 401
-    assert response.json() == {"error": "admin authentication is disabled"}
+    assert response.json() == {"error": "unauthorized"}
     assert [r for r in caplog.records if r.name == "brass.audit"] == []
+
+
+class _PlainErrorAuthenticator:
+    enabled = True
+
+    def authenticate(self, headers):
+        raise AuthenticationError("invalid bearer token")
+
+
+def test_plain_authentication_error_is_audited(caplog):
+    client = TestClient(_admin_test_app(_PlainErrorAuthenticator()))  # type: ignore[arg-type]
+
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        response = client.get(
+            "/api/viewer", headers={"Authorization": "Bearer bad-admin-token"}
+        )
+
+    assert response.status_code == 401
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "brass.audit"
+    ]
+    payloads = [json.loads(message.removeprefix("audit ")) for message in messages]
+    assert any(
+        payload["event"] == "admin_auth"
+        and payload["outcome"] == "denied"
+        and payload["reason"] == "authentication_failed"
+        for payload in payloads
+    )
+    assert all("bad-admin-token" not in message for message in messages)
 
 
 def test_admin_routes_must_declare_a_role():
@@ -319,9 +369,78 @@ def test_admin_routes_must_declare_a_role():
         admin_route(router, "/missing", methods=["GET"])  # type: ignore[call-arg]
 
 
+def test_admin_router_accepts_inherited_role_dependency():
+    router = create_admin_router()
+
+    router.add_api_route(
+        "/inherited",
+        lambda: {"ok": True},
+        methods=["GET"],
+        dependencies=[Depends(require_admin(AdminRole.OPERATOR))],
+    )
+
+    assert _admin_roles_in_route(router.routes[0]) == [AdminRole.OPERATOR]
+
+
+def test_admin_router_can_include_another_admin_router():
+    outer = create_admin_router()
+    inner = create_admin_router()
+
+    @admin_route(inner, "/nested", methods=["GET"], role=AdminRole.VIEWER)
+    async def nested() -> dict[str, bool]:
+        return {"ok": True}
+
+    outer.include_router(inner)
+
+    assert len(outer.routes) == 1
+
+
+def test_app_admin_route_audit_catches_plain_router():
+    unguarded = APIRouter()
+
+    @unguarded.get("/api/agents")
+    async def agents() -> dict[str, str]:
+        return {"ok": "yes"}
+
+    test_app = FastAPI()
+    test_app.include_router(unguarded)
+
+    with pytest.raises(AssertionError, match="admin route /api/agents"):
+        _assert_app_admin_routes_guarded(test_app)
+
+
+def test_guarded_admin_router_routes_pass_app_audit():
+    _assert_app_admin_routes_guarded(
+        _admin_test_app(_auth("alice:viewer:viewer-token"))
+    )
+
+
 def test_registered_admin_routes_declare_role():
+    _assert_app_admin_routes_guarded(brass_app)
     for route in admin_api.router.routes:
         assert _admin_roles_in_route(route), f"admin route {route.path} missing role"
+
+
+def test_audit_admin_action_emits_unified_schema(caplog):
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        record = audit_admin_action(
+            outcome="allowed",
+            actor="admin:carol",
+            role="admin",
+            resource="agent:general_assistant",
+            path="/api/agents/general_assistant",
+            method="PUT",
+        )
+
+    assert record["event"] == "admin_action"
+    assert record["outcome"] == "allowed"
+    assert record["actor"] == "admin:carol"
+    assert record["role"] == "admin"
+    assert record["resource"] == "agent:general_assistant"
+    [log_record] = [r for r in caplog.records if r.name == "brass.audit"]
+    payload = json.loads(log_record.getMessage().removeprefix("audit "))
+    assert payload == record
+    assert payload["auth_method"] == "admin_bearer"
 
 
 def test_lifespan_wires_admin_authenticator(monkeypatch):
