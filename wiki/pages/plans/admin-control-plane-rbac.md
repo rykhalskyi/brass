@@ -62,7 +62,8 @@ In scope (this step):
 
 Out of scope (later A1/A2–A6 work):
 
-- Admin API read/write endpoints (A3/A4), persistent registry store (A2),
+- Admin API read/write endpoints (A3/A4), persistent registry store (A2.1 core,
+  A2.2 extended configs),
   `brassctl` (A5), Web UI (A6).
 - Database-backed admin user/role tables; OIDC/SSO. Keep principal/authenticator
   interfaces swappable for OIDC later.

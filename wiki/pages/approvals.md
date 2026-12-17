@@ -152,7 +152,8 @@ Workflow cards support `kind: approval` nodes (`app/orchestration/workflows.py`)
    workflows unusable unless an approver auto-approves or the policy is weakened.
 6. **Policy changes require a Brass image rebuild.** `config/security.yaml` is
    baked into the image; the Phase 5 persistent store/Admin API does not cover
-   security policy yet (it currently scopes agents/workflows/MCP/skills).
+   security policy yet (A2.1 scopes agents/workflows/MCP/skills/sandbox profiles;
+   security/approval policy moves in A2.2).
 7. **Raw arguments reach the approver.** The webhook receives full tool
    arguments (which may include sensitive data). Audit logs digest them, but the
    approver payload itself needs redaction/preview rules.
@@ -247,8 +248,9 @@ link as a fallback. When enabled:
      `git_status`, `git_diff`);
    - `approval_required` by pattern plus optional scope (`agent:`, `workflow:`)
      or a per-tool mode (`never | human | webhook`);
-   - make security policy and sandbox profiles part of the Phase 5 persistent
-     store/Admin API so approval rules can change without rebuilding the image.
+   - make security policy part of the Phase 5 persistent store/Admin API in A2.2
+     (sandbox profiles are included in A2.1) so approval rules can change
+     without rebuilding the image.
 6. **Optional later features.** Multi-approver/role approval, command preview
    diffing, auto-approval for low-risk commands, approval expiry reminders,
    Telegram/Slack bots using the same decision API.
@@ -267,9 +269,9 @@ link as a fallback. When enabled:
 4. **Option A fallback UI:** minimal FastAPI approval page + chat message with
    link, gated by configurable mode/fallback setting; verify it works without the
    plugin.
-5. **Phase 5 integration:** move security policy/approval rules and sandbox
-   profiles into the persistent store/Admin API so policy edits no longer need
-   image rebuilds.
+5. **Phase 5 integration:** move security policy/approval rules into the
+   persistent store/Admin API in A2.2 (sandbox profiles are part of A2.1) so
+   policy edits no longer need image rebuilds.
 
 ## 6. Files and verification
 
