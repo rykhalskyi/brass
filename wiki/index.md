@@ -39,6 +39,7 @@
 - [research/agent-interface-and-single-agent-workflow](pages/research/agent-interface-and-single-agent-workflow.md) — Derived agent interface, single-agent orchestrator graph, hybrid sticky routing, and open decisions.
 - [research/agent-registration](pages/research/agent-registration.md) — How agents are added — manifest-first cards applied through one validated registry, with CLI/API/UI as surfaces and an MVP→UI roadmap.
 - [research/brassctl-cli](pages/research/brassctl-cli.md) — brassctl CLI design — thin client over the Admin API with an offline validate mode, command surface and GitOps relationship.
+- [research/guardrails-architecture](pages/research/guardrails-architecture.md) — Analysis of Brass agent and workflow guardrails as built, identified gaps, best practices, and a proposed layered guardrail architecture.
 - [research/langfuse-evals](pages/research/langfuse-evals.md) — How to use Langfuse evaluations to test Brass Section agents — trace evals, dataset experiments, metrics per agent aspect.
 - [research/self-tuning-skills](pages/research/self-tuning-skills.md) — Self-tuning skills — registry of versioned skills plus an offline evaluate-and-rewrite tuner loop gated by Langfuse evals.
 - [research/serverless-agents](pages/research/serverless-agents.md) — Serverless container agents — Harbor + Knative/OpenFaaS on a Cilium cluster, sandboxing, gotchas, and the recommended phased plan.
