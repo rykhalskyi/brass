@@ -9,7 +9,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 class RoutingSettings(BaseSettings):
-    """Phase-A routing knobs (D-20, D-22). Phase B adds the decision-policy knobs."""
+    """Phase-A routing knobs (D-20, D-22). Phase B adds the decision-policy knobs.
+
+    ``enabled`` is a boot gate for building the embeddings index/router in DB mode;
+    disabling takes effect on the next request, re-enabling requires a restart.
+    """
 
     model_config = SettingsConfigDict(env_file=".env", env_prefix="ROUTING_", extra="ignore")
 

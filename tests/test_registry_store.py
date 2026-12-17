@@ -21,6 +21,8 @@ from app.persistence.registry import (
     SeedResult,
     utcnow,
 )
+from app.security.context import UserContext
+from app.security.policy import Authorizer
 from app.services.registry_runtime import (
     RegistryManager,
     build_core_snapshot,
@@ -463,32 +465,103 @@ def test_lifespan_boots_from_postgres_store_and_persists_restart_edits(monkeypat
     monkeypatch.setenv("DATABASE_URL", "postgresql://fake/brass")
     monkeypatch.setenv("APPROVAL_BACKEND", "webhook")
     monkeypatch.setenv("APPROVAL_URL", "")
+    monkeypatch.setenv("ROUTING_ENABLED", "false")
     monkeypatch.setattr("app.main.make_registry_store", lambda _url: store)
     monkeypatch.setattr("app.main.make_checkpointer", _memory_checkpointer)
     get_settings.cache_clear()
+    settings = get_settings()
 
     with TestClient(brass_app):
-        assert brass_app.state.registry_manager is not None
+        manager = brass_app.state.registry_manager
+        assert manager is not None
         assert brass_app.state.registry.get("general_assistant") is not None
+        assert "sandbox:exec" in brass_app.state.authorizer.policy.approval_required
+        prompt = manager.prompts.get("general_assistant")
+        assert prompt is not None
+        assert prompt.body == (settings.prompts_dir / "general_assistant.md").read_text()
+        assert manager.routing_settings.k == settings.routing.k
+        assert "python-dev" in brass_app.state.sandbox_manager.config.profiles
 
-    record = store.records[(RegistryKind.AGENT, "general_assistant")]
-    edited_spec = copy.deepcopy(record.spec)
-    edited_spec["description"] = "persisted across restart"
-    asyncio.run(
-        store.update(
+    async def _edit_records():
+        agent = store.records[(RegistryKind.AGENT, "general_assistant")]
+        edited_spec = copy.deepcopy(agent.spec)
+        edited_spec["description"] = "persisted across restart"
+        await store.update(
             RegistryKind.AGENT,
             "general_assistant",
             spec=edited_spec,
             source="api",
             updated_by="admin:alice",
         )
-    )
+
+        policy = store.records[(RegistryKind.SECURITY_POLICY, "default")]
+        policy_spec = copy.deepcopy(policy.spec)
+        policy_spec["default"] = "deny"
+        policy_spec["approval_required"] = ["custom:approve"]
+        await store.update(
+            RegistryKind.SECURITY_POLICY,
+            "default",
+            spec=policy_spec,
+            source="api",
+            updated_by="admin:alice",
+        )
+
+        prompt_record = store.records[(RegistryKind.PROMPT, "general_assistant")]
+        prompt_spec = copy.deepcopy(prompt_record.spec)
+        prompt_spec["body"] = "persisted prompt"
+        await store.update(
+            RegistryKind.PROMPT,
+            "general_assistant",
+            spec=prompt_spec,
+            source="api",
+            updated_by="admin:alice",
+        )
+
+        routing = store.records[(RegistryKind.ROUTING_SETTINGS, "default")]
+        routing_spec = copy.deepcopy(routing.spec)
+        routing_spec["k"] = 9
+        await store.update(
+            RegistryKind.ROUTING_SETTINGS,
+            "default",
+            spec=routing_spec,
+            source="api",
+            updated_by="admin:alice",
+        )
+
+        sandbox = store.records[(RegistryKind.SANDBOX_SETTINGS, "default")]
+        sandbox_spec = copy.deepcopy(sandbox.spec)
+        sandbox_spec["namespace"] = "persisted-ns"
+        await store.update(
+            RegistryKind.SANDBOX_SETTINGS,
+            "default",
+            spec=sandbox_spec,
+            source="api",
+            updated_by="admin:alice",
+        )
+
+    asyncio.run(_edit_records())
 
     get_settings.cache_clear()
     with TestClient(brass_app):
         card = brass_app.state.registry.get("general_assistant")
         assert card is not None
         assert card.description == "persisted across restart"
+        assert brass_app.state.authorizer.policy.approval_required == [
+            "custom:approve"
+        ]
+        loaded_authorizer = Authorizer(brass_app.state.authorizer.policy)
+        assert (
+            loaded_authorizer.can_use_tool(
+                UserContext(service_id="svc"), "srv", "tool"
+            )
+            is False
+        )
+        assert brass_app.state.authorizer.requires_approval("custom", "approve")
+        manager = brass_app.state.registry_manager
+        assert manager is not None
+        assert manager.prompts.get("general_assistant").body == "persisted prompt"
+        assert manager.routing_settings.k == 9
+        assert brass_app.state.sandbox_manager.config.namespace == "persisted-ns"
         fetched = asyncio.run(store.get(RegistryKind.AGENT, "general_assistant"))
         assert fetched is not None
         assert fetched.version == 2

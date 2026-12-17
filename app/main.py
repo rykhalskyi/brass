@@ -26,6 +26,7 @@ from .security.auth import AuthenticationError, build_authenticator
 from .security.policy import Authorizer, SecurityPolicy
 from .services.embeddings import Embeddings
 from .services.litellm import make_client
+from .services.prompts import PromptRegistry
 from .services.registry_runtime import (
     RegistryManager,
     seed_registry_store_from_yaml,
@@ -87,7 +88,16 @@ async def lifespan(app: FastAPI):
         )
     app.state.approver = approver
 
-    sandbox_base_config = SandboxConfig.load(settings.sandbox_config_file).with_overrides(
+    sandbox_yaml_config = SandboxConfig.load(settings.sandbox_config_file)
+    sandbox_overrides = {
+        "backend": settings.sandbox_backend,
+        "allow_local_backend": settings.sandbox_allow_local_backend,
+        "namespace": settings.sandbox_namespace,
+        "image": settings.sandbox_image,
+        "runner_port": settings.sandbox_runner_port,
+        "startup_timeout_seconds": settings.sandbox_startup_timeout_seconds,
+    }
+    sandbox_base_config = sandbox_yaml_config.with_overrides(
         backend=settings.sandbox_backend,
         allow_local_backend=settings.sandbox_allow_local_backend,
         namespace=settings.sandbox_namespace,
@@ -99,6 +109,8 @@ async def lifespan(app: FastAPI):
     registry_manager = None
     app.state.registry_store = None
     app.state.registry_manager = None
+    routing_settings = settings.routing
+    prompt_registry: PromptRegistry | None = None
     registry: AgentRegistry
     mcp_registry: McpRegistry
     skill_registry: SkillRegistry
@@ -108,28 +120,35 @@ async def lifespan(app: FastAPI):
         registry_store = make_registry_store(settings.database_url)
         await registry_store.ensure_schema()
         await seed_registry_store_from_yaml(registry_store, settings)
-        sandbox_manager = SandboxManager(sandbox_base_config)
+        sandbox_manager = SandboxManager(sandbox_yaml_config)
         workflow_manager = WorkflowRegistryManager(
             directory=settings.workflows_dir,
             agents=AgentRegistry([]),
             factory=factory,
             authorizer=authorizer,
             approver=approver,
-            sandbox_config=sandbox_base_config,
+            sandbox_config=sandbox_yaml_config,
         )
         registry_manager = RegistryManager(
             store=registry_store,
-            base_sandbox_config=sandbox_base_config,
+            base_sandbox_config=sandbox_yaml_config,
             factory=factory,
             authorizer=authorizer,
             approver=approver,
             workflow_manager=workflow_manager,
             sandbox_manager=sandbox_manager,
+            base_security_policy=policy,
+            base_prompts=PromptRegistry.load_directory(settings.prompts_dir),
+            base_routing_settings=settings.routing,
+            sandbox_overrides=sandbox_overrides,
+            default_model=settings.default_model,
         )
         await registry_manager.load()
         registry = registry_manager.agents
         mcp_registry = registry_manager.mcp_registry
         skill_registry = registry_manager.skill_registry
+        routing_settings = registry_manager.routing_settings
+        prompt_registry = registry_manager.prompts
         app.state.registry_store = registry_store
         app.state.registry_manager = registry_manager
     else:
@@ -165,9 +184,9 @@ async def lifespan(app: FastAPI):
     router: Router | None = None
     embeddings: Embeddings | None = None
     index: InMemoryIndex | None = None
-    if settings.routing.enabled:
+    if routing_settings.enabled:
         try:
-            embeddings = Embeddings(client, settings.routing)
+            embeddings = Embeddings(client, routing_settings)
             index = InMemoryIndex(embeddings)
             await index_registry(
                 registry, embeddings, index, workflows=workflow_manager.current
@@ -176,7 +195,7 @@ async def lifespan(app: FastAPI):
                 registry,
                 embeddings,
                 index,
-                settings.routing,
+                routing_settings,
                 workflows=workflow_manager,
             )
         except Exception:
@@ -223,6 +242,7 @@ async def lifespan(app: FastAPI):
             approver=approver,
             workflow_registry=workflow_manager,
             sandbox_manager=sandbox_manager,
+            prompt_registry=prompt_registry,
         )
         try:
             yield

@@ -162,9 +162,11 @@ This is the *scope* of operations (the content behind the auth gate):
   security/approval policy, local prompt definitions, model aliases, routing
   settings and sandbox global runtime settings to the persistent store. Same
   validation/versioning/audit/atomic-reload semantics; secrets stay in
-  env/Secret; YAML/git remains seed/export. *Acceptance:* these configs load
-  from the store with YAML fallback, can be edited through the Admin API without
-  rebuilding the image, and failed reloads preserve last-good state.
+  env/Secret; YAML/git remains seed/export. *Status:* implemented
+  ([`../plans/admin-extended-config-store.md`](../plans/admin-extended-config-store.md)).
+  *Acceptance:* these configs load from the store with YAML fallback, can be
+  edited through the Admin API without rebuilding the image, and failed reloads
+  preserve last-good state.
 - **A3 — Admin API (read).** `GET /api/agents`, `/api/workflows`,
   `/api/registries`, `/api/status`. *Acceptance:* authenticated viewers can
   inspect; others 401/403.

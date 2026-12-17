@@ -991,7 +991,7 @@ A phased implementation keeps the initial platform manageable and delivers usabl
 5. **Phase 5 — Production readiness & admin control plane (D-42/D-43)**
    - Add control-plane authentication and authorization (request-time authz already implemented in Phase 4.5).
    - **Prerequisite (A2.1):** implement a PostgreSQL-backed core registry store (agents/workflows/MCP/skills/sandbox profiles, YAML/git seed, validation, atomic reload, routing reindex) so card/config changes no longer require rebuilding the Brass image.
-   - **A2.2 (separate slice/PR):** extend the store to security/approval policy, local prompts, model aliases, routing settings and sandbox global runtime settings (same validation/versioning/audit/reload semantics).
+   - **A2.2 (implemented):** extend the store to security/approval policy, local prompts, model aliases, routing settings and sandbox global runtime settings (same validation/versioning/audit/reload semantics).
    - Implement the Admin API and admin track: admin RBAC, authoritative read/write path with validation/auditing, then `brassctl` and Web UI (see [`specs/admin-control-plane.md`](specs/admin-control-plane.md)).
    - Implement structured logging and monitoring.
    - Add remaining execution limits and failure handling.

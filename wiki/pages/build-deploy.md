@@ -199,12 +199,14 @@ warning is logged when auth is disabled).
 
 ## Core registry store (Phase 5 / A2.1)
 
-`REGISTRY_BACKEND` selects the core config source: `yaml` (default; image-baked
-files under `config/`) or `postgres` (agents, workflows, MCP servers, skills and
-sandbox profiles in PostgreSQL; rows are seeded once from the current YAML files
-and versioned/audited). `postgres` requires `DATABASE_URL`; YAML mode stays
-available for local dev/tests. See
-[admin-registry-store](plans/admin-registry-store.md).
+`REGISTRY_BACKEND` selects the registry/config source: `yaml` (default;
+image-baked files under `config/` plus env) or `postgres` (agents, workflows,
+MCP servers, skills, sandbox profiles, security/approval policy, local prompts,
+model aliases, routing settings and sandbox global settings in PostgreSQL; rows
+are seeded once from current YAML/env and versioned/audited). `postgres`
+requires `DATABASE_URL`; YAML mode stays available for local dev/tests. See
+[admin-registry-store](plans/admin-registry-store.md) and
+[admin-extended-config-store](plans/admin-extended-config-store.md).
 
 ### Calling Brass from a direct client
 

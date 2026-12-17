@@ -9,7 +9,7 @@ def _registry() -> AgentRegistry:
 
 
 def _settings(**overrides) -> RoutingSettings:
-    return RoutingSettings(_env_file=None, sim_threshold=0.5, **overrides)
+    return RoutingSettings(_env_file=None, enabled=True, sim_threshold=0.5, **overrides)
 
 
 class _StubEmbeddings:

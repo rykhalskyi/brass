@@ -91,6 +91,7 @@ async def test_postgres_registry_store_seed_once_and_idempotent_seed():
     suffix = uuid.uuid4().hex
     agent_id = f"test-seed-agent-{suffix}"
     skill_id = f"test-seed-skill-{suffix}"
+    policy_id = f"test-seed-policy-{suffix}"
     seed_key = f"test-seed-{suffix}"
     records = [
         RegistryRecord(
@@ -112,11 +113,18 @@ async def test_postgres_registry_store_seed_once_and_idempotent_seed():
             source="yaml_seed",
             updated_by="system:seed",
         ),
+        RegistryRecord(
+            kind=RegistryKind.SECURITY_POLICY,
+            id=policy_id,
+            spec={"default": "deny", "approval_required": []},
+            source="yaml_seed",
+            updated_by="system:seed",
+        ),
     ]
     try:
         first = await store.seed_once(seed_key, records)
         assert first.ran is True
-        assert first.inserted == 2
+        assert first.inserted == 3
         assert first.skipped == 0
 
         second = await store.seed_once(seed_key, records)
@@ -136,7 +144,7 @@ async def test_postgres_registry_store_seed_once_and_idempotent_seed():
         explicit = await store.seed(records)
         assert explicit.ran is True
         assert explicit.inserted == 0
-        assert explicit.skipped == 2
+        assert explicit.skipped == 3
 
         fetched = await store.get(RegistryKind.AGENT, agent_id)
         assert fetched is not None
@@ -144,9 +152,13 @@ async def test_postgres_registry_store_seed_once_and_idempotent_seed():
         skill = await store.get(RegistryKind.SKILL, skill_id)
         assert skill is not None
         assert skill.spec["body"] == "Body"
+        policy = await store.get(RegistryKind.SECURITY_POLICY, policy_id)
+        assert policy is not None
+        assert policy.spec["default"] == "deny"
     finally:
         await store.delete(RegistryKind.AGENT, agent_id)
         await store.delete(RegistryKind.SKILL, skill_id)
+        await store.delete(RegistryKind.SECURITY_POLICY, policy_id)
 
 
 async def test_postgres_registry_store_seed_once_restart_and_manager_load():
