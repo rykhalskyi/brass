@@ -1,10 +1,12 @@
 import importlib.util
+import json
 import secrets
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+from app.config import get_settings
 from app.persistence.approvals import new_approval_id, utcnow
 from app.security.approval import (
     ApprovalRecord,
@@ -48,7 +50,7 @@ def _record():
     )
 
 
-def test_parse_and_render_inline_approval_marker(monkeypatch):
+def _enable_inline(monkeypatch):
     from app.config import get_settings
 
     monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
@@ -56,9 +58,30 @@ def test_parse_and_render_inline_approval_marker(monkeypatch):
     monkeypatch.setenv("APPROVAL_FALLBACK_LINK", "true")
     monkeypatch.setenv("APPROVAL_HTML_ENABLED", "true")
     get_settings.cache_clear()
+    return get_settings()
+
+
+class _Response:
+    def __init__(self, status_code: int, text: str):
+        self.status_code = status_code
+        self.text = text
+
+
+def _patch_decision(monkeypatch, plugin, *, status: int = 200, text: str = ""):
+    calls = []
+
+    async def fake_post(action, data, timeout):
+        calls.append((action, data, timeout))
+        return _Response(status, text)
+
+    monkeypatch.setattr(plugin, "_post_decision_form", fake_post)
+    return calls
+
+
+def test_parse_marker_and_build_confirmation_request(monkeypatch):
+    settings = _enable_inline(monkeypatch)
     plugin = _load_plugin()
     record = _record()
-    settings = get_settings()
     message = format_approval_message(record, settings)
 
     cleaned, payload = plugin.parse_approval_marker(message)
@@ -66,18 +89,18 @@ def test_parse_and_render_inline_approval_marker(monkeypatch):
     assert payload is not None
     assert payload["id"] == record.id
 
-    embed = plugin.render_approval_embed(payload)
-    assert "<form" in embed
-    assert 'value="approve"' in embed
-    assert 'value="deny"' in embed
-    assert "Review and approve" in embed
-    assert "TOP_SECRET" not in embed
+    request = plugin.build_confirmation_request(payload)
+    assert request["type"] == "confirmation"
+    tool_call = request["data"]["tool_call"]
+    assert tool_call["name"] == "sandbox__exec"
+    assert tool_call["arguments"]["cmd"] == "echo hi"
+    assert "TOP_SECRET" not in json.dumps(request)
+    assert record.link_token not in json.dumps(request)
     assert "<form" not in plugin.transform_approval_content(message)
     assert "brass:approval:" not in plugin.transform_approval_content(message)
-    get_settings.cache_clear()
 
 
-def test_marker_without_inline_buttons_keeps_fallback_link(monkeypatch):
+def test_marker_without_inline_buttons_is_stripped(monkeypatch):
     from app.config import get_settings
 
     monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
@@ -88,9 +111,8 @@ def test_marker_without_inline_buttons_keeps_fallback_link(monkeypatch):
     plugin = _load_plugin()
     record = _record()
     payload = approval_payload(record, get_settings())
-    embed = plugin.render_approval_embed(payload)
-    assert "<form" not in embed
-    assert "Review and approve" in embed
+    assert "form_action" not in payload
+
     marker = approval_marker(payload)
     transformed = plugin.transform_approval_content(f"text {marker}")
     assert transformed == "text"
@@ -98,26 +120,74 @@ def test_marker_without_inline_buttons_keeps_fallback_link(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stream_handles_split_marker_and_clears_buffer(monkeypatch):
-    from app.config import get_settings
-
-    monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
-    monkeypatch.setenv("APPROVAL_INLINE_BUTTONS", "true")
-    monkeypatch.setenv("APPROVAL_FALLBACK_LINK", "true")
-    monkeypatch.setenv("APPROVAL_HTML_ENABLED", "true")
-    get_settings.cache_clear()
+async def test_submit_decision_falls_back_to_public_url(monkeypatch):
     plugin = _load_plugin()
     record = _record()
-    settings = get_settings()
+    payload = {
+        "id": record.id,
+        "form_action": "https://brass.test/approvals/" + record.id + "/decision",
+        "token": record.link_token,
+        "csrf": record.csrf_token,
+    }
+    calls = []
+
+    async def fake_post(action, data, timeout):
+        calls.append(action)
+        if action.startswith("http://brass.brass.svc.cluster.local"):
+            raise RuntimeError("internal url unreachable")
+        return _Response(200, "<h1>Approval approved</h1><h2>Result</h2><pre>ok</pre>")
+
+    monkeypatch.setattr(plugin, "_post_decision_form", fake_post)
+    result = await plugin.submit_decision(
+        payload,
+        "approve",
+        base_url="http://brass.brass.svc.cluster.local:8000",
+    )
+    assert "Approval approved" in result
+    assert len(calls) == 2
+    assert calls[0].startswith("http://brass.brass.svc.cluster.local:8000/approvals/")
+    assert calls[1] == payload["form_action"]
+
+
+def test_format_decision_response_parses_result_and_errors():
+    plugin = _load_plugin()
+    approved = plugin.format_decision_response(
+        200,
+        "<html><body><h1>Approval approved</h1>"
+        "<h2>Result</h2><pre>exit 0\nok</pre></body></html>",
+    )
+    assert "Approval approved" in approved
+    assert "exit 0\nok" in approved
+
+    failed = plugin.format_decision_response(
+        409, "<html><body><h1>Approval already decided</h1></body></html>"
+    )
+    assert "Approval already decided" in failed
+
+
+@pytest.mark.asyncio
+async def test_stream_handles_split_marker_and_submits_decision(monkeypatch):
+    settings = _enable_inline(monkeypatch)
+    plugin = _load_plugin()
+    record = _record()
     marker = approval_marker(approval_payload(record, settings))
     split_at = marker.index("brass:approval:") + 5
     chunks = ["hello ", marker[:split_at], marker[split_at:], " world"]
+    calls = _patch_decision(
+        monkeypatch,
+        plugin,
+        text=(
+            "<html><body><h1>Approval approved</h1>"
+            "<h2>Result</h2><pre>exit 0\ngithub ok</pre></body></html>"
+        ),
+    )
+    seen_requests = []
+
+    async def event_call(request):
+        seen_requests.append(request)
+        return True
+
     filt = plugin.Filter()
-    events = []
-
-    async def emitter(event):
-        events.append(event)
-
     outputs = []
     for index, chunk in enumerate(chunks):
         event = {
@@ -130,15 +200,117 @@ async def test_stream_handles_split_marker_and_clears_buffer(monkeypatch):
                 }
             ],
         }
-        result = await filt.stream(event, __event_emitter__=emitter)
+        result = await filt.stream(event, __event_call__=event_call)
         outputs.append(result["choices"][0]["delta"]["content"])
     combined = "".join(outputs)
     assert "brass:approval:" not in combined
     assert "hello" in combined and "world" in combined
+    assert "Approval approved" in combined
+    assert "github ok" in combined
     assert "<form" not in combined
-    assert events and events[0]["type"] == "embeds"
-    assert "<form" in events[0]["data"]["embeds"][0]
+    assert len(seen_requests) == 1
+    assert seen_requests[0]["type"] == "confirmation"
+    assert seen_requests[0]["data"]["tool_call"]["name"] == "sandbox__exec"
+    assert len(calls) == 1
+    action, data, _ = calls[0]
+    assert action == (
+        "http://brass.brass.svc.cluster.local:8000/approvals/"
+        + record.id
+        + "/decision"
+    )
+    assert data["decision"] == "approve"
+    assert data["token"] == record.link_token
+    assert data["csrf"] == record.csrf_token
     assert filt._buffers == {}
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_deny_submits_deny(monkeypatch):
+    settings = _enable_inline(monkeypatch)
+    plugin = _load_plugin()
+    record = _record()
+    marker = approval_marker(approval_payload(record, settings))
+    calls = _patch_decision(
+        monkeypatch,
+        plugin,
+        text=(
+            "<html><body><h1>Approval denied</h1>"
+            "<h2>Result</h2><pre>Denied by user</pre></body></html>"
+        ),
+    )
+
+    async def event_call(_request):
+        return False
+
+    event = {
+        "id": "stream-deny",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"content": marker},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    result = await plugin.Filter().stream(event, __event_call__=event_call)
+    content = result["choices"][0]["delta"]["content"]
+    assert "Approval denied" in content
+    assert "Denied by user" in content
+    assert calls[0][1]["decision"] == "deny"
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_cancelled_confirmation_does_not_submit(monkeypatch):
+    settings = _enable_inline(monkeypatch)
+    plugin = _load_plugin()
+    record = _record()
+    marker = approval_marker(approval_payload(record, settings))
+    calls = _patch_decision(monkeypatch, plugin)
+
+    async def event_call(_request):
+        return {"error": "Event call timed out."}
+
+    event = {
+        "id": "stream-cancel",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"content": marker},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    result = await plugin.Filter().stream(event, __event_call__=event_call)
+    content = result["choices"][0]["delta"]["content"]
+    assert "Approval not completed" in content
+    assert "brass:approval:" not in content
+    assert calls == []
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_stream_without_event_call_strips_marker_only(monkeypatch):
+    settings = _enable_inline(monkeypatch)
+    plugin = _load_plugin()
+    record = _record()
+    message = format_approval_message(record, settings)
+    event = {
+        "id": "stream-no-call",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"content": message},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    result = await plugin.Filter().stream(event)
+    content = result["choices"][0]["delta"]["content"]
+    assert "brass:approval:" not in content
+    assert "Approval required" in content
+    assert "Approval approved" not in content
     get_settings.cache_clear()
 
 
@@ -193,36 +365,38 @@ async def test_stream_flushes_pending_partial_marker_on_finish():
 
 
 @pytest.mark.asyncio
-async def test_outlet_strips_marker_and_emits_embed(monkeypatch):
-    from app.config import get_settings
-
-    monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
-    monkeypatch.setenv("APPROVAL_INLINE_BUTTONS", "true")
-    monkeypatch.setenv("APPROVAL_FALLBACK_LINK", "true")
-    monkeypatch.setenv("APPROVAL_HTML_ENABLED", "true")
-    get_settings.cache_clear()
+async def test_outlet_processes_marker_and_appends_result(monkeypatch):
+    settings = _enable_inline(monkeypatch)
     plugin = _load_plugin()
     record = _record()
-    settings = get_settings()
     message = format_approval_message(record, settings)
-    events = []
+    calls = _patch_decision(
+        monkeypatch,
+        plugin,
+        text=(
+            "<html><body><h1>Approval approved</h1>"
+            "<h2>Result</h2><pre>command output</pre></body></html>"
+        ),
+    )
+    seen = []
 
-    async def emitter(event):
-        events.append(event)
+    async def event_call(request):
+        seen.append(request)
+        return True
 
     body = {
         "messages": [
             {"id": "m1", "role": "assistant", "content": message},
         ]
     }
-    result = await plugin.Filter().outlet(body, __event_emitter__=emitter)
+    result = await plugin.Filter().outlet(body, __event_call__=event_call)
     content = result["messages"][0]["content"]
     assert "brass:approval:" not in content
     assert "<form" not in content
-    assert "Review and approve" in content
-    assert events[0]["type"] == "embeds"
-    embed = events[0]["data"]["embeds"][0]
-    assert "<form" in embed
-    assert 'value="approve"' in embed
-    assert 'value="deny"' in embed
+    assert "Approval required" in content
+    assert "Approval approved" in content
+    assert "command output" in content
+    assert len(seen) == 1
+    assert calls[0][1]["decision"] == "approve"
+    assert calls[0][1]["token"] == record.link_token
     get_settings.cache_clear()
