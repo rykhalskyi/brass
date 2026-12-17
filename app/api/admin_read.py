@@ -22,6 +22,7 @@ from ..services.registry_runtime import RegistryManager
 from .admin import AdminRouter, admin_route
 from .admin_models import (
     AdminApiError,
+    AdminErrorResponse,
     AdminStatusResponse,
     RegistryListResponse,
     RegistryRecordView,
@@ -30,6 +31,17 @@ from .admin_models import (
 )
 
 _T = TypeVar("_T")
+_STORE_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    500: {"model": AdminErrorResponse},
+    503: {"model": AdminErrorResponse},
+}
+_DETAIL_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    404: {"model": AdminErrorResponse},
+    **_STORE_ERROR_RESPONSES,
+}
+_STATUS_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    500: {"model": AdminErrorResponse},
+}
 
 CORE_KIND_ROUTES: tuple[tuple[str, RegistryKind], ...] = (
     ("/agents", RegistryKind.AGENT),
@@ -104,6 +116,7 @@ def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKin
         methods=["GET"],
         role=AdminRole.VIEWER,
         response_model=RegistryListResponse,
+        responses=_STORE_ERROR_RESPONSES,
     )(list_kind_records)
     admin_route(
         router,
@@ -111,6 +124,7 @@ def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKin
         methods=["GET"],
         role=AdminRole.VIEWER,
         response_model=RegistryRecordView,
+        responses=_DETAIL_ERROR_RESPONSES,
     )(get_kind_record)
 
 
@@ -125,6 +139,7 @@ def register_read_routes(router: AdminRouter) -> None:
         methods=["GET"],
         role=AdminRole.VIEWER,
         response_model=RegistrySummaryResponse,
+        responses=_STORE_ERROR_RESPONSES,
     )
     async def list_registries(request: Request) -> Any:
         store = _registry_store(request)
@@ -137,6 +152,7 @@ def register_read_routes(router: AdminRouter) -> None:
         methods=["GET"],
         role=AdminRole.VIEWER,
         response_model=RegistryListResponse,
+        responses=_DETAIL_ERROR_RESPONSES,
     )
     async def list_registry_by_kind(
         kind: str,
@@ -161,15 +177,18 @@ def register_read_routes(router: AdminRouter) -> None:
         methods=["GET"],
         role=AdminRole.VIEWER,
         response_model=AdminStatusResponse,
+        responses=_STATUS_ERROR_RESPONSES,
     )
-    async def admin_status(request: Request) -> AdminStatusResponse:
+    async def admin_status(request: Request) -> AdminStatusResponse | JSONResponse:
         store = _registry_store(request)
         manager = _registry_manager(request)
         live_registry_present = getattr(request.app.state, "registry", None) is not None
         backend = _resolve_registry_backend(request, store)
-        return await get_admin_status(
-            store=store,
-            manager=manager,
-            live_registry_present=live_registry_present,
-            registry_backend=backend,
+        return await _handle_read(
+            get_admin_status(
+                store=store,
+                manager=manager,
+                live_registry_present=live_registry_present,
+                registry_backend=backend,
+            )
         )

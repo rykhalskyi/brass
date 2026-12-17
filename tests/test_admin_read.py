@@ -473,7 +473,8 @@ def test_status_postgres_loaded_unloaded_and_sanitized_error(monkeypatch):
             base_sandbox_config=SandboxConfig(),
         )
         unloaded_manager.last_error = RuntimeError(
-            "reload failed\nwith secret sk-test-secret-12345"
+            "reload failed\nwith secret sk-test-secret-12345 "
+            "and dsn postgresql://brass:supersecret@db.internal:5432/brass"
         )
         brass_app.state.registry_manager = unloaded_manager
 
@@ -484,8 +485,19 @@ def test_status_postgres_loaded_unloaded_and_sanitized_error(monkeypatch):
         assert degraded_data["registry_store"] is True
         assert degraded_data["registry_loaded"] is False
         assert "sk-test-secret-12345" not in degraded_data["last_reload_error"]
+        assert "supersecret" not in degraded_data["last_reload_error"]
+        assert (
+            "postgresql://[redacted]@db.internal:5432/brass"
+            in degraded_data["last_reload_error"]
+        )
         assert "\n" not in degraded_data["last_reload_error"]
         assert "[redacted]" in degraded_data["last_reload_error"]
+
+        unloaded_manager.last_error = TimeoutError()
+        empty_err = client.get("/api/status", headers=_auth_header("viewer-token"))
+        assert empty_err.status_code == 200
+        assert empty_err.json()["status"] == "degraded"
+        assert empty_err.json()["last_reload_error"] == "TimeoutError"
 
 
 def test_yaml_mode_status_and_fail_closed_store_reads(monkeypatch):
@@ -557,3 +569,23 @@ def test_store_connection_failure_maps_to_503_and_degraded_status(monkeypatch):
         assert status_resp.json()["status"] == "degraded"
         assert status_resp.json()["counts"] is None
         assert status_resp.json()["last_reload_error"] == "registry store unavailable"
+
+
+def test_unexpected_store_failure_maps_to_500_without_leaking_details(monkeypatch):
+    store = _seed_store()
+    _configure_postgres_app(monkeypatch, store)
+
+    with TestClient(brass_app) as client:
+
+        async def _unexpected(*_args, **_kwargs):
+            raise RuntimeError("internal-secret-db-details")
+
+        monkeypatch.setattr(store, "list_records", _unexpected)
+
+        agents_resp = client.get("/api/agents", headers=_auth_header("viewer-token"))
+        assert agents_resp.status_code == 500
+        assert agents_resp.json() == {"error": "internal_error", "detail": "internal error"}
+
+        status_resp = client.get("/api/status", headers=_auth_header("viewer-token"))
+        assert status_resp.status_code == 500
+        assert status_resp.json() == {"error": "internal_error", "detail": "internal error"}

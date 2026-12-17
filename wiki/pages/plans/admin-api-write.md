@@ -44,8 +44,8 @@ fail closed with no store or live-snapshot change.
   `RegistryManager` with `reload()`, last-good retention, `last_error`, live
   registry proxies and the `on_reload` index-rebuild hook wired in
   `app/main.py`.
-- A3 (planned, [`admin-api-read.md`](admin-api-read.md)) adds reader routes and
-  response schemas.
+- A3 (implemented, [`admin-api-read.md`](admin-api-read.md)) provides reader
+  routes and shared response/error schemas.
 - There are no write endpoints yet; YAML seeding and store updates are the only
   writers.
 - `build_core_snapshot(...)` only cross-ref-validates **enabled** agents and
@@ -157,11 +157,12 @@ Request/response conventions:
   `200` `{"deleted": true}` after delete, `200` `{"reloaded": true, ...}` for
   reload.
 - **Reload failure:** `POST /api/registry/reload` and write applies call
-  `await manager.reload()` **under the shared write lock**, then inspect
-  `manager.last_error` (`reload()` does not raise when a last-good snapshot
-  exists). `last_error is None` → success; otherwise → 409
+  `await manager.reload()` **under the shared write lock**, handling both raised
+  exceptions (when no last-good snapshot exists, i.e. `_snapshot is None`) and
+  `manager.last_error` (`reload()` swallows failures when a last-good snapshot
+  exists). `last_error is None` and no exception → success; otherwise → 409
   `{"error":"reload_failed","detail":...,"persisted":<bool>,"applied":false}`
-  with last-good retained.
+  with last-good retained (or no snapshot loaded).
 - **Errors (shared envelope with A3):** non-2xx JSON bodies are
   `{"error": "<machine_code>", "detail": "<optional safe message>"}` plus
   optional `persisted`/`applied` booleans on write/apply failures: 404
@@ -252,8 +253,9 @@ direct DB writers are out of scope.
   prompt proxies, authorizer policy, routing settings, sandbox config and
   workflow manager atomically (and rolls back partial installs);
   `on_reload` triggers routing-index rebuild for agent/workflow changes.
-  Inspect `manager.last_error` after `reload()` to detect a swallowed failure
-  (do not rely on exceptions). If reload failed: keep last-good, record/audit
+  Catch reload exceptions (when no last-good snapshot exists) **and** inspect
+  `manager.last_error` after `reload()` to detect a swallowed failure (do not
+  rely on exceptions alone). If reload failed: keep last-good, record/audit
   failure, return 409 with `persisted: true`, `applied: false` — the persisted
   record remains authoritative for the next successful reload. This contract is
   explicit: **validation failures change neither store nor live snapshot;

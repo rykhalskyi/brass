@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
 _ENV_REDACT_KINDS = frozenset({RegistryKind.MCP, RegistryKind.SANDBOX_PROFILE})
 _MAX_STATUS_ERROR_CHARS = 200
+_URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
 _STORE_UNAVAILABLE_ERRORS = (
     psycopg.OperationalError,
     psycopg.InterfaceError,
@@ -42,8 +44,9 @@ _STORE_UNAVAILABLE_ERRORS = (
 
 
 def sanitize_error_text(value: Any, limit: int = _MAX_STATUS_ERROR_CHARS) -> str:
-    """Scrub secret-like substrings and control characters from error text."""
-    scrubbed = _SECRET_VALUE_RE.sub("[redacted]", str(value))
+    """Scrub secret-like substrings, URL userinfo, and control characters from error text."""
+    scrubbed = _URL_CREDENTIALS_RE.sub(r"\1[redacted]@", str(value))
+    scrubbed = _SECRET_VALUE_RE.sub("[redacted]", scrubbed)
     return sanitize_text(scrubbed, limit).strip()
 
 
@@ -207,7 +210,11 @@ async def get_admin_status(
 
     loaded = _is_manager_loaded(manager)
     raw_error = getattr(manager, "last_error", None) if manager is not None else None
-    last_reload_error = sanitize_error_text(raw_error) if raw_error is not None else None
+    last_reload_error = (
+        (sanitize_error_text(raw_error) or type(raw_error).__name__)
+        if raw_error is not None
+        else None
+    )
     counts: dict[str, RegistryKindCount] | None = None
     store_reachable = True
     try:
