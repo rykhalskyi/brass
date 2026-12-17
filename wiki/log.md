@@ -71,3 +71,4 @@
 ## [2026-12-17] plan | Added Admin API read (A3) and write (A4) plans: viewer read endpoints/status/registries with fail-closed store handling, and validated versioned audited CRUD/enable/disable/delete/reload for agents/workflows/MCP/skills/sandbox profiles with live reload and index rebuild
 ## [2026-12-17] build | Implemented Phase 5 / A3 Admin API read endpoints, schemas, shared error envelope, role-aware env redaction, status, tests and docs
 ## [2026-12-17] research | Added guardrails architecture analysis, gaps, and proposals (wiki/pages/research/guardrails-architecture.md)
+## [2026-12-17] research | Added Angular-based Brass Section Web UI (A6) analysis, open-question answers, API gaps and roadmap (wiki/pages/research/brass-section-web-ui.md)
