@@ -1,4 +1,4 @@
-"""YAML seeding and validated runtime loading for the core registry store."""
+"""YAML seeding and validated runtime loading for the registry store."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from typing import Any
 import yaml
 
 from ..agents.factory import AgentFactory
-from ..agents.registry import AgentCard, AgentRegistry
-from ..config import Settings
+from ..agents.registry import AgentCard, AgentRegistry, ModelRef
+from ..config import RoutingSettings, Settings
 from ..orchestration.workflows import (
     WorkflowCard,
     WorkflowRegistry,
@@ -27,10 +27,25 @@ from ..persistence.registry import (
 from ..registries.mcp_registry import McpRegistry, McpServer
 from ..registries.skill_registry import Skill, SkillRegistry
 from ..security.approval import Approver
-from ..security.policy import Authorizer
+from ..security.policy import Authorizer, SecurityPolicy
+from .model_aliases import ModelAlias, ModelAliasRegistry
+from .prompts import PromptDefinition, PromptRegistry
 from .sandbox import SandboxConfig, SandboxManager, SandboxProfile
 
 logger = logging.getLogger(__name__)
+
+YAML_INITIAL_SEED_KEY = "yaml_initial_v2"
+
+_SANDBOX_GLOBAL_FIELDS = (
+    "backend",
+    "allow_local_backend",
+    "manage_network_policy",
+    "namespace",
+    "runner_port",
+    "startup_timeout_seconds",
+    "default_profile",
+    "allowed_secrets",
+)
 
 
 @dataclass(frozen=True)
@@ -40,6 +55,10 @@ class CoreRegistrySnapshot:
     skill_registry: SkillRegistry
     sandbox_config: SandboxConfig
     workflows: WorkflowRegistry
+    security_policy: SecurityPolicy
+    prompts: PromptRegistry
+    model_aliases: ModelAliasRegistry
+    routing_settings: RoutingSettings
 
 
 class LiveAgentRegistry(AgentRegistry):
@@ -84,6 +103,23 @@ class LiveSkillRegistry(SkillRegistry):
         return len(self._provider())
 
 
+class LivePromptRegistry(PromptRegistry):
+    def __init__(self, provider: Callable[[], PromptRegistry]) -> None:
+        self._provider = provider
+
+    def get(self, prompt_id: str) -> PromptDefinition | None:
+        return self._provider().get(prompt_id)
+
+    def all(self) -> list[PromptDefinition]:
+        return self._provider().all()
+
+    def __len__(self) -> int:
+        return len(self._provider())
+
+    def resolve(self, card: AgentCard) -> str | None:
+        return self._provider().resolve(card)
+
+
 def _with_enabled(spec: dict[str, Any], enabled: bool) -> dict[str, Any]:
     data = dict(spec)
     data["enabled"] = enabled
@@ -98,6 +134,53 @@ def _unique_records(records: list[RegistryRecord]) -> list[RegistryRecord]:
             raise ValueError(f"duplicate {record.kind.value} id {record.id!r}")
         seen.add(key)
     return records
+
+
+def _sandbox_global_spec(config: SandboxConfig) -> dict[str, Any]:
+    return {field: getattr(config, field) for field in _SANDBOX_GLOBAL_FIELDS}
+
+
+def _derive_model_aliases(
+    agent_cards: Sequence[AgentCard],
+    workflow_cards: Sequence[WorkflowCard],
+    default_model: str | None,
+) -> list[ModelAlias]:
+    aliases: dict[str, ModelAlias] = {}
+
+    def add(model: ModelRef, owner: str) -> None:
+        alias_id = model.name or default_model
+        if not alias_id:
+            return
+        existing = aliases.get(alias_id)
+        aliases[alias_id] = ModelAlias(
+            id=alias_id,
+            provider=model.provider or (existing.provider if existing else "litellm"),
+            description=existing.description if existing else owner,
+            enabled=True,
+            context_tokens=(
+                model.context_tokens
+                if model.context_tokens is not None
+                else (existing.context_tokens if existing else None)
+            ),
+            max_output_tokens=(
+                model.max_output_tokens
+                if model.max_output_tokens is not None
+                else (existing.max_output_tokens if existing else None)
+            ),
+        )
+
+    for agent_card in agent_cards:
+        add(agent_card.model, f"agent:{agent_card.id}")
+    for workflow_card in workflow_cards:
+        add(workflow_card.model, f"workflow:{workflow_card.id}")
+    if default_model and default_model not in aliases:
+        aliases[default_model] = ModelAlias(
+            id=default_model,
+            provider="litellm",
+            description="default model",
+            enabled=True,
+        )
+    return list(aliases.values())
 
 
 def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
@@ -136,7 +219,8 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
         )
 
     agent_registry = AgentRegistry.load(settings.agents_dir, include_disabled=True)
-    for agent_card in agent_registry.all():
+    agent_cards = agent_registry.all()
+    for agent_card in agent_cards:
         records.append(
             RegistryRecord(
                 kind=RegistryKind.AGENT,
@@ -149,9 +233,11 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
         )
 
     workflow_paths = sorted(Path(settings.workflows_dir).glob("*.yaml"))
+    workflow_cards: list[WorkflowCard] = []
     for path in workflow_paths:
         data = yaml.safe_load(path.read_text()) or {}
         workflow_card = WorkflowCard.model_validate(data)
+        workflow_cards.append(workflow_card)
         records.append(
             RegistryRecord(
                 kind=RegistryKind.WORKFLOW,
@@ -175,6 +261,72 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
                 updated_by="system:seed",
             )
         )
+    records.append(
+        RegistryRecord(
+            kind=RegistryKind.SANDBOX_SETTINGS,
+            id="default",
+            spec=_sandbox_global_spec(sandbox_config),
+            enabled=True,
+            source="yaml_seed",
+            updated_by="system:seed",
+        )
+    )
+
+    security_policy = SecurityPolicy.load(settings.security_policy_file)
+    records.append(
+        RegistryRecord(
+            kind=RegistryKind.SECURITY_POLICY,
+            id="default",
+            spec=security_policy.model_dump(mode="json"),
+            enabled=True,
+            source="yaml_seed",
+            updated_by="system:seed",
+        )
+    )
+
+    prompt_path = Path(settings.prompts_dir)
+    if prompt_path.exists():
+        for file in sorted(prompt_path.glob("*.md")):
+            definition = PromptDefinition(
+                id=file.stem,
+                name=file.stem,
+                body=file.read_text(),
+            )
+            records.append(
+                RegistryRecord(
+                    kind=RegistryKind.PROMPT,
+                    id=definition.id,
+                    spec=definition.model_dump(mode="json"),
+                    enabled=True,
+                    source="yaml_seed",
+                    updated_by="system:seed",
+                )
+            )
+
+    for alias in _derive_model_aliases(
+        agent_cards, workflow_cards, settings.default_model
+    ):
+        records.append(
+            RegistryRecord(
+                kind=RegistryKind.MODEL_ALIAS,
+                id=alias.id,
+                spec=alias.model_dump(mode="json"),
+                enabled=alias.enabled,
+                source="yaml_seed",
+                updated_by="system:seed",
+            )
+        )
+
+    records.append(
+        RegistryRecord(
+            kind=RegistryKind.ROUTING_SETTINGS,
+            id="default",
+            spec=settings.routing.model_dump(mode="json"),
+            enabled=True,
+            source="yaml_seed",
+            updated_by="system:seed",
+        )
+    )
 
     return _unique_records(records)
 
@@ -186,6 +338,11 @@ def build_core_snapshot(
     factory: AgentFactory | None = None,
     authorizer: Authorizer | None = None,
     approver: Approver | None = None,
+    base_security_policy: SecurityPolicy | None = None,
+    base_prompts: PromptRegistry | None = None,
+    base_routing_settings: RoutingSettings | None = None,
+    sandbox_overrides: dict[str, Any] | None = None,
+    default_model: str | None = None,
 ) -> CoreRegistrySnapshot:
     by_kind: dict[RegistryKind, list[RegistryRecord]] = {kind: [] for kind in RegistryKind}
     for record in records:
@@ -203,16 +360,81 @@ def build_core_snapshot(
     ]
     skill_registry = SkillRegistry.from_skills(skills)
 
-    profiles = {
-        record.id: SandboxProfile.model_validate(record.spec)
-        for record in by_kind[RegistryKind.SANDBOX_PROFILE]
-        if record.enabled
-    }
-    sandbox_data = base_sandbox_config.model_dump()
-    sandbox_data["profiles"] = {
-        name: profile.model_dump() for name, profile in profiles.items()
-    }
-    sandbox_config = SandboxConfig.model_validate(sandbox_data)
+    profile_records = by_kind[RegistryKind.SANDBOX_PROFILE]
+    if profile_records:
+        profiles = {
+            record.id: SandboxProfile.model_validate(record.spec)
+            for record in profile_records
+            if record.enabled
+        }
+    else:
+        profiles = {
+            name: profile.model_copy(deep=True)
+            for name, profile in base_sandbox_config.profiles.items()
+        }
+
+    sandbox_global_records = [
+        record for record in by_kind[RegistryKind.SANDBOX_SETTINGS] if record.enabled
+    ]
+    if sandbox_global_records:
+        global_record = next(
+            (record for record in sandbox_global_records if record.id == "default"),
+            sandbox_global_records[0],
+        )
+        sandbox_data = dict(global_record.spec)
+        sandbox_data["profiles"] = {
+            name: profile.model_dump() for name, profile in profiles.items()
+        }
+        sandbox_config = SandboxConfig.model_validate(sandbox_data)
+    else:
+        sandbox_data = base_sandbox_config.model_dump()
+        sandbox_data["profiles"] = {
+            name: profile.model_dump() for name, profile in profiles.items()
+        }
+        sandbox_config = SandboxConfig.model_validate(sandbox_data)
+    if sandbox_overrides:
+        sandbox_config = sandbox_config.with_overrides(
+            backend=sandbox_overrides.get("backend"),
+            allow_local_backend=sandbox_overrides.get("allow_local_backend"),
+            namespace=sandbox_overrides.get("namespace"),
+            image=sandbox_overrides.get("image"),
+            runner_port=sandbox_overrides.get("runner_port"),
+            startup_timeout_seconds=sandbox_overrides.get("startup_timeout_seconds"),
+        )
+
+    policy_records = [
+        record for record in by_kind[RegistryKind.SECURITY_POLICY] if record.enabled
+    ]
+    if policy_records:
+        policy_record = next(
+            (record for record in policy_records if record.id == "default"),
+            policy_records[0],
+        )
+        security_policy = SecurityPolicy.model_validate(policy_record.spec)
+    else:
+        security_policy = base_security_policy or SecurityPolicy()
+
+    prompt_records = by_kind[RegistryKind.PROMPT]
+    if prompt_records:
+        prompt_definitions = [
+            PromptDefinition.model_validate(_with_enabled(record.spec, record.enabled))
+            for record in prompt_records
+        ]
+        prompts = PromptRegistry.from_definitions(prompt_definitions)
+    else:
+        prompts = base_prompts or PromptRegistry([])
+
+    routing_records = [
+        record for record in by_kind[RegistryKind.ROUTING_SETTINGS] if record.enabled
+    ]
+    if routing_records:
+        routing_record = next(
+            (record for record in routing_records if record.id == "default"),
+            routing_records[0],
+        )
+        routing_settings = RoutingSettings.model_validate(routing_record.spec)
+    else:
+        routing_settings = base_routing_settings or RoutingSettings()
 
     agents = [
         AgentCard.model_validate(_with_enabled(record.spec, record.enabled))
@@ -243,7 +465,20 @@ def build_core_snapshot(
         authorizer=authorizer,
         approver=approver,
         sandbox_config=sandbox_config,
+        prompt_registry=prompts,
     )
+
+    alias_records = by_kind[RegistryKind.MODEL_ALIAS]
+    if alias_records:
+        aliases = [
+            ModelAlias.model_validate(_with_enabled(record.spec, record.enabled))
+            for record in alias_records
+        ]
+        model_aliases = ModelAliasRegistry.from_aliases(aliases)
+    else:
+        model_aliases = ModelAliasRegistry.from_aliases(
+            _derive_model_aliases(agents, workflows, default_model)
+        )
 
     return CoreRegistrySnapshot(
         agents=agent_registry,
@@ -251,6 +486,10 @@ def build_core_snapshot(
         skill_registry=skill_registry,
         sandbox_config=sandbox_config,
         workflows=workflow_registry,
+        security_policy=security_policy,
+        prompts=prompts,
+        model_aliases=model_aliases,
+        routing_settings=routing_settings,
     )
 
 
@@ -258,14 +497,32 @@ async def seed_registry_store_from_yaml(
     store: RegistryStore,
     settings: Settings,
     *,
-    seed_key: str = "yaml_initial",
+    seed_key: str = YAML_INITIAL_SEED_KEY,
 ) -> SeedResult:
     if await store.has_seed(seed_key):
         return SeedResult(ran=False, inserted=0, skipped=0)
     records = collect_yaml_records(settings)
     base_sandbox_config = SandboxConfig.load(settings.sandbox_config_file)
-    build_core_snapshot(records, base_sandbox_config=base_sandbox_config)
+    build_core_snapshot(
+        records,
+        base_sandbox_config=base_sandbox_config,
+        base_security_policy=SecurityPolicy.load(settings.security_policy_file),
+        base_prompts=PromptRegistry.load_directory(settings.prompts_dir),
+        base_routing_settings=settings.routing,
+        default_model=settings.default_model,
+    )
     return await store.seed_once(seed_key, records)
+
+
+def _update_routing_settings(target: RoutingSettings, source: RoutingSettings) -> None:
+    target.enabled = source.enabled
+    target.embedding_model = source.embedding_model
+    target.embedding_dim = source.embedding_dim
+    target.document_prefix = source.document_prefix
+    target.query_prefix = source.query_prefix
+    target.k = source.k
+    target.sim_threshold = source.sim_threshold
+    target.abs_min = source.abs_min
 
 
 class RegistryManager:
@@ -279,6 +536,11 @@ class RegistryManager:
         approver: Approver | None = None,
         workflow_manager: WorkflowRegistryManager | None = None,
         sandbox_manager: SandboxManager | None = None,
+        base_security_policy: SecurityPolicy | None = None,
+        base_prompts: PromptRegistry | None = None,
+        base_routing_settings: RoutingSettings | None = None,
+        sandbox_overrides: dict[str, Any] | None = None,
+        default_model: str | None = None,
     ) -> None:
         self._store = store
         self._base_sandbox_config = base_sandbox_config
@@ -287,12 +549,23 @@ class RegistryManager:
         self._approver = approver
         self._workflow_manager = workflow_manager
         self._sandbox_manager = sandbox_manager
+        self._base_security_policy = base_security_policy
+        self._base_prompts = base_prompts
+        self._base_routing_settings = base_routing_settings
+        self._sandbox_overrides = sandbox_overrides
+        self._default_model = default_model
         self._snapshot: CoreRegistrySnapshot | None = None
         self.last_error: Exception | None = None
         self.on_reload: Callable[[CoreRegistrySnapshot], None] | None = None
+        self.routing_settings = (
+            base_routing_settings.model_copy(deep=True)
+            if base_routing_settings is not None
+            else RoutingSettings()
+        )
         self.agents = LiveAgentRegistry(lambda: self.current.agents)
         self.mcp_registry = LiveMcpRegistry(lambda: self.current.mcp_registry)
         self.skill_registry = LiveSkillRegistry(lambda: self.current.skill_registry)
+        self.prompts = LivePromptRegistry(lambda: self.current.prompts)
 
     @property
     def current(self) -> CoreRegistrySnapshot:
@@ -310,13 +583,23 @@ class RegistryManager:
             factory=self._factory,
             authorizer=self._authorizer,
             approver=self._approver,
+            base_security_policy=self._base_security_policy,
+            base_prompts=self._base_prompts,
+            base_routing_settings=self._base_routing_settings,
+            sandbox_overrides=self._sandbox_overrides,
+            default_model=self._default_model,
         )
 
     def _install(self, snapshot: CoreRegistrySnapshot) -> None:
         previous_sandbox_config = (
             self._sandbox_manager.config if self._sandbox_manager is not None else None
         )
+        previous_policy = self._authorizer.policy if self._authorizer is not None else None
+        previous_routing = self.routing_settings.model_copy(deep=True)
         try:
+            if self._authorizer is not None:
+                self._authorizer.policy = snapshot.security_policy
+            _update_routing_settings(self.routing_settings, snapshot.routing_settings)
             if self._sandbox_manager is not None:
                 self._sandbox_manager.config = snapshot.sandbox_config
             if self._workflow_manager is not None:
@@ -326,9 +609,13 @@ class RegistryManager:
                     mcp_registry=snapshot.mcp_registry,
                     skill_registry=snapshot.skill_registry,
                     sandbox_config=snapshot.sandbox_config,
+                    prompt_registry=self.prompts,
                     notify=False,
                 )
         except Exception:
+            if self._authorizer is not None and previous_policy is not None:
+                self._authorizer.policy = previous_policy
+            _update_routing_settings(self.routing_settings, previous_routing)
             if self._sandbox_manager is not None and previous_sandbox_config is not None:
                 self._sandbox_manager.config = previous_sandbox_config
             raise

@@ -11,6 +11,7 @@ from ..config import get_settings
 from ..registries.mcp_registry import McpRegistry, McpServer
 from ..registries.skill_registry import Skill, SkillRegistry
 from ..services.langfuse import resolve_prompt
+from ..services.prompts import PromptRegistry
 from ..services.sandbox import SandboxSession
 from ..services.tracing import span
 from .registry import AgentCard
@@ -33,6 +34,7 @@ def resolve_dependencies(
     card: AgentCard,
     mcp_registry: McpRegistry | None = None,
     skill_registry: SkillRegistry | None = None,
+    prompt_registry: PromptRegistry | None = None,
 ) -> ResourceBundle:
     mcp_registry = mcp_registry or McpRegistry([])
     skill_registry = skill_registry or SkillRegistry([])
@@ -67,7 +69,7 @@ def resolve_dependencies(
             "label": card.prompt.label,
         },
     ) as prompt_span:
-        prompt = resolve_prompt(card)
+        prompt = resolve_prompt(card, prompt_registry)
         prompt_span.update(metadata={"length": len(prompt)})
 
     return ResourceBundle(

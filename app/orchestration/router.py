@@ -395,6 +395,22 @@ class Router:
         allowed_workflows: set[str] | None = None,
     ) -> tuple[RoutingDecision, dict[str, Any]]:
         workflows = self._workflow_registry()
+        if not self._settings.enabled:
+            return (
+                select_basic(
+                    messages,
+                    self._registry,
+                    workflows,
+                    explicit_agent_id=explicit,
+                    explicit_workflow_id=explicit_workflow,
+                    sticky=sticky,
+                    sticky_workflow=sticky_workflow,
+                    allowed_agents=allowed_agents,
+                    allowed_workflows=allowed_workflows,
+                    settings=self._settings,
+                ),
+                {},
+            )
         explicit_choice = _explicit_choice(
             self._registry,
             workflows,

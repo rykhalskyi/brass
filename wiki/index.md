@@ -16,6 +16,7 @@
 
 ## Plans
 - [plans/admin-control-plane-rbac](pages/plans/admin-control-plane-rbac.md) — Phase 5 / A1 first step — dedicated control-plane admin principals, token→role config, RBAC dependencies, audit and fail-closed behavior, separate from end-user request auth.
+- [plans/admin-extended-config-store](pages/plans/admin-extended-config-store.md) — Phase 5 / A2.2 extended config store — PostgreSQL records + validation/seeding/reload for security/approval policy, local prompt definitions, model aliases, routing settings and sandbox global runtime settings.
 - [plans/admin-registry-store](pages/plans/admin-registry-store.md) — Phase 5 / A2.1 core persistent registry store — PostgreSQL records + version history for agents, workflows, MCP servers, skills and sandbox profiles, YAML seeding, validated runtime loading and atomic reload with last-good retention.
 - [plans/approvals-implementation](pages/plans/approvals-implementation.md) — Implementation plan for durable approvals across Brass and homelab — PostgreSQL approval store, graph pause/resume, decision API, Open WebUI inline buttons as primary UX with configurable hosted-page fallback, and cluster rollout wiring.
 - [plans/brass-presentation](pages/plans/brass-presentation.md) — Plan for a 30-minute external-team presentation on Brass Section — thesis, slide outline, time budget, two demo storyboards, risks and next steps.

@@ -11,7 +11,7 @@ from typing import Any, Protocol
 import psycopg
 from psycopg.types.json import Jsonb
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SCHEMA_LOCK_KEY = 734632199
 _SEED_LOCK_KEY = 734632200
 
@@ -82,6 +82,11 @@ class RegistryKind(StrEnum):
     MCP = "mcp"
     SKILL = "skill"
     SANDBOX_PROFILE = "sandbox_profile"
+    SECURITY_POLICY = "security_policy"
+    PROMPT = "prompt"
+    MODEL_ALIAS = "model_alias"
+    ROUTING_SETTINGS = "routing_settings"
+    SANDBOX_SETTINGS = "sandbox_settings"
 
 
 class RegistryStoreError(Exception):

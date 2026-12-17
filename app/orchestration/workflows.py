@@ -41,6 +41,7 @@ from ..security.approval import (
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_security_event
+from ..services.prompts import PromptRegistry
 from ..services.sandbox import SandboxConfig, SandboxSession
 from ..services.tracing import span
 from .expressions import (
@@ -481,6 +482,7 @@ class _AgentRunner:
         skill_registry: SkillRegistry | None,
         authorizer: Authorizer | None,
         approver: Approver | None,
+        prompt_registry: PromptRegistry | None = None,
     ) -> None:
         self._agents = agents
         self._factory = factory
@@ -488,6 +490,7 @@ class _AgentRunner:
         self._skill_registry = skill_registry
         self._authorizer = authorizer
         self._approver = approver
+        self._prompt_registry = prompt_registry
 
     async def run(
         self,
@@ -537,7 +540,12 @@ class _AgentRunner:
             "workflow.agent",
             metadata={"agent_id": card.id, "node_id": node_id},
         ) as agent_span:
-            bundle = resolve_dependencies(card, self._mcp_registry, self._skill_registry)
+            bundle = resolve_dependencies(
+                card,
+                self._mcp_registry,
+                self._skill_registry,
+                self._prompt_registry,
+            )
             configurable = (config or {}).get("configurable") or {}
             sandbox = configurable.get("sandbox_session")
             sandbox_id = None
@@ -971,6 +979,7 @@ class WorkflowRegistry:
         authorizer: Authorizer | None = None,
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
+        prompt_registry: PromptRegistry | None = None,
     ) -> WorkflowRegistry:
         files = sorted(directory.glob("*.yaml")) if directory.exists() else []
         snapshots = [(path, path.read_bytes()) for path in files]
@@ -1000,6 +1009,7 @@ class WorkflowRegistry:
             authorizer=authorizer,
             approver=approver,
             sandbox_config=sandbox_config,
+            prompt_registry=prompt_registry,
             config_version=config_version,
         )
 
@@ -1015,6 +1025,7 @@ class WorkflowRegistry:
         authorizer: Authorizer | None = None,
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
+        prompt_registry: PromptRegistry | None = None,
         config_version: str | None = None,
     ) -> WorkflowRegistry:
         ids = [card.id for card in cards if card.enabled]
@@ -1027,6 +1038,7 @@ class WorkflowRegistry:
             skill_registry=skill_registry,
             authorizer=authorizer,
             approver=approver,
+            prompt_registry=prompt_registry,
         )
         compiled: dict[str, CompiledWorkflow] = {}
         enabled_cards: list[WorkflowCard] = []
@@ -1089,6 +1101,7 @@ class WorkflowRegistryManager:
         authorizer: Authorizer | None = None,
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
+        prompt_registry: PromptRegistry | None = None,
     ) -> None:
         self._directory = directory
         self._agents = agents
@@ -1098,6 +1111,7 @@ class WorkflowRegistryManager:
         self._authorizer = authorizer
         self._approver = approver
         self._sandbox_config = sandbox_config
+        self._prompt_registry = prompt_registry
         self._registry: WorkflowRegistry | None = None
         self.last_error: Exception | None = None
         self.on_reload: Callable[[WorkflowRegistry], None] | None = None
@@ -1112,6 +1126,7 @@ class WorkflowRegistryManager:
             authorizer=self._authorizer,
             approver=self._approver,
             sandbox_config=self._sandbox_config,
+            prompt_registry=self._prompt_registry,
         )
 
     def load(self) -> WorkflowRegistry:
@@ -1128,12 +1143,14 @@ class WorkflowRegistryManager:
         mcp_registry: McpRegistry | None = None,
         skill_registry: SkillRegistry | None = None,
         sandbox_config: SandboxConfig | None = None,
+        prompt_registry: PromptRegistry | None = None,
         notify: bool = True,
     ) -> WorkflowRegistry:
         self._agents = agents
         self._mcp_registry = mcp_registry
         self._skill_registry = skill_registry
         self._sandbox_config = sandbox_config
+        self._prompt_registry = prompt_registry
         self._registry = registry
         self.last_error = None
         if notify and self.on_reload is not None:

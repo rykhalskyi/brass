@@ -40,6 +40,7 @@ from ..services.citations import (
     citations_requested,
     format_sources_footer,
 )
+from ..services.prompts import PromptRegistry
 from ..services.sandbox import SandboxManager
 from ..services.tracing import span
 from .expressions import ExpressionError
@@ -352,6 +353,7 @@ def build_graph(
     approver: Approver | None = None,
     workflow_registry: WorkflowRegistry | WorkflowRegistryManager | None = None,
     sandbox_manager: SandboxManager | None = None,
+    prompt_registry: PromptRegistry | None = None,
 ):
     def _workflows() -> WorkflowRegistry | None:
         return resolve_workflow_registry(workflow_registry)
@@ -574,7 +576,9 @@ def build_graph(
                 return {"status": "no_agent", "final": "No agent available.", "citations": []}
 
             with span("resolve_dependencies", metadata={"agent_id": agent_id}) as resolve_span:
-                bundle = resolve_dependencies(card, mcp_registry, skill_registry)
+                bundle = resolve_dependencies(
+                    card, mcp_registry, skill_registry, prompt_registry
+                )
                 resolve_span.update(
                     output={
                         "mcp": [server.id for server in bundle.mcp],
