@@ -55,6 +55,35 @@ class McpRegistry:
     def __init__(self, servers: list[McpServer]) -> None:
         self._servers = {server.id: server for server in servers}
 
+    @staticmethod
+    def _validate_server(server: McpServer, prefix: str) -> None:
+        if server.transport in _REMOTE_TRANSPORTS:
+            if not server.endpoint:
+                raise ValueError(
+                    f"{prefix} uses {server.transport!r} but has no endpoint"
+                )
+            if server.command:
+                raise ValueError(f"{prefix} is remote but declares a command")
+        if server.transport == "stdio":
+            if not server.command:
+                raise ValueError(f"{prefix} uses 'stdio' but has no command")
+            if server.endpoint:
+                raise ValueError(f"{prefix} is stdio but declares an endpoint")
+            if server.auth.token_env and not server.auth.env_name:
+                raise ValueError(
+                    f"{prefix} uses stdio with token_env but no "
+                    "auth.env_name (the child env var to inject it as)"
+                )
+
+    @classmethod
+    def from_servers(
+        cls, servers: list[McpServer], *, include_disabled: bool = False
+    ) -> "McpRegistry":
+        for server in servers:
+            cls._validate_server(server, f"server {server.id!r}")
+        selected = servers if include_disabled else [s for s in servers if s.enabled]
+        return cls(selected)
+
     @classmethod
     def load(cls, path: Path, *, include_disabled: bool = False) -> "McpRegistry":
         path = Path(path)
@@ -64,28 +93,10 @@ class McpRegistry:
         for server_id, fields in raw.items():
             sid = str(server_id)
             server = McpServer(id=sid, **entry_fields(path, "server", sid, fields))
-            if server.transport in _REMOTE_TRANSPORTS:
-                if not server.endpoint:
-                    raise ValueError(
-                        f"{path}: server {sid!r} uses {server.transport!r} but has no endpoint"
-                    )
-                if server.command:
-                    raise ValueError(f"{path}: server {sid!r} is remote but declares a command")
-            if server.transport == "stdio":
-                if not server.command:
-                    raise ValueError(f"{path}: server {sid!r} uses 'stdio' but has no command")
-                if server.endpoint:
-                    raise ValueError(f"{path}: server {sid!r} is stdio but declares an endpoint")
-                if server.auth.token_env and not server.auth.env_name:
-                    raise ValueError(
-                        f"{path}: server {sid!r} uses stdio with token_env but no "
-                        "auth.env_name (the child env var to inject it as)"
-                    )
+            cls._validate_server(server, f"{path}: server {sid!r}")
             servers.append(server)
 
-        if include_disabled:
-            return cls(servers)
-        return cls([server for server in servers if server.enabled])
+        return cls.from_servers(servers, include_disabled=include_disabled)
 
     def get(self, server_id: str) -> McpServer | None:
         return self._servers.get(server_id)

@@ -197,6 +197,15 @@ LiteLLM, index 1 is Brass). Do not reuse `sk-litellm` as a Brass token.
 Tokens/clients configured while `BRASS_AUTH_ENABLED=false` fail startup (and a
 warning is logged when auth is disabled).
 
+## Core registry store (Phase 5 / A2.1)
+
+`REGISTRY_BACKEND` selects the core config source: `yaml` (default; image-baked
+files under `config/`) or `postgres` (agents, workflows, MCP servers, skills and
+sandbox profiles in PostgreSQL; rows are seeded once from the current YAML files
+and versioned/audited). `postgres` requires `DATABASE_URL`; YAML mode stays
+available for local dev/tests. See
+[admin-registry-store](plans/admin-registry-store.md).
+
 ### Calling Brass from a direct client
 
 ```bash

@@ -30,9 +30,14 @@ authentication/authorization are the gate; the operations are the content.
 
 1. **Authentication + authorization** (two layers; §2). *First* — nothing else is
    safe to expose before this.
-2. **Persistent registry store** — PostgreSQL-backed agents/MCP/skills/workflows
-   store seeded from YAML/git (§7, A2). *Prerequisite* — the Admin API write path
-   cannot exist while registries are read-only files baked into the image.
+2. **Persistent registry store** — PostgreSQL-backed store seeded from YAML/git
+   (§7), split into two slices:
+   - **A2.1 core registry store** — agents, workflows, MCP servers, skills and
+     sandbox profiles. *Prerequisite* — the Admin API write path cannot exist
+     while registries are read-only files baked into the image.
+   - **A2.2 extended config store** — security/approval policy, local prompts,
+     model aliases, routing settings and sandbox global runtime settings, landed
+     as a follow-up slice/PR after A2.1.
 3. **Admin API** — the authoritative read/write path (§3). *Next* — the CLI and
    UI are clients of it.
 4. **`brassctl`** — thin CLI over the Admin API + offline validate (§5).
@@ -69,27 +74,28 @@ Both layers share one policy vocabulary but apply to different actors: end users
 
 - **Authoritative write path (D-07)**: validate → resolve references → write/enable
   → embed (for agents) → audit. Versioned. **No arbitrary code upload.**
-- **Entities**: agents, workflows, MCP servers, skills (later: model aliases);
+- **Entities**: agents, workflows, MCP servers, skills, sandbox profiles (later: model aliases);
   plus registry/status inspection.
 - **Endpoints (sketch)** — names, not final:
   - `GET/POST/PUT/DELETE /api/agents`, `/api/agents/{id}/enable|disable`
   - `GET/POST/PUT/DELETE /api/workflows`, `.../enable|disable`
   - `GET/POST/PUT/DELETE /api/mcp`, `.../enable|disable`
   - `GET/POST/PUT/DELETE /api/skills`, `.../enable|disable`
+  - `GET/POST/PUT/DELETE /api/sandbox-profiles`
   - `GET /api/registries` (read-only inspection)
   - `POST /api/registry/reload`
   - `GET /api/status`
 - **Requires authentication + authorization** (§2.2) and the persistent
-  registry store (A2).
+  registry store (A2.1; extended configs in A2.2).
 - **Storage**: YAML in git now (read-only at boot); PostgreSQL-backed registry
-  store is the prerequisite (A2) — the API is then the writer and git/YAML
+  store is the prerequisite (A2.1, extended by A2.2) — the API is then the writer and git/YAML
   become seed/export/GitOps.
 
 ## 4. "Manage configs" vs "manage Brass itself"
 
 This is the *scope* of operations (the content behind the auth gate):
 
-- **Config CRUD**: create/edit/enable/disable/delete agents, workflows, MCP servers, skills.
+- **Config CRUD**: create/edit/enable/disable/delete agents, workflows, MCP servers, skills, sandbox profiles.
 - **Operational**: registry reload, enable/disable agents (runtime), later
   reconcile/sync.
 - **Inspection (read-only)**: health, registries, routes, traces/evals (later).
@@ -109,20 +115,25 @@ This is the *scope* of operations (the content behind the auth gate):
 
 - A **separate** management app (not Open WebUI); a thin client over the Admin API.
 - Forms over **validated records only** — never arbitrary code.
-- Scope: browse/edit agents/MCP/skills, enable/disable, view status/registries;
+- Scope: browse/edit agents/workflows/MCP/skills/sandbox profiles, enable/disable, view status/registries;
   later traces/evals. No direct DB or YAML writes.
 
 ## 7. Source of truth & GitOps
 
 - **Now**: YAML in git (`config/agents`, `config/workflows`, `config/registries`,
-  `config/skills`) copied into the Brass image and loaded at boot — so card
-  changes require rebuilding the image.
-- **Prerequisite (A2)**: PostgreSQL-backed registry store (use the existing CNPG
-  database): versioned tables/records for agents, workflows, MCP servers and
-  skills; schema migrations; idempotent import/seed from the current YAML/git
-  files; validation through the existing registry models; atomic reload with
-  last-good on error; rebuild routing index when agents/workflows change. Keep a
-  YAML mode/config switch for local dev/tests.
+  `config/skills`, `config/sandbox.yaml`) copied into the Brass image and loaded
+  at boot — so card/profile changes require rebuilding the image.
+- **Prerequisite (A2.1 core)**: PostgreSQL-backed registry store (use the
+  existing CNPG database): versioned tables/records for agents, workflows, MCP
+  servers, skills and sandbox profiles; schema migrations; idempotent
+  import/seed from the current YAML/git files; validation through the existing
+  registry models; atomic reload with last-good on error; rebuild routing index
+  when agents/workflows change. Keep a YAML mode/config switch for local
+  dev/tests.
+- **Follow-up (A2.2 extended configs)**: extend the same store/Admin API to
+  security/approval policy, local prompt definitions, model aliases, routing
+  settings and sandbox global runtime settings. Keep secrets in env/Secret and
+  preserve env overrides for deployment/bootstrap knobs.
 - **Then**: the Admin API is authoritative; YAML/git remain seed, export and
   declarative GitOps paths; `brassctl` offline validate in CI.
 - Always preserve **registration ≠ assignment ≠ authorization** (§11).
@@ -139,16 +150,25 @@ This is the *scope* of operations (the content behind the auth gate):
   Admin API routes must enforce it in A3/A4.
   *Acceptance:* non-admin `/api/*` mutations rejected; per-user agent/tool rules
   enforced; decisions audited.
-- **A2 — Persistent registry store (prerequisite).** PostgreSQL-backed store for
-  agents, workflows, MCP servers and skills, seeded from YAML/git; validation,
-  versioning/audit, atomic reload and routing-index rebuild; YAML mode retained
-  for local/tests. *Acceptance:* Brass boots from and reloads the store without
-  image rebuild; invalid refs fail closed; last-good registry preserved on failed
+- **A2.1 — Core registry store (prerequisite).** PostgreSQL-backed store for
+  agents, workflows, MCP servers, skills and sandbox profiles, seeded from
+  YAML/git; validation, versioning/audit, atomic reload and routing-index
+  rebuild; YAML mode retained for local/tests. *Status:* implemented
+  ([`../plans/admin-registry-store.md`](../plans/admin-registry-store.md)).
+  *Acceptance:* Brass boots from and reloads the core store without image
+  rebuild; invalid refs fail closed; last-good registry preserved on failed
   reload; admin edits persist across restarts; migration/seed is repeatable.
+- **A2.2 — Extended config store (separate slice/PR after A2.1).** Add
+  security/approval policy, local prompt definitions, model aliases, routing
+  settings and sandbox global runtime settings to the persistent store. Same
+  validation/versioning/audit/atomic-reload semantics; secrets stay in
+  env/Secret; YAML/git remains seed/export. *Acceptance:* these configs load
+  from the store with YAML fallback, can be edited through the Admin API without
+  rebuilding the image, and failed reloads preserve last-good state.
 - **A3 — Admin API (read).** `GET /api/agents`, `/api/workflows`,
   `/api/registries`, `/api/status`. *Acceptance:* authenticated viewers can
   inspect; others 401/403.
-- **A4 — Admin API (write).** Agents/workflows/MCP/skills
+- **A4 — Admin API (write).** Agents/workflows/MCP/skills/sandbox profiles
   create/edit/enable/disable/delete with validate → resolve → persist → audit.
   *Acceptance:* invalid refs fail closed; changes versioned and audited; agent
   apply updates embeddings/index; changes take effect without image rebuild.
@@ -169,8 +189,9 @@ This is the *scope* of operations (the content behind the auth gate):
   [`../research/agent-registration.md`](../research/agent-registration.md): its
   "MVP" column means *first surface to build within the admin track*, not
   platform Phase 1.
-- **A4 prerequisite:** the persistent registry store (A2) must land before the
+- **A4 prerequisite:** the core registry store (A2.1) must land before the
   Admin API read/write (A3/A4) so card/config changes do not require rebuilding
-  the Brass image.
+  the Brass image. A2.2 extends the store with additional configs in a separate
+  slice/PR.
 - No arbitrary code upload; no direct DB/YAML writes from CLI/UI; no admin
   endpoints before A0/A1.

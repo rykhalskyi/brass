@@ -70,12 +70,34 @@ class AgentRegistry:
         self._routable = [self._lift(card) for card in cards]
 
     @classmethod
+    def from_cards(
+        cls,
+        cards: list[AgentCard],
+        *,
+        mcp_registry: "McpRegistry | None" = None,
+        skill_registry: "SkillRegistry | None" = None,
+        include_disabled: bool = False,
+    ) -> "AgentRegistry":
+        enabled = [card for card in cards if card.enabled]
+        ids = [card.id for card in enabled]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate agent ids")
+        for card in enabled:
+            cls._validate_execution(card)
+        if mcp_registry is not None or skill_registry is not None:
+            for card in enabled:
+                cls._validate_resources(card, mcp_registry, skill_registry)
+        selected = cards if include_disabled else enabled
+        return cls(selected)
+
+    @classmethod
     def load(
         cls,
         directory: Path,
         *,
         mcp_registry: "McpRegistry | None" = None,
         skill_registry: "SkillRegistry | None" = None,
+        include_disabled: bool = False,
     ) -> "AgentRegistry":
         if not directory.exists():
             return cls([])
@@ -83,16 +105,12 @@ class AgentRegistry:
         for path in sorted(directory.glob("*.yaml")):
             data = yaml.safe_load(path.read_text()) or {}
             cards.append(AgentCard.model_validate(data))
-        enabled = [card for card in cards if card.enabled]
-        ids = [card.id for card in enabled]
-        if len(ids) != len(set(ids)):
-            raise ValueError(f"duplicate agent ids in {directory}")
-        for card in enabled:
-            cls._validate_execution(card)
-        if mcp_registry is not None or skill_registry is not None:
-            for card in enabled:
-                cls._validate_resources(card, mcp_registry, skill_registry)
-        return cls(enabled)
+        return cls.from_cards(
+            cards,
+            mcp_registry=mcp_registry,
+            skill_registry=skill_registry,
+            include_disabled=include_disabled,
+        )
 
     @staticmethod
     def _validate_execution(card: AgentCard) -> None:

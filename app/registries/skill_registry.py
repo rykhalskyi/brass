@@ -29,7 +29,23 @@ class SkillRegistry:
         self._skills = {skill.id: skill for skill in skills}
 
     @classmethod
-    def load(cls, path: Path, base_dir: Path) -> "SkillRegistry":
+    def from_skills(
+        cls, skills: list[Skill], *, include_disabled: bool = False
+    ) -> "SkillRegistry":
+        ids = [skill.id for skill in skills]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate skill ids")
+        selected = skills if include_disabled else [s for s in skills if s.enabled]
+        return cls(selected)
+
+    @classmethod
+    def load(
+        cls,
+        path: Path,
+        base_dir: Path,
+        *,
+        include_disabled: bool = False,
+    ) -> "SkillRegistry":
         path = Path(path)
         raw = load_mapping(path, "skills")
         base = Path(base_dir).resolve()
@@ -50,8 +66,7 @@ class SkillRegistry:
             skill.body = body_path.read_text()
             skills.append(skill)
 
-        enabled = [skill for skill in skills if skill.enabled]
-        return cls(enabled)
+        return cls.from_skills(skills, include_disabled=include_disabled)
 
     def get(self, skill_id: str) -> Skill | None:
         return self._skills.get(skill_id)

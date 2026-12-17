@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,6 +36,7 @@ class Settings(BaseSettings):
     # Persistence (PostgreSQL via CloudNativePG). When unset, the graph uses
     # an in-memory checkpointer so local dev and tests need no database.
     database_url: str | None = None
+    registry_backend: Literal["yaml", "postgres"] = "yaml"
 
     langfuse_base_url: str | None = None
     langfuse_public_key: str | None = None

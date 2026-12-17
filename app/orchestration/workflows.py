@@ -1120,6 +1120,29 @@ class WorkflowRegistryManager:
         self.last_error = None
         return registry
 
+    def install(
+        self,
+        registry: WorkflowRegistry,
+        *,
+        agents: AgentRegistry,
+        mcp_registry: McpRegistry | None = None,
+        skill_registry: SkillRegistry | None = None,
+        sandbox_config: SandboxConfig | None = None,
+        notify: bool = True,
+    ) -> WorkflowRegistry:
+        self._agents = agents
+        self._mcp_registry = mcp_registry
+        self._skill_registry = skill_registry
+        self._sandbox_config = sandbox_config
+        self._registry = registry
+        self.last_error = None
+        if notify and self.on_reload is not None:
+            try:
+                self.on_reload(registry)
+            except Exception:
+                logger.exception("workflow reload hook failed")
+        return registry
+
     def reload(self) -> WorkflowRegistry:
         try:
             registry = self._load()

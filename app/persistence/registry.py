@@ -1,0 +1,496 @@
+"""Persistent core registry store (PostgreSQL, startup DDL per D-44)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Protocol
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+_SCHEMA_VERSION = 1
+_SCHEMA_LOCK_KEY = 734632199
+_SEED_LOCK_KEY = 734632200
+
+_COLUMNS = (
+    "kind",
+    "id",
+    "spec",
+    "enabled",
+    "version",
+    "source",
+    "updated_by",
+    "created_at",
+    "updated_at",
+)
+_SELECT_COLUMNS = ", ".join(_COLUMNS)
+
+_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS brass_registry_records (
+        kind text NOT NULL,
+        id text NOT NULL,
+        spec jsonb NOT NULL,
+        enabled boolean NOT NULL DEFAULT true,
+        version integer NOT NULL DEFAULT 1,
+        source text NOT NULL DEFAULT 'yaml_seed',
+        updated_by text NOT NULL DEFAULT 'system',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (kind, id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS brass_registry_record_versions (
+        kind text NOT NULL,
+        id text NOT NULL,
+        version integer NOT NULL,
+        spec jsonb NOT NULL,
+        enabled boolean NOT NULL,
+        source text NOT NULL,
+        updated_by text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (kind, id, version)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS brass_registry_seed_state (
+        name text PRIMARY KEY,
+        seeded_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS brass_schema_meta (
+        name text PRIMARY KEY,
+        version integer NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS brass_registry_records_kind_enabled_idx
+        ON brass_registry_records (kind, enabled, id)
+    """,
+)
+
+
+class RegistryKind(StrEnum):
+    AGENT = "agent"
+    WORKFLOW = "workflow"
+    MCP = "mcp"
+    SKILL = "skill"
+    SANDBOX_PROFILE = "sandbox_profile"
+
+
+class RegistryStoreError(Exception):
+    pass
+
+
+class RegistryConflict(RegistryStoreError):
+    pass
+
+
+class RegistryNotFound(RegistryStoreError):
+    pass
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass
+class RegistryRecord:
+    kind: RegistryKind
+    id: str
+    spec: dict[str, Any]
+    enabled: bool = True
+    version: int = 1
+    source: str = "api"
+    updated_by: str = "system"
+    created_at: datetime = field(default_factory=utcnow)
+    updated_at: datetime = field(default_factory=utcnow)
+
+
+@dataclass(frozen=True)
+class SeedResult:
+    ran: bool
+    inserted: int
+    skipped: int
+
+
+class RegistryStore(Protocol):
+    async def ensure_schema(self) -> None: ...
+
+    async def get(self, kind: RegistryKind, record_id: str) -> RegistryRecord | None: ...
+
+    async def list_records(
+        self, kind: RegistryKind, *, include_disabled: bool = True
+    ) -> list[RegistryRecord]: ...
+
+    async def count(self, kind: RegistryKind | None = None) -> int: ...
+
+    async def create(self, record: RegistryRecord) -> RegistryRecord: ...
+
+    async def update(
+        self,
+        kind: RegistryKind,
+        record_id: str,
+        *,
+        spec: dict[str, Any] | None = None,
+        enabled: bool | None = None,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> RegistryRecord: ...
+
+    async def set_enabled(
+        self,
+        kind: RegistryKind,
+        record_id: str,
+        *,
+        enabled: bool,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> RegistryRecord: ...
+
+    async def delete(self, kind: RegistryKind, record_id: str) -> bool: ...
+
+    async def history(self, kind: RegistryKind, record_id: str) -> list[RegistryRecord]: ...
+
+    async def has_seed(self, name: str) -> bool: ...
+
+    async def seed(self, records: Sequence[RegistryRecord]) -> SeedResult: ...
+
+    async def seed_once(self, name: str, records: Sequence[RegistryRecord]) -> SeedResult: ...
+
+
+def _row_to_record(row: Any) -> RegistryRecord:
+    if not isinstance(row, dict):
+        row = dict(zip(_COLUMNS, row, strict=True))
+    return RegistryRecord(
+        kind=RegistryKind(row["kind"]),
+        id=str(row["id"]),
+        spec=row["spec"] if isinstance(row["spec"], dict) else {},
+        enabled=bool(row["enabled"]),
+        version=int(row["version"]),
+        source=str(row["source"]),
+        updated_by=str(row["updated_by"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _insert_record(record: RegistryRecord, now: datetime) -> RegistryRecord:
+    return RegistryRecord(
+        kind=record.kind,
+        id=record.id,
+        spec=record.spec,
+        enabled=record.enabled,
+        version=1,
+        source=record.source,
+        updated_by=record.updated_by,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+class PostgresRegistryStore:
+    def __init__(self, database_url: str | None) -> None:
+        self._database_url = database_url
+
+    def _require_url(self) -> str:
+        if not self._database_url:
+            raise RuntimeError("DATABASE_URL is required for the PostgreSQL registry store")
+        return self._database_url
+
+    async def _connect(self) -> psycopg.AsyncConnection:
+        return await psycopg.AsyncConnection.connect(self._require_url())
+
+    async def ensure_schema(self) -> None:
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT pg_advisory_xact_lock(%s)", (_SCHEMA_LOCK_KEY,))
+                for statement in _SCHEMA_STATEMENTS:
+                    await cur.execute(statement)
+                await cur.execute(
+                    """
+                    INSERT INTO brass_schema_meta (name, version, updated_at)
+                    VALUES ('registry_store', %s, now())
+                    ON CONFLICT (name) DO UPDATE
+                    SET version = GREATEST(brass_schema_meta.version, EXCLUDED.version),
+                        updated_at = now()
+                    """,
+                    (_SCHEMA_VERSION,),
+                )
+            await conn.commit()
+
+    async def get(self, kind: RegistryKind, record_id: str) -> RegistryRecord | None:
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"SELECT {_SELECT_COLUMNS} FROM brass_registry_records "
+                    "WHERE kind = %s AND id = %s",
+                    (kind.value, record_id),
+                )
+                row = await cur.fetchone()
+            await conn.commit()
+        return _row_to_record(row) if row else None
+
+    async def list_records(
+        self, kind: RegistryKind, *, include_disabled: bool = True
+    ) -> list[RegistryRecord]:
+        where = "WHERE kind = %s" if include_disabled else "WHERE kind = %s AND enabled"
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"SELECT {_SELECT_COLUMNS} FROM brass_registry_records "
+                    f"{where} ORDER BY id",
+                    (kind.value,),
+                )
+                rows = await cur.fetchall()
+            await conn.commit()
+        return [_row_to_record(row) for row in rows]
+
+    async def count(self, kind: RegistryKind | None = None) -> int:
+        sql = "SELECT count(*) FROM brass_registry_records"
+        params: tuple[Any, ...] = ()
+        if kind is not None:
+            sql += " WHERE kind = %s"
+            params = (kind.value,)
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(sql, params)
+                row = await cur.fetchone()
+            await conn.commit()
+        return int(row[0]) if row else 0
+
+    async def create(self, record: RegistryRecord) -> RegistryRecord:
+        now = utcnow()
+        created = _insert_record(record, now)
+        try:
+            async with await self._connect() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        f"""
+                        INSERT INTO brass_registry_records ({_SELECT_COLUMNS})
+                        VALUES ({", ".join(["%s"] * len(_COLUMNS))})
+                        """,
+                        (
+                            created.kind.value,
+                            created.id,
+                            Jsonb(created.spec),
+                            created.enabled,
+                            created.version,
+                            created.source,
+                            created.updated_by,
+                            created.created_at,
+                            created.updated_at,
+                        ),
+                    )
+                    await self._insert_version(cur, created, created.version)
+                await conn.commit()
+        except psycopg.errors.UniqueViolation as exc:
+            raise RegistryConflict(
+                f"{created.kind.value} {created.id!r} already exists"
+            ) from exc
+        return created
+
+    async def update(
+        self,
+        kind: RegistryKind,
+        record_id: str,
+        *,
+        spec: dict[str, Any] | None = None,
+        enabled: bool | None = None,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> RegistryRecord:
+        now = utcnow()
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"SELECT {_SELECT_COLUMNS} FROM brass_registry_records "
+                    "WHERE kind = %s AND id = %s FOR UPDATE",
+                    (kind.value, record_id),
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    raise RegistryNotFound(f"{kind.value} {record_id!r} not found")
+                current = _row_to_record(row)
+                updated = RegistryRecord(
+                    kind=kind,
+                    id=record_id,
+                    spec=spec if spec is not None else current.spec,
+                    enabled=enabled if enabled is not None else current.enabled,
+                    version=current.version + 1,
+                    source=source,
+                    updated_by=updated_by,
+                    created_at=current.created_at,
+                    updated_at=now,
+                )
+                await cur.execute(
+                    """
+                    UPDATE brass_registry_records
+                    SET spec = %s, enabled = %s, version = %s, source = %s,
+                        updated_by = %s, updated_at = %s
+                    WHERE kind = %s AND id = %s
+                    """,
+                    (
+                        Jsonb(updated.spec),
+                        updated.enabled,
+                        updated.version,
+                        updated.source,
+                        updated.updated_by,
+                        updated.updated_at,
+                        kind.value,
+                        record_id,
+                    ),
+                )
+                await self._insert_version(cur, updated, updated.version)
+            await conn.commit()
+        return updated
+
+    async def set_enabled(
+        self,
+        kind: RegistryKind,
+        record_id: str,
+        *,
+        enabled: bool,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> RegistryRecord:
+        return await self.update(
+            kind,
+            record_id,
+            enabled=enabled,
+            source=source,
+            updated_by=updated_by,
+        )
+
+    async def delete(self, kind: RegistryKind, record_id: str) -> bool:
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "DELETE FROM brass_registry_records WHERE kind = %s AND id = %s",
+                    (kind.value, record_id),
+                )
+                deleted = cur.rowcount > 0
+            await conn.commit()
+        return deleted
+
+    async def history(self, kind: RegistryKind, record_id: str) -> list[RegistryRecord]:
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT kind, id, spec, enabled, version, source, updated_by,
+                           created_at, created_at
+                    FROM brass_registry_record_versions
+                    WHERE kind = %s AND id = %s
+                    ORDER BY version ASC
+                    """,
+                    (kind.value, record_id),
+                )
+                rows = await cur.fetchall()
+            await conn.commit()
+        return [_row_to_record(row) for row in rows]
+
+    async def _insert_version(
+        self, cur: psycopg.AsyncCursor, record: RegistryRecord, version: int
+    ) -> None:
+        await cur.execute(
+            """
+            INSERT INTO brass_registry_record_versions
+                (kind, id, version, spec, enabled, source, updated_by, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (kind, id, version) DO NOTHING
+            """,
+            (
+                record.kind.value,
+                record.id,
+                version,
+                Jsonb(record.spec),
+                record.enabled,
+                record.source,
+                record.updated_by,
+                record.updated_at,
+            ),
+        )
+
+    async def _seed_with_cursor(
+        self, cur: psycopg.AsyncCursor, records: Sequence[RegistryRecord], now: datetime
+    ) -> tuple[int, int]:
+        inserted = 0
+        skipped = 0
+        for record in records:
+            candidate = _insert_record(record, now)
+            await cur.execute(
+                f"""
+                INSERT INTO brass_registry_records ({_SELECT_COLUMNS})
+                VALUES ({", ".join(["%s"] * len(_COLUMNS))})
+                ON CONFLICT (kind, id) DO NOTHING
+                RETURNING version
+                """,
+                (
+                    candidate.kind.value,
+                    candidate.id,
+                    Jsonb(candidate.spec),
+                    candidate.enabled,
+                    candidate.version,
+                    candidate.source,
+                    candidate.updated_by,
+                    candidate.created_at,
+                    candidate.updated_at,
+                ),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                skipped += 1
+                continue
+            await self._insert_version(cur, candidate, 1)
+            inserted += 1
+        return inserted, skipped
+
+    async def has_seed(self, name: str) -> bool:
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT 1 FROM brass_registry_seed_state WHERE name = %s",
+                    (name,),
+                )
+                row = await cur.fetchone()
+            await conn.commit()
+        return row is not None
+
+    async def seed(self, records: Sequence[RegistryRecord]) -> SeedResult:
+        now = utcnow()
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                inserted, skipped = await self._seed_with_cursor(cur, records, now)
+            await conn.commit()
+        return SeedResult(ran=True, inserted=inserted, skipped=skipped)
+
+    async def seed_once(self, name: str, records: Sequence[RegistryRecord]) -> SeedResult:
+        now = utcnow()
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT pg_advisory_xact_lock(%s)", (_SEED_LOCK_KEY,))
+                await cur.execute(
+                    "SELECT 1 FROM brass_registry_seed_state WHERE name = %s",
+                    (name,),
+                )
+                if await cur.fetchone() is not None:
+                    await conn.commit()
+                    return SeedResult(ran=False, inserted=0, skipped=0)
+                inserted, skipped = await self._seed_with_cursor(cur, records, now)
+                await cur.execute(
+                    "INSERT INTO brass_registry_seed_state (name, seeded_at) VALUES (%s, %s)",
+                    (name, now),
+                )
+            await conn.commit()
+        return SeedResult(ran=True, inserted=inserted, skipped=skipped)
+
+
+def make_registry_store(database_url: str | None) -> PostgresRegistryStore:
+    return PostgresRegistryStore(database_url)

@@ -17,6 +17,7 @@ from .orchestration.router import Router
 from .orchestration.workflows import WorkflowRegistryManager
 from .persistence.approvals import make_approval_store
 from .persistence.checkpoints import make_checkpointer
+from .persistence.registry import make_registry_store
 from .registries.mcp_registry import McpRegistry
 from .registries.skill_registry import SkillRegistry
 from .security.admin import AdminAuthorizationError, build_admin_authenticator
@@ -25,6 +26,10 @@ from .security.auth import AuthenticationError, build_authenticator
 from .security.policy import Authorizer, SecurityPolicy
 from .services.embeddings import Embeddings
 from .services.litellm import make_client
+from .services.registry_runtime import (
+    RegistryManager,
+    seed_registry_store_from_yaml,
+)
 from .services.sandbox import SandboxConfig, SandboxManager
 from .services.tracing import shutdown_tracing
 
@@ -46,21 +51,8 @@ async def lifespan(app: FastAPI):
             "admin authentication is not configured (BRASS_ADMIN_TOKENS unset); "
             "admin endpoints will reject all requests"
         )
-    mcp_registry = McpRegistry.load(settings.registries_dir / "mcp.yaml")
-    skill_registry = SkillRegistry.load(
-        settings.registries_dir / "skills.yaml", settings.config_dir
-    )
-    registry = AgentRegistry.load(
-        settings.agents_dir,
-        mcp_registry=mcp_registry,
-        skill_registry=skill_registry,
-    )
     client = make_client()
     factory = AgentFactory(client)
-    app.state.registry = registry
-    app.state.mcp_registry = mcp_registry
-    app.state.skill_registry = skill_registry
-    app.state.factory = factory
     app.state.authenticator = build_authenticator(settings)
     if not settings.brass_auth_enabled:
         logger.warning(
@@ -95,7 +87,7 @@ async def lifespan(app: FastAPI):
         )
     app.state.approver = approver
 
-    sandbox_config = SandboxConfig.load(settings.sandbox_config_file).with_overrides(
+    sandbox_base_config = SandboxConfig.load(settings.sandbox_config_file).with_overrides(
         backend=settings.sandbox_backend,
         allow_local_backend=settings.sandbox_allow_local_backend,
         namespace=settings.sandbox_namespace,
@@ -103,19 +95,71 @@ async def lifespan(app: FastAPI):
         runner_port=settings.sandbox_runner_port,
         startup_timeout_seconds=settings.sandbox_startup_timeout_seconds,
     )
-    sandbox_manager = SandboxManager(sandbox_config)
+    registry_store = None
+    registry_manager = None
+    app.state.registry_store = None
+    app.state.registry_manager = None
+    registry: AgentRegistry
+    mcp_registry: McpRegistry
+    skill_registry: SkillRegistry
+    if settings.registry_backend == "postgres":
+        if not settings.database_url:
+            raise ValueError("REGISTRY_BACKEND=postgres requires DATABASE_URL")
+        registry_store = make_registry_store(settings.database_url)
+        await registry_store.ensure_schema()
+        await seed_registry_store_from_yaml(registry_store, settings)
+        sandbox_manager = SandboxManager(sandbox_base_config)
+        workflow_manager = WorkflowRegistryManager(
+            directory=settings.workflows_dir,
+            agents=AgentRegistry([]),
+            factory=factory,
+            authorizer=authorizer,
+            approver=approver,
+            sandbox_config=sandbox_base_config,
+        )
+        registry_manager = RegistryManager(
+            store=registry_store,
+            base_sandbox_config=sandbox_base_config,
+            factory=factory,
+            authorizer=authorizer,
+            approver=approver,
+            workflow_manager=workflow_manager,
+            sandbox_manager=sandbox_manager,
+        )
+        await registry_manager.load()
+        registry = registry_manager.agents
+        mcp_registry = registry_manager.mcp_registry
+        skill_registry = registry_manager.skill_registry
+        app.state.registry_store = registry_store
+        app.state.registry_manager = registry_manager
+    else:
+        mcp_registry = McpRegistry.load(settings.registries_dir / "mcp.yaml")
+        skill_registry = SkillRegistry.load(
+            settings.registries_dir / "skills.yaml", settings.config_dir
+        )
+        registry = AgentRegistry.load(
+            settings.agents_dir,
+            mcp_registry=mcp_registry,
+            skill_registry=skill_registry,
+        )
+        sandbox_manager = SandboxManager(sandbox_base_config)
+        workflow_manager = WorkflowRegistryManager(
+            directory=settings.workflows_dir,
+            agents=registry,
+            factory=factory,
+            mcp_registry=mcp_registry,
+            skill_registry=skill_registry,
+            authorizer=authorizer,
+            approver=approver,
+            sandbox_config=sandbox_manager.config,
+        )
+        workflow_manager.load()
+
+    app.state.registry = registry
+    app.state.mcp_registry = mcp_registry
+    app.state.skill_registry = skill_registry
+    app.state.factory = factory
     app.state.sandbox_manager = sandbox_manager
-    workflow_manager = WorkflowRegistryManager(
-        directory=settings.workflows_dir,
-        agents=registry,
-        factory=factory,
-        mcp_registry=mcp_registry,
-        skill_registry=skill_registry,
-        authorizer=authorizer,
-        approver=approver,
-        sandbox_config=sandbox_manager.config,
-    )
-    workflow_manager.load()
     app.state.workflow_registry = workflow_manager
 
     router: Router | None = None
@@ -141,24 +185,31 @@ async def lifespan(app: FastAPI):
             logger.exception("routing index unavailable; falling back to Tier 0")
     if embeddings is not None and index is not None:
 
-        def _reindex_workflows(updated) -> None:
+        def _reindex() -> None:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 return
             task = loop.create_task(
-                index_registry(registry, embeddings, index, workflows=updated)
+                index_registry(
+                    registry,
+                    embeddings,
+                    index,
+                    workflows=workflow_manager.current,
+                )
             )
 
             def _log_failure(done) -> None:
                 try:
                     done.result()
                 except Exception:
-                    logger.exception("workflow index rebuild failed")
+                    logger.exception("registry index rebuild failed")
 
             task.add_done_callback(_log_failure)
 
-        workflow_manager.on_reload = _reindex_workflows
+        workflow_manager.on_reload = lambda _updated: _reindex()
+        if registry_manager is not None:
+            registry_manager.on_reload = lambda _snapshot: _reindex()
 
     async with make_checkpointer() as checkpointer:
         app.state.graph = build_graph(
