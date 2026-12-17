@@ -1,11 +1,17 @@
 ---
 created: 2026-12-17
 type: plan
-status: proposed
+status: implemented
 summary: Phase 5 / A3 Admin API read slice — viewer-authenticated inspection of agents, workflows, MCP servers, skills, sandbox profiles, registry summaries and status, backed by the persistent store and fail-closed RBAC.
 ---
 
 # Admin API read (Phase 5 / A3) — implementation plan
+
+Status: implemented 2026-12-17 — `RegistryRecordView`/list/summary/status
+schemas and shared error envelope (`app/api/admin_models.py`), read service with
+role-aware `env` redaction (`app/services/registry_read.py`), viewer-guarded
+read routes (`app/api/admin_read.py`), lifespan `registry_backend` wiring, tests
+and docs.
 
 Implements the A3 read-only slice from
 [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md) §3/§8.
@@ -195,16 +201,16 @@ Semantics:
 
 ## Acceptance — definition of done
 
-- [ ] `GET /api/agents`, `/api/workflows`, `/api/mcp`, `/api/skills`,
+- [x] `GET /api/agents`, `/api/workflows`, `/api/mcp`, `/api/skills`,
       `/api/sandbox-profiles` (list + detail), `/api/registries`,
       `/api/registries/{kind}` and `/api/status` exist and are guarded by the
       admin RBAC (`viewer` minimum).
-- [ ] Authenticated viewers can inspect stored records (including disabled and
+- [x] Authenticated viewers can inspect stored records (including disabled and
       version metadata, effective `enabled`) with secret-capable env values
       redacted below `admin`; unauthenticated callers get 401 and insufficient
       roles get 403.
-- [ ] Store-backed endpoints fail closed with 503 when the persistent store is
+- [x] Store-backed endpoints fail closed with 503 when the persistent store is
       unavailable; `/api/status` reports backend/store/load state accurately in
       both `postgres` and `yaml` modes, and A3/A4 share one error envelope.
-- [ ] No writes, no file uploads and no successful-read audit noise.
-- [ ] Tests, ruff, mypy and wiki lint green.
+- [x] No writes, no file uploads and no successful-read audit noise.
+- [x] Tests, ruff, mypy and wiki lint green.

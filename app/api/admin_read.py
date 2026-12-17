@@ -1,0 +1,175 @@
+"""Admin API read routes (Phase 5 / A3)."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable
+from typing import Annotated, Any, TypeVar
+
+from fastapi import Depends, Query, Request
+from fastapi.responses import JSONResponse
+
+from ..config import get_settings
+from ..persistence.registry import RegistryKind, RegistryStore
+from ..security.admin import AdminPrincipal, AdminRole, require_admin_identity
+from ..services.registry_read import (
+    get_admin_status,
+    get_registry_record,
+    list_registry_records,
+    parse_registry_kind,
+    summarize_registries,
+)
+from ..services.registry_runtime import RegistryManager
+from .admin import AdminRouter, admin_route
+from .admin_models import (
+    AdminApiError,
+    AdminStatusResponse,
+    RegistryListResponse,
+    RegistryRecordView,
+    RegistrySummaryResponse,
+    admin_error_response_from_exc,
+)
+
+_T = TypeVar("_T")
+
+CORE_KIND_ROUTES: tuple[tuple[str, RegistryKind], ...] = (
+    ("/agents", RegistryKind.AGENT),
+    ("/workflows", RegistryKind.WORKFLOW),
+    ("/mcp", RegistryKind.MCP),
+    ("/skills", RegistryKind.SKILL),
+    ("/sandbox-profiles", RegistryKind.SANDBOX_PROFILE),
+)
+
+
+def _registry_store(request: Request) -> RegistryStore | None:
+    return getattr(request.app.state, "registry_store", None)
+
+
+def _registry_manager(request: Request) -> RegistryManager | None:
+    return getattr(request.app.state, "registry_manager", None)
+
+
+def _resolve_registry_backend(request: Request, store: RegistryStore | None) -> str:
+    configured = getattr(request.app.state, "registry_backend", None)
+    if store is not None:
+        if isinstance(configured, str) and configured and configured != "yaml":
+            return configured
+        return "postgres"
+    if isinstance(configured, str) and configured:
+        return configured
+    return get_settings().registry_backend
+
+
+async def _handle_read(action: Awaitable[_T]) -> _T | JSONResponse:
+    try:
+        return await action
+    except AdminApiError as exc:
+        return admin_error_response_from_exc(exc)
+
+
+def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKind) -> None:
+    async def list_kind_records(
+        request: Request,
+        principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+        enabled: Annotated[bool | None, Query()] = None,
+    ) -> RegistryListResponse | JSONResponse:
+        return await _handle_read(
+            list_registry_records(
+                _registry_store(request),
+                kind,
+                principal=principal,
+                enabled=enabled,
+            )
+        )
+
+    async def get_kind_record(
+        id: str,
+        request: Request,
+        principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+    ) -> RegistryRecordView | JSONResponse:
+        return await _handle_read(
+            get_registry_record(
+                _registry_store(request),
+                kind,
+                id,
+                principal=principal,
+            )
+        )
+
+    list_kind_records.__name__ = f"list_{kind.value}_records"
+    get_kind_record.__name__ = f"get_{kind.value}_record"
+
+    admin_route(
+        router,
+        path,
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=RegistryListResponse,
+    )(list_kind_records)
+    admin_route(
+        router,
+        f"{path}/{{id}}",
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=RegistryRecordView,
+    )(get_kind_record)
+
+
+def register_read_routes(router: AdminRouter) -> None:
+    """Register all A3 read-only inspection routes on ``router``."""
+    for path, kind in CORE_KIND_ROUTES:
+        _register_kind_read_routes(router, path, kind)
+
+    @admin_route(
+        router,
+        "/registries",
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=RegistrySummaryResponse,
+    )
+    async def list_registries(request: Request) -> Any:
+        store = _registry_store(request)
+        backend = _resolve_registry_backend(request, store)
+        return await _handle_read(summarize_registries(store, backend=backend))
+
+    @admin_route(
+        router,
+        "/registries/{kind}",
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=RegistryListResponse,
+    )
+    async def list_registry_by_kind(
+        kind: str,
+        request: Request,
+        principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+        enabled: Annotated[bool | None, Query()] = None,
+    ) -> Any:
+        async def _run() -> RegistryListResponse:
+            registry_kind = parse_registry_kind(kind)
+            return await list_registry_records(
+                _registry_store(request),
+                registry_kind,
+                principal=principal,
+                enabled=enabled,
+            )
+
+        return await _handle_read(_run())
+
+    @admin_route(
+        router,
+        "/status",
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=AdminStatusResponse,
+    )
+    async def admin_status(request: Request) -> AdminStatusResponse:
+        store = _registry_store(request)
+        manager = _registry_manager(request)
+        live_registry_present = getattr(request.app.state, "registry", None) is not None
+        backend = _resolve_registry_backend(request, store)
+        return await get_admin_status(
+            store=store,
+            manager=manager,
+            live_registry_present=live_registry_present,
+            registry_backend=backend,
+        )

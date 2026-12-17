@@ -69,3 +69,4 @@
 ## [2026-12-17] release | Bump Brass to 0.4.0 for A2.1 core registry store and A2.2 extended config store
 ## [2026-12-17] fix | A2.2 review fixes: versioned yaml_initial_v2 seed marker backfills extended kinds on A2.1 DBs, live routing disable gate + documented enabled boot semantics, truthy prompt fallbacks, include_disabled registries, lifespan extended wiring and authorization/prompt reload tests (350 passed, 5 skipped)
 ## [2026-12-17] plan | Added Admin API read (A3) and write (A4) plans: viewer read endpoints/status/registries with fail-closed store handling, and validated versioned audited CRUD/enable/disable/delete/reload for agents/workflows/MCP/skills/sandbox profiles with live reload and index rebuild
+## [2026-12-17] build | Implemented Phase 5 / A3 Admin API read endpoints, schemas, shared error envelope, role-aware env redaction, status, tests and docs

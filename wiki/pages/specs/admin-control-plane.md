@@ -170,7 +170,8 @@ This is the *scope* of operations (the content behind the auth gate):
   edited through the Admin API without rebuilding the image, and failed reloads
   preserve last-good state.
 - **A3 — Admin API (read).** `GET /api/agents`, `/api/workflows`,
-  `/api/registries`, `/api/status`. *Status:* planned
+  `/api/mcp`, `/api/skills`, `/api/sandbox-profiles`, `/api/registries`,
+  `/api/registries/{kind}`, `/api/status`. *Status:* implemented
   ([`../plans/admin-api-read.md`](../plans/admin-api-read.md)).
   *Acceptance:* authenticated viewers can inspect; others 401/403.
 - **A4 — Admin API (write).** Agents/workflows/MCP/skills/sandbox profiles
