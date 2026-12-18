@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable
-from typing import Annotated, Any, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 from fastapi import Depends, Query, Request
 from fastapi.responses import JSONResponse
@@ -19,7 +19,6 @@ from ..services.registry_read import (
     summarize_registries,
 )
 from ..services.registry_runtime import RegistryManager
-from .admin import AdminRouter, admin_route
 from .admin_models import (
     AdminApiError,
     AdminErrorResponse,
@@ -29,6 +28,9 @@ from .admin_models import (
     RegistrySummaryResponse,
     admin_error_response_from_exc,
 )
+
+if TYPE_CHECKING:
+    from .admin import AdminRouter
 
 _T = TypeVar("_T")
 _STORE_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -79,6 +81,8 @@ async def _handle_read(action: Awaitable[_T]) -> _T | JSONResponse:
 
 
 def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKind) -> None:
+    from .admin import admin_route
+
     async def list_kind_records(
         request: Request,
         principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
@@ -130,6 +134,8 @@ def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKin
 
 def register_read_routes(router: AdminRouter) -> None:
     """Register all A3 read-only inspection routes on ``router``."""
+    from .admin import admin_route
+
     for path, kind in CORE_KIND_ROUTES:
         _register_kind_read_routes(router, path, kind)
 

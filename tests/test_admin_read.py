@@ -333,6 +333,14 @@ def test_core_kind_list_detail_filters_and_metadata(monkeypatch):
         assert disabled_only.status_code == 200
         assert [item["id"] for item in disabled_only.json()["items"]] == ["agent-a"]
 
+        invalid_filter = client.get(
+            "/api/agents?enabled=maybe", headers=_auth_header("viewer-token")
+        )
+        assert invalid_filter.status_code == 422
+        invalid_payload = invalid_filter.json()
+        assert invalid_payload["error"] == "validation_failed"
+        assert "query.enabled" in invalid_payload["detail"]
+
         for path, item_id, expected_kind in (
             ("/api/agents", "agent-a", "agent"),
             ("/api/workflows", "wf-1", "workflow"),

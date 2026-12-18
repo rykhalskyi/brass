@@ -3,13 +3,19 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
 
 from . import __version__
 from .agents.factory import AgentFactory
 from .agents.registry import AgentRegistry
 from .api import admin, approvals, chat, health, models
-from .api.admin_models import AdminApiError, admin_error_response_from_exc
+from .api.admin_models import (
+    AdminApiError,
+    admin_error_response,
+    admin_error_response_from_exc,
+)
 from .config import get_settings
 from .logging import install_access_log_filters
 from .orchestration.graph import build_graph
@@ -277,6 +283,26 @@ async def _admin_authorization_error(_: Request, exc: AdminAuthorizationError) -
 @app.exception_handler(AdminApiError)
 async def _admin_api_error(_: Request, exc: AdminApiError) -> JSONResponse:
     return admin_error_response_from_exc(exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def _request_validation_error(
+    request: Request, exc: RequestValidationError
+) -> Response:
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None)
+    admin_paths = {getattr(registered, "path", None) for registered in admin.router.routes}
+    if route_path in admin_paths:
+        detail = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors()
+        )
+        return admin_error_response(
+            422,
+            "validation_failed",
+            detail=detail or "invalid request",
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 app.include_router(health.router)
