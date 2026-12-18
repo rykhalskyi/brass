@@ -377,6 +377,27 @@ execution: {max_iterations: 8, timeout_seconds: 120, citations: "off"}
 (Each card goes in its own `config/agents/<id>.yaml`; prompts are resolved from
 Langfuse or `config/prompts/<id>.md`.)
 
+**Local-model tool protocol (`execution.tool_protocol`).** The default `native`
+uses OpenAI function calling (`tools` schemas in the request and `tool_calls` in
+the response), which for local llama.cpp models goes through the chat template
+and PEG tool-call parser. If that parser rejects a small model's output (for
+example multiple concatenated calls or `peg-native` HTTP 500s), set:
+
+```yaml
+execution:
+  tool_protocol: text_json
+```
+
+Brass then omits `tools` from the provider request, injects the exact tool names
+and JSON schemas into the system prompt, and parses one
+`<tool_call>{"name": "...", "arguments": {...}}</tool_call>` block (or fenced
+JSON) from the model's text content. Tool execution still goes through the same
+authorization, approval, audit and sandbox paths; malformed or unknown calls
+are returned to the model as tool errors instead of failing the provider call.
+In streaming mode, `text_json` buffers each turn before deciding whether it is
+a tool call, so final answers are emitted as a single content chunk rather than
+token-streamed.
+
 ## Credentials, bot identity and merge safety
 
 Factory-style workflows that clone private repos, push branches, open PRs or post

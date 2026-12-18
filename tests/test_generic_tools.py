@@ -106,11 +106,16 @@ def _agent(
     mcp: list[McpServer] | None = None,
     skills: list[Skill] | None = None,
     citations: Literal["inline", "footer", "off"] = "inline",
+    tool_protocol: Literal["native", "text_json"] = "native",
 ) -> GenericAgent:
     card = AgentCard(
         id="general_assistant",
         name="General",
-        execution=Execution(max_iterations=max_iterations, citations=citations),
+        execution=Execution(
+            max_iterations=max_iterations,
+            citations=citations,
+            tool_protocol=tool_protocol,
+        ),
     )
     bundle = ResourceBundle(
         agent_id=card.id,
@@ -860,3 +865,167 @@ async def test_streaming_empty_answer_has_no_leading_blank_footer_lines():
     )
     assert content.startswith("Sources:\n- [S1]")
     assert not content.startswith("\n")
+
+
+@pytest.mark.asyncio
+async def test_text_json_protocol_parses_fenced_tool_call_without_tools_param():
+    agent = _agent(
+        [
+            _response(
+                content='```json\n{"name": "ragatool__ping", "arguments": {}}\n```'
+            ),
+            _response(content="The answer is 42."),
+        ],
+        tool_protocol="text_json",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("42")),
+        ) as call,
+    ):
+        result = await agent.run([{"role": "user", "content": "ping"}])
+
+    assert result["output"] == "The answer is 42."
+    assert result["status"] == "ok"
+    call.assert_awaited_once_with(_server(), "ping", {})
+
+    calls = agent._client.chat.completions.calls
+    assert "tools" not in calls[0]
+    system_prompt = calls[0]["messages"][0]["content"]
+    assert "<tool_call>" in system_prompt
+    assert "ragatool__ping" in system_prompt
+    followup = calls[1]["messages"]
+    assert followup[-2]["role"] == "assistant"
+    assert "ragatool__ping" in followup[-2]["content"]
+    assert followup[-1]["role"] == "user"
+    assert followup[-1]["content"].startswith("Tool result for ragatool__ping:\n42")
+
+
+@pytest.mark.asyncio
+async def test_text_json_protocol_accepts_tagged_tool_call():
+    agent = _agent(
+        [
+            _response(
+                content=(
+                    '<tool_call>{"name": "ragatool__ping", "arguments": {}}</tool_call>'
+                )
+            ),
+            _response(content="done"),
+        ],
+        tool_protocol="text_json",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("ok")),
+        ) as call,
+    ):
+        result = await agent.run([{"role": "user", "content": "ping"}])
+
+    assert result["output"] == "done"
+    call.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_text_json_streaming_buffers_tool_call_and_streams_final_answer():
+    agent = _agent(
+        [
+            _response(content='{"name": "ragatool__ping", "arguments": {}}'),
+            _response(content="Final answer"),
+        ],
+        tool_protocol="text_json",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("42")),
+        ) as call,
+    ):
+        frames = [frame async for frame in agent.astream_chunks([])]
+
+    content = "".join(
+        frame["choices"][0]["delta"].get("content", "")
+        for frame in frames
+        if frame["choices"]
+    )
+    assert content == "Final answer"
+    call.assert_awaited_once()
+    assert "tools" not in agent._client.chat.completions.calls[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        '<tool_call>{"name": "ragatool__ping", "arguments": {</tool_call>',
+        '<tool_call>{"arguments": {}}</tool_call>',
+        '<tool_call>{"name": "ragatool__ping", "arguments": [1, 2]}</tool_call>',
+    ],
+)
+async def test_text_json_malformed_tool_call_returns_tool_error_and_continues(content):
+    agent = _agent(
+        [_response(content=content), _response(content="Recovered answer.")],
+        tool_protocol="text_json",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch("app.agents.generic.call_tool", AsyncMock()) as call,
+    ):
+        result = await agent.run([{"role": "user", "content": "ping"}])
+
+    assert result["output"] == "Recovered answer."
+    call.assert_not_awaited()
+    followup = agent._client.chat.completions.calls[1]["messages"]
+    assert "Tool error: invalid tool call:" in followup[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_text_json_unknown_tool_returns_tool_error_and_continues():
+    agent = _agent(
+        [
+            _response(
+                content=(
+                    '<tool_call>{"name": "ragatool__nope", "arguments": {}}</tool_call>'
+                )
+            ),
+            _response(content="Recovered answer."),
+        ],
+        tool_protocol="text_json",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch("app.agents.generic.call_tool", AsyncMock()) as call,
+    ):
+        result = await agent.run([{"role": "user", "content": "ping"}])
+
+    assert result["output"] == "Recovered answer."
+    call.assert_not_awaited()
+    followup = agent._client.chat.completions.calls[1]["messages"]
+    assert "unknown tool 'ragatool__nope'" in followup[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_text_json_injects_skill_tool_schema_without_mcp_servers():
+    agent = _agent(
+        [_response(content="ok")],
+        mcp=[],
+        skills=[_skill()],
+        tool_protocol="text_json",
+    )
+
+    result = await agent.run([{"role": "user", "content": "hi"}])
+
+    assert result["output"] == "ok"
+    system = agent._client.chat.completions.calls[0]["messages"][0]["content"]
+    assert "<tool_call>" in system
+    assert "brass__load_skill" in system
+    assert '"enum": ["k8s-triage"]' in system

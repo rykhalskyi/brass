@@ -1,0 +1,39 @@
+id: bug_fix
+kind: workflow
+name: Bug Fix
+description: Fix a repository bug and review the resulting pull request.
+enabled: true
+
+activation:
+  description: >-
+    Fix a bug in a repository: the developer agent clones the repo, implements
+    the fix and opens a pull request; the reviewer agent reviews the branch and
+    posts remarks on the pull request. The user checks and merges manually.
+  keywords:
+    - bug
+    - bugfix
+    - fix bug
+    - pull request
+    - pr
+    - repository
+  intent_categories:
+    - development
+    - workflow
+  priority: 30
+
+sandbox: github-dev
+nodes:
+  - id: develop
+    kind: agent
+    ref: developer
+  - id: review
+    kind: agent
+    ref: reviewer
+
+edges:
+  - from: develop
+    to: review
+
+execution:
+  max_steps: 4
+  timeout_seconds: 1800

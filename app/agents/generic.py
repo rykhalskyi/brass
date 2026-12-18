@@ -144,6 +144,69 @@ def _expose_name(server_id: str, tool_name: str, used: set[str]) -> str:
     return candidate
 
 
+_TEXT_TOOL_BLOCK = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+_TEXT_TOOL_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
+
+
+class _TextToolParseError(ValueError):
+    """A response clearly attempted a text tool call but was malformed."""
+
+
+def _parse_text_tool_call(content: str, *, step: int) -> Any | None:
+    """Parse one tool call from model text without llama.cpp tool parsing.
+
+    Accepts the prompted ``<tool_call>...</tool_call>`` form, a fenced JSON
+    block (qwen2.5-coder emits this naturally), or a bare JSON object. Returns
+    ``None`` only when the content does not look like a tool call; a malformed
+    attempt raises ``_TextToolParseError`` so the loop can return a tool error
+    to the model instead of treating it as the final answer.
+    """
+    candidates: list[tuple[str, bool]] = [
+        (match.group(1).strip(), True) for match in _TEXT_TOOL_BLOCK.finditer(content)
+    ]
+    for match in _TEXT_TOOL_FENCE.finditer(content):
+        candidate = match.group(1).strip()
+        if candidate.startswith("{") and '"name"' in candidate:
+            candidates.append((candidate, True))
+    stripped = content.strip()
+    if stripped.startswith("{") and '"name"' in stripped:
+        candidates.append((stripped, True))
+    for candidate, explicit in candidates:
+        try:
+            payload = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            if explicit:
+                raise _TextToolParseError(f"invalid JSON in tool call: {exc}") from exc
+            continue
+        if not isinstance(payload, dict):
+            if explicit:
+                raise _TextToolParseError("tool call must be a JSON object")
+            continue
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise _TextToolParseError("tool call must include a non-empty string name")
+        arguments = payload.get("arguments", {})
+        if isinstance(arguments, dict):
+            raw_arguments = json.dumps(arguments, ensure_ascii=False)
+        elif isinstance(arguments, str):
+            raw_arguments = arguments
+        else:
+            raise _TextToolParseError("tool call arguments must be a JSON object")
+        return SimpleNamespace(
+            id=f"text-call-{step}",
+            type="function",
+            function=SimpleNamespace(name=name.strip(), arguments=raw_arguments),
+        )
+    return None
+
+
+def _text_tool_parse_error_message(exc: Exception) -> str:
+    return (
+        f"Tool error: invalid tool call: {str(exc)[:200]}. "
+        "Output exactly one valid <tool_call> JSON block with name and arguments."
+    )
+
+
 class GenericAgent:
     def __init__(
         self,
@@ -373,25 +436,56 @@ class GenericAgent:
             return output
         return f"{output}{footer}" if output else footer
 
+    def _uses_text_tools(self) -> bool:
+        return self.card.execution.tool_protocol == "text_json"
+
     def _tool_system_section(self, bindings: list[_ToolBinding]) -> str:
         servers: set[str] = set()
         names: list[str] = []
+        text_tools = self._uses_text_tools()
         for binding in bindings:
             server_id = binding.server.id if binding.server is not None else binding.server_id
             if server_id is not None:
                 servers.add(server_id)
+            if text_tools or server_id is not None:
                 names.append(binding.name)
         if not names:
             return ""
-        lines = [
-            "## Tools",
-            "You have external MCP tools available through function calling.",
-            f"Servers: {', '.join(sorted(servers))}. Tool names are `<server>__<tool>`.",
-            f"Available tools: {', '.join(names)}",
-            "Use a tool when the request needs external or current data (for example "
-            "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
-            "you do not have access to these tools.",
-        ]
+        if text_tools:
+            heading = (
+                f"Servers: {', '.join(sorted(servers))}. Available tools:"
+                if servers
+                else "Available tools:"
+            )
+            lines = [
+                "## Tools",
+                "Use the text tool-call protocol. To call a tool, output exactly one block "
+                "and nothing else in your response:",
+                "<tool_call>",
+                '{"name": "<tool-name>", "arguments": { ... }}',
+                "</tool_call>",
+                "Use the exact tool names and argument schemas below. Do not invent tool "
+                "names. Call at most one tool per response and wait for its result before "
+                "the next call.",
+                heading,
+            ]
+            for binding in bindings:
+                schema = json.dumps(
+                    binding.tool.input_schema or _EMPTY_SCHEMA,
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+                lines.append(f"- `{binding.name}`: {schema}")
+        else:
+            lines = [
+                "## Tools",
+                "You have external MCP tools available through function calling.",
+                f"Servers: {', '.join(sorted(servers))}. Tool names are `<server>__<tool>`.",
+                f"Available tools: {', '.join(names)}",
+                "Use a tool when the request needs external or current data (for example "
+                "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
+                "you do not have access to these tools.",
+            ]
         if _SANDBOX_SERVER_ID in servers:
             lines.append(
                 "The sandbox workspace holds the repository; use the sandbox tools for "
@@ -646,7 +740,8 @@ class GenericAgent:
         bindings: list[_ToolBinding],
         usage: dict[str, int],
     ) -> tuple[str, str]:
-        schemas = self._tool_schemas(bindings)
+        text_protocol = self._uses_text_tools()
+        schemas = None if text_protocol else self._tool_schemas(bindings)
         by_name = {binding.name: binding for binding in bindings}
         max_steps = max(1, self.card.execution.max_iterations)
         start_step = 0
@@ -671,41 +766,71 @@ class GenericAgent:
             if pending_call is not None:
                 self._approval_cursor = cursor
                 try:
-                    chat_messages.append(
-                        cast(
-                            ChatCompletionMessageParam,
-                            await self._execute_tool_call(pending_call, by_name),
+                    result_message = await self._execute_tool_call(pending_call, by_name)
+                    if text_protocol:
+                        result_message = self._text_tool_result_message(
+                            pending_call, result_message
                         )
-                    )
+                    chat_messages.append(cast(ChatCompletionMessageParam, result_message))
                 finally:
                     self._approval_cursor = None
         for step in range(start_step, max_steps):
             chat_messages = self._fit_context(chat_messages, bindings)
-            response = await self._client.chat.completions.create(
-                model=self._model(),
-                messages=chat_messages,
-                tools=schemas,
-                tool_choice="auto",
-                parallel_tool_calls=False,
-            )
+            if text_protocol:
+                response = await self._client.chat.completions.create(
+                    model=self._model(),
+                    messages=chat_messages,
+                )
+            else:
+                assert schemas is not None
+                response = await self._client.chat.completions.create(
+                    model=self._model(),
+                    messages=chat_messages,
+                    tools=schemas,
+                    tool_choice="auto",
+                    parallel_tool_calls=False,
+                )
             _merge_usage(usage, response.usage)
             message = response.choices[0].message
-            tool_calls = list(getattr(message, "tool_calls", None) or [])
-            if not tool_calls:
-                return message.content or "", "ok"
-            # Some models (e.g. llama.cpp templates) reject multiple tool calls in a
-            # single turn; keep only the first so history stays compatible.
-            if len(tool_calls) > 1:
-                emit_event(
-                    "tool_calls_truncated",
-                    agent_id=self.card.id,
-                    requested=len(tool_calls),
-                    executed=1,
+            if text_protocol:
+                content = message.content or ""
+                try:
+                    parsed_call = _parse_text_tool_call(content, step=step)
+                except _TextToolParseError as exc:
+                    emit_event(
+                        "tool_call_parse_failed",
+                        agent_id=self.card.id,
+                        reason=str(exc)[:200],
+                    )
+                    chat_messages.append({"role": "assistant", "content": content})
+                    chat_messages.append(
+                        {"role": "user", "content": _text_tool_parse_error_message(exc)}
+                    )
+                    continue
+                if parsed_call is None:
+                    return content, "ok"
+                tool_calls = [parsed_call]
+                chat_messages.append({"role": "assistant", "content": content})
+            else:
+                tool_calls = list(getattr(message, "tool_calls", None) or [])
+                if not tool_calls:
+                    return message.content or "", "ok"
+                # Some models (e.g. llama.cpp templates) reject multiple tool calls in a
+                # single turn; keep only the first so history stays compatible.
+                if len(tool_calls) > 1:
+                    emit_event(
+                        "tool_calls_truncated",
+                        agent_id=self.card.id,
+                        requested=len(tool_calls),
+                        executed=1,
+                    )
+                tool_calls = tool_calls[:1]
+                chat_messages.append(
+                    cast(
+                        ChatCompletionMessageParam,
+                        _assistant_tool_message(message, tool_calls),
+                    )
                 )
-            tool_calls = tool_calls[:1]
-            chat_messages.append(
-                cast(ChatCompletionMessageParam, _assistant_tool_message(message, tool_calls))
-            )
             for tool_call in tool_calls:
                 self._approval_cursor = self._build_agent_cursor(
                     mode="run",
@@ -719,6 +844,10 @@ class GenericAgent:
                     result_message = await self._execute_tool_call(tool_call, by_name)
                 finally:
                     self._approval_cursor = None
+                if text_protocol:
+                    result_message = self._text_tool_result_message(
+                        tool_call, result_message
+                    )
                 chat_messages.append(cast(ChatCompletionMessageParam, result_message))
         # Budget exhausted: one final call without tools so the last tool result
         # still reaches the model.
@@ -835,6 +964,17 @@ class GenericAgent:
                 arguments=payload.get("arguments") or "{}",
             ),
         )
+
+    @staticmethod
+    def _text_tool_result_message(tool_call: Any, result_message: dict[str, Any]) -> dict[str, Any]:
+        content = result_message.get("content", "")
+        return {
+            "role": "user",
+            "content": (
+                f"Tool result for {tool_call.function.name}:\n{content}\n\n"
+                "Call one next tool if needed, otherwise finish the task."
+            ),
+        }
 
     async def _execute_tool_call(
         self, tool_call: Any, by_name: dict[str, _ToolBinding]
@@ -1051,13 +1191,14 @@ class GenericAgent:
     async def astream_chunks(self, messages: list[dict[str, Any]]):
         """Yield raw OpenAI chunks (SSE, D-14).
 
-        The plain path forwards upstream chunks unchanged. The tool path streams
-        assistant content tokens as they arrive, then emits a stop frame and
-        usage. Tool-call turns are buffered for history, but any content the
-        model emits before deciding to call a tool has already been streamed;
-        the prompt asks the model to call tools without narrating. Nothing is
-        emitted before the first upstream call, so an early failure still yields
-        a 502.
+        The plain path forwards upstream chunks unchanged. The native tool path
+        streams assistant content tokens as they arrive, then emits a stop frame
+        and usage; tool-call turns are buffered for history, but any content the
+        model emits before deciding to call a tool has already been streamed.
+        The ``text_json`` path buffers each turn because the full response is
+        needed to distinguish a tool-call block from final prose, then emits a
+        final answer as a single content chunk. Nothing is emitted before the
+        first upstream call, so an early failure still yields a 502.
         """
         self._citations_requested = citations_requested(messages)
         self._reset_citations()
@@ -1078,7 +1219,8 @@ class GenericAgent:
         self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
     ):
         chat_messages = self._fit_context(self._chat_messages(messages, bindings), bindings)
-        schemas = self._tool_schemas(bindings)
+        text_protocol = self._uses_text_tools()
+        schemas = None if text_protocol else self._tool_schemas(bindings)
         by_name = {binding.name: binding for binding in bindings}
         usage: dict[str, int] = {}
         max_steps = max(1, self.card.execution.max_iterations)
@@ -1109,6 +1251,10 @@ class GenericAgent:
                 self._approval_cursor = cursor
                 try:
                     result_message = await self._execute_tool_call(pending_call, by_name)
+                    if text_protocol:
+                        result_message = self._text_tool_result_message(
+                            pending_call, result_message
+                        )
                 finally:
                     self._approval_cursor = None
                 chat_messages.append(cast(ChatCompletionMessageParam, result_message))
@@ -1120,43 +1266,85 @@ class GenericAgent:
                 chat_messages = self._fit_context(chat_messages, bindings)
                 sink: dict[str, Any] = {}
                 content_parts: list[str] = []
-                async for content in self._astream_turn(
-                    chat_messages, tools=schemas, sink=sink
-                ):
-                    content_parts.append(content)
-                    output_parts.append(content)
-                    yield _content_chunk(self.card, content)
-                _merge_usage(usage, sink.get("usage"))
-                tool_calls = sink.get("tool_calls") or []
-                if not tool_calls:
-                    footer = self._sources_footer(has_output=bool(output_parts))
-                    if footer:
-                        output_parts.append(footer)
-                        yield _content_chunk(self.card, footer)
-                    generation_span.update(
-                        output="".join(output_parts), usage_details=_usage_details(usage)
+                if text_protocol:
+                    async for content in self._astream_turn(
+                        chat_messages, tools=None, sink=sink
+                    ):
+                        content_parts.append(content)
+                    raw_content = "".join(content_parts)
+                    _merge_usage(usage, sink.get("usage"))
+                    try:
+                        parsed_call = _parse_text_tool_call(raw_content, step=step)
+                    except _TextToolParseError as exc:
+                        emit_event(
+                            "tool_call_parse_failed",
+                            agent_id=self.card.id,
+                            reason=str(exc)[:200],
+                        )
+                        chat_messages.append({"role": "assistant", "content": raw_content})
+                        chat_messages.append(
+                            {"role": "user", "content": _text_tool_parse_error_message(exc)}
+                        )
+                        continue
+                    if parsed_call is None:
+                        if raw_content:
+                            output_parts.append(raw_content)
+                            yield _content_chunk(self.card, raw_content)
+                        footer = self._sources_footer(has_output=bool(output_parts))
+                        if footer:
+                            output_parts.append(footer)
+                            yield _content_chunk(self.card, footer)
+                        generation_span.update(
+                            output="".join(output_parts),
+                            usage_details=_usage_details(usage),
+                        )
+                        yield _stop_chunk(self.card)
+                        if usage:
+                            yield _usage_chunk(self.card, usage)
+                        return
+                    tool_calls = [parsed_call]
+                    chat_messages.append({"role": "assistant", "content": raw_content})
+                else:
+                    async for content in self._astream_turn(
+                        chat_messages, tools=schemas, sink=sink
+                    ):
+                        content_parts.append(content)
+                        output_parts.append(content)
+                        yield _content_chunk(self.card, content)
+                    tool_calls = sink.get("tool_calls") or []
+                    if not tool_calls:
+                        _merge_usage(usage, sink.get("usage"))
+                        footer = self._sources_footer(has_output=bool(output_parts))
+                        if footer:
+                            output_parts.append(footer)
+                            yield _content_chunk(self.card, footer)
+                        generation_span.update(
+                            output="".join(output_parts),
+                            usage_details=_usage_details(usage),
+                        )
+                        yield _stop_chunk(self.card)
+                        if usage:
+                            yield _usage_chunk(self.card, usage)
+                        return
+                    if len(tool_calls) > 1:
+                        emit_event(
+                            "tool_calls_truncated",
+                            agent_id=self.card.id,
+                            requested=len(tool_calls),
+                            executed=1,
+                        )
+                    tool_calls = tool_calls[:1]
+                    chat_messages.append(
+                        cast(
+                            ChatCompletionMessageParam,
+                            _assistant_tool_message(
+                                SimpleNamespace(content="".join(content_parts) or None),
+                                tool_calls,
+                            ),
+                        )
                     )
-                    yield _stop_chunk(self.card)
-                    if usage:
-                        yield _usage_chunk(self.card, usage)
-                    return
-                if len(tool_calls) > 1:
-                    emit_event(
-                        "tool_calls_truncated",
-                        agent_id=self.card.id,
-                        requested=len(tool_calls),
-                        executed=1,
-                    )
-                tool_calls = tool_calls[:1]
-                chat_messages.append(
-                    cast(
-                        ChatCompletionMessageParam,
-                        _assistant_tool_message(
-                            SimpleNamespace(content="".join(content_parts) or None),
-                            tool_calls,
-                        ),
-                    )
-                )
+                if not text_protocol:
+                    _merge_usage(usage, sink.get("usage"))
                 for tool_call in tool_calls:
                     self._approval_cursor = self._build_agent_cursor(
                         mode="stream",
@@ -1171,6 +1359,10 @@ class GenericAgent:
                         result_message = await self._execute_tool_call(tool_call, by_name)
                     finally:
                         self._approval_cursor = None
+                    if text_protocol:
+                        result_message = self._text_tool_result_message(
+                            tool_call, result_message
+                        )
                     chat_messages.append(cast(ChatCompletionMessageParam, result_message))
             # Budget exhausted: stream one final answer without tools.
             chat_messages.append(

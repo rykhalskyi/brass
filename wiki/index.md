@@ -9,11 +9,12 @@
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 - [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 - [as-built-architecture](pages/as-built-architecture.md) — As-built architecture — what the code actually wires today, distinct from the target design in architecture-diagrams.md.
+- [brassctl-skill](pages/brassctl-skill.md) — OpenCode skill for brassctl usage — endpoint/token setup, read/write/toggle/reload commands, offline validation, editing workflow, safety rules, output and exit codes.
 - [brassctl](pages/brassctl.md) — Planned brassctl CLI usage examples — configure endpoint/auth, list/get agents, validate and apply new or edited agents, toggle/delete, JSON output and troubleshooting.
 - [workflows-and-sandboxes](pages/workflows-and-sandboxes.md) — Practical guide to Brass multi-agent workflows and sandboxed code execution — workflow cards, sandbox lifecycle, tool calls, context handoffs, sandbox image building, and a bug-fix factory example.
 
 ## Specs
-- [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
+- [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → workflow run cancellation (A5.5) → Web UI, with a two-layer authorization model and API/CLI/UI scope.
 
 ## Plans
 - [plans/admin-api-read](pages/plans/admin-api-read.md) — Phase 5 / A3 Admin API read slice — viewer-authenticated inspection of agents, workflows, MCP servers, skills, sandbox profiles, registry summaries and status, backed by the persistent store and fail-closed RBAC.
@@ -33,6 +34,7 @@
 - [plans/phase-4-5-routing-hardening-workflows](pages/plans/phase-4-5-routing-hardening-workflows.md) — Post-Phase-4 deferred track (old 3-B/3-C) — routing hardening (pgvector on CNPG, Kev/Laya classifier, drift/hysteresis/TTL, calibration) and multi-agent workflows (workflow cards, composition, complexity gate, approval, eval), opened by evidence after Phase 4.
 - [plans/phase-4-knowledge-tools](pages/plans/phase-4-knowledge-tools.md) — Phase 4 — Knowledge and tools. Finish skill injection, add the MCP client and tool loop (tools/list + tools/call), serve RAG via MCP (ragatool /mcp), then resource authorization, source attribution and tool-execution auditing.
 - [plans/sandbox-github-credentials](pages/plans/sandbox-github-credentials.md) — Sandbox GitHub credential injection — Kubernetes Secret references for a dedicated bot PAT first, then a per-run GitHub App installation-token broker, with role-scoped profiles, least privilege, cleanup, audit and tests.
+- [plans/workflow-cancellation](pages/plans/workflow-cancellation.md) — Phase 5 / A5.5 workflow run cancellation and active-run control — operator API/CLI to list, cancel, and cancel-all in-flight runs with sandbox/approval cleanup, audit, and streaming-safe termination before the Web UI.
 
 ## Tickets
 - [tickets/ticket-1-routing-eval-hardening](pages/tickets/ticket-1-routing-eval-hardening.md) — Executed 2026-12-11 — enriched general activation and hardened Tier-0 keywords (whole-word scoring, specialist tie-break, collision cases), ambiguous prompts unscored, eval grown to 70 cases (67 scored, 15 holdout, 6 multi-turn); embeddings 61/67 (train 52/52, holdout 9/15), Tier-0 baseline 57/67. Holdout misses (semantic infra + vector-over-sticky flapping) are Phase B evidence.
