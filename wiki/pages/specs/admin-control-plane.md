@@ -2,7 +2,7 @@
 created: 2026-12-09
 type: spec
 status: proposed
-summary: Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
+summary: Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → workflow run cancellation (A5.5) → Web UI, with a two-layer authorization model and API/CLI/UI scope.
 ---
 
 # Admin control plane — single plan
@@ -41,10 +41,18 @@ authentication/authorization are the gate; the operations are the content.
 3. **Admin API** — the authoritative read/write path (§3). *Next* — the CLI and
    UI are clients of it.
 4. **`brassctl`** — thin CLI over the Admin API + offline validate (§5).
-5. **Brass Section Web UI** — separate management app over the same API (§6).
+5. **Workflow run cancellation & active-run control (A5.5)** — operator API/CLI
+   to list, cancel, and cancel-all in-flight runs with sandbox/approval cleanup
+   ([`../plans/workflow-cancellation.md`](../plans/workflow-cancellation.md)).
+   Inserted before the UI so stuck runs can be stopped immediately without
+   restarting Brass, and so A6's Monitor view has active-run control endpoints
+   to call.
+6. **Brass Section Web UI** — separate management app over the same API (§6).
 
 Why this order: `brassctl` and the UI are *clients*; they need a safe API beneath
-them, and the API needs a durable registry store. YAML + git stays the source of
+them, and the API needs a durable registry store. Run cancellation is an
+operational control needed before exposing active-run/monitor controls in the
+UI. YAML + git stays the source of
 truth until the store lands; after that the API is the writer and git/YAML remain
 seed/export/GitOps.
 
@@ -185,6 +193,13 @@ This is the *scope* of operations (the content behind the auth gate):
 - **A5 — `brassctl`.** Thin client + offline validate. *Status:* implemented
   ([`../plans/brassctl.md`](../plans/brassctl.md)). *Acceptance:* apply/list/
   enable/disable work against the API; CI validate passes/fails correctly.
+- **A5.5 — Workflow run cancellation & active-run control (pre-UI).** Operator
+  API + CLI to list active runs, cancel one, or cancel-all in-flight runs with
+  sandbox/approval cleanup, audit and streaming-safe termination. *Status:*
+  proposed ([`../plans/workflow-cancellation.md`](../plans/workflow-cancellation.md)).
+  *Acceptance:* cancelling stops LLM/tool work promptly, deletes the sandbox
+  Pod, prevents stale approval resume, is idempotent/audited, and leaves SSE
+  OpenAI-compatible.
 - **A6 — Web UI.** Forms over the API. *Acceptance:* no code upload path; all
   writes go through the authorized API.
 

@@ -96,6 +96,9 @@ The raw notes list `workflows, agents, skills, tools`, whereas Brass actually ma
    - Add `GET /api/me` returning `{ id, role, actor }` (`AdminRole.VIEWER`).
    - Add `GET /api/<kind>/{id}/history` exposing `RegistryStore.history()` (`AdminRole.VIEWER`).
    - Add `POST /api/<kind>/validate` (dry-run candidate validation without persisting, optional but great for the YAML edit tab).
+   - Add the A5.5 workflow run cancellation & active-runs API/CLI
+     ([`../plans/workflow-cancellation.md`](../plans/workflow-cancellation.md))
+     so the Monitor view can list and cancel active runs before A6 starts.
 2. **A6.1 — Angular Core Console (Config MVP):**
    - Angular workspace + Material/PrimeNG theme tokens + BFF/NGINX reverse-proxy auth.
    - Left nav (`Overview`, `Agents`, `Workflows`, `MCP`, `Skills`, `Sandbox Profiles`, `Extended Config`).

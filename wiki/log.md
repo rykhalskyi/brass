@@ -76,3 +76,6 @@
 ## [2026-12-18] plan | Added brassctl (A5) implementation plan: Python console CLI reusing Brass validation for offline validate, Admin API client/commands, credentials/keyring/config, exit codes, tests and docs
 ## [2026-12-18] docs | Added brassctl usage examples page (planned A5 CLI): config/auth, list/get/validate/apply agents, enable/disable/delete, extended configs, output and exit codes
 ## [2026-12-18] implementation | Implemented Phase 5 / A5 brassctl: Python console CLI (brassctl + brass alias), shared validation module, offline validate with config-dir snapshot, Admin API CRUD/toggle/reload/config/status commands, env/keyring/0600-file credentials, JSON/table output and exit codes, tests and usage docs
+## [2026-12-18] docs | Added OpenCode brassctl skill (.opencode/skills/brassctl/SKILL.md) and wiki summary page
+## [2026-12-18] plan | Added workflow run cancellation (A5.5) plan before Web UI: active-run registry, operator cancel/cancel-all API, sandbox/approval cleanup, brassctl runs commands, audit and streaming-safe termination
+## [2026-12-18] implementation | Added text_json tool-call protocol for agents (execution.tool_protocol): prompt tool catalog, fenced/tagged JSON parsing, same authz/approval/audit path, streaming support, tests and workflow docs
