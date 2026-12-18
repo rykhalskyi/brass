@@ -37,6 +37,8 @@ class FakeRegistryStore:
         self.records: dict[tuple[RegistryKind, str], RegistryRecord] = {}
         self._history: dict[tuple[RegistryKind, str], list[RegistryRecord]] = defaultdict(list)
         self._seeds: set[str] = set()
+        self._write_lock = asyncio.Lock()
+        self.lock_entries = 0
 
     async def ensure_schema(self) -> None:
         return None
@@ -62,12 +64,14 @@ class FakeRegistryStore:
         if key in self.records:
             raise RegistryConflict(f"{record.kind.value} {record.id!r} already exists")
         now = utcnow()
+        history = self._history.get(key, [])
+        next_version = max((item.version for item in history), default=0) + 1
         created = RegistryRecord(
             kind=record.kind,
             id=record.id,
             spec=copy.deepcopy(record.spec),
             enabled=record.enabled,
-            version=1,
+            version=next_version,
             source=record.source,
             updated_by=record.updated_by,
             created_at=now,
@@ -123,8 +127,38 @@ class FakeRegistryStore:
             updated_by=updated_by,
         )
 
-    async def delete(self, kind: RegistryKind, record_id: str) -> bool:
-        return self.records.pop((kind, record_id), None) is not None
+    async def delete(
+        self,
+        kind: RegistryKind,
+        record_id: str,
+        *,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> bool:
+        key = (kind, record_id)
+        current = self.records.pop(key, None)
+        if current is None:
+            return False
+        tombstone = RegistryRecord(
+            kind=current.kind,
+            id=current.id,
+            spec=copy.deepcopy(current.spec),
+            enabled=current.enabled,
+            version=current.version + 1,
+            source=source,
+            updated_by=updated_by,
+            created_at=current.created_at,
+            updated_at=utcnow(),
+            deleted=True,
+        )
+        self._history[key].append(tombstone)
+        return True
+
+    @asynccontextmanager
+    async def write_lock(self):
+        self.lock_entries += 1
+        async with self._write_lock:
+            yield
 
     async def history(self, kind: RegistryKind, record_id: str) -> list[RegistryRecord]:
         return list(self._history.get((kind, record_id), []))
@@ -596,7 +630,14 @@ async def test_registry_manager_load_records_last_error_and_restores_on_install_
                 spec=broken_spec,
                 source="test",
                 updated_by="test",
-            )
+            ),
+            RegistryRecord(
+                kind=RegistryKind.SANDBOX_PROFILE,
+                id="default",
+                spec={"image": "sandbox:test"},
+                source="test",
+                updated_by="test",
+            ),
         ]
     )
     manager = RegistryManager(

@@ -59,7 +59,7 @@ seed/export/GitOps.
   see [`../plans/phase-4-knowledge-tools.md`](../plans/phase-4-knowledge-tools.md));
   admin RBAC foundation is implemented (Phase 5 / A1, see
   [`../plans/admin-control-plane-rbac.md`](../plans/admin-control-plane-rbac.md));
-  Admin API endpoints (§2.2/§3) are still planned.
+  Admin API read/write endpoints (§2.2/§3) are implemented (A3/A4).
 
 ### 2.2 Control plane (admin/operator)
 - **Authentication**: admin clients present a bearer token (later OIDC).
@@ -176,7 +176,7 @@ This is the *scope* of operations (the content behind the auth gate):
   *Acceptance:* authenticated viewers can inspect; others 401/403.
 - **A4 — Admin API (write).** Agents/workflows/MCP/skills/sandbox profiles
   and extended configs create/edit/enable/disable/delete with
-  validate → resolve → persist → reload/apply → audit. *Status:* planned
+  validate → resolve → persist → reload/apply → audit. *Status:* implemented
   ([`../plans/admin-api-write.md`](../plans/admin-api-write.md)).
   *Acceptance:* invalid refs fail closed with no store/live change; changes
   versioned (including delete tombstones) and audited; agent apply updates

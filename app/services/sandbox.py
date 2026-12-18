@@ -191,6 +191,29 @@ class SandboxConfig(BaseModel):
         return profile
 
 
+SANDBOX_GLOBAL_FIELDS = (
+    "backend",
+    "allow_local_backend",
+    "manage_network_policy",
+    "namespace",
+    "runner_port",
+    "startup_timeout_seconds",
+    "default_profile",
+    "allowed_secrets",
+)
+
+
+def sandbox_global_spec(config: SandboxConfig) -> dict[str, Any]:
+    return {field: getattr(config, field) for field in SANDBOX_GLOBAL_FIELDS}
+
+
+def parse_sandbox_settings(spec: dict[str, Any]) -> SandboxConfig:
+    data = SandboxConfig().model_dump()
+    data.update(spec)
+    data["profiles"] = {}
+    return SandboxConfig.model_validate(data)
+
+
 @dataclass(frozen=True)
 class RawExecResult:
     exit_code: int

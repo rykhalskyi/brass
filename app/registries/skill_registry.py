@@ -7,7 +7,7 @@ them by id via ``resources.skills``. The body is loaded once at registry build.
 
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from ._loader import entry_fields, load_mapping
 
@@ -18,8 +18,28 @@ class Skill(BaseModel):
     description: str = ""
     enabled: bool = True
     version: int = 1
-    file: str
+    file: str = ""
     body: str = ""
+
+
+class SkillWrite(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    enabled: bool = True
+    version: int = 1
+    body: str
+    file: str = ""
+
+    @field_validator("body")
+    @classmethod
+    def _validate_body(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("skill body must not be empty")
+        return value
+
+    def to_record_spec(self) -> dict:
+        return Skill(**self.model_dump()).model_dump(mode="json")
 
 
 class SkillRegistry:
