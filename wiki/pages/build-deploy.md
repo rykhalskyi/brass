@@ -294,6 +294,8 @@ registry store (`REGISTRY_BACKEND=postgres`, returning `503`
 - `GET /api/mcp`, `GET /api/mcp/{id}`
 - `GET /api/skills`, `GET /api/skills/{id}`
 - `GET /api/sandbox-profiles`, `GET /api/sandbox-profiles/{id}`
+- `GET /api/prompts`, `GET /api/prompts/{id}`,
+  `GET /api/model-aliases`, `GET /api/model-aliases/{id}`
 - `GET /api/registries` — per-kind `total` / `enabled` counts across all
   `RegistryKind` values
 - `GET /api/registries/{kind}` — stored records for any core or extended
@@ -385,3 +387,64 @@ Validation and apply contract:
   `internal_error` (generic); auth/RBAC keep the 401/403 shapes. `admin_action`
   audit events record actor/role/resource/method/path and a sanitized reason,
   never request bodies, tokens or secrets.
+
+## brassctl CLI (Phase 5 / A5)
+
+`brassctl` (and the `brass` alias) is a thin Python console script over the
+Admin API with offline Pydantic/reference validation. Install the repo (and
+optional OS keyring support):
+
+```bash
+uv sync --extra brassctl
+uv run brassctl --help
+```
+
+Configure endpoint + credentials once:
+
+```bash
+brassctl config set-endpoint https://brass.lan.otakeessen.com
+brassctl config login                # stores token in OS keyring / Secret Service
+brassctl config show                 # prints endpoint + token source (redacted)
+```
+
+Credential resolution order: `BRASS_ADMIN_TOKEN` (or `--token-env NAME`) >
+OS keyring (`keyring` package or `secret-tool`) > `0600` config-file fallback
+at `$XDG_CONFIG_HOME/brassctl/config.toml` (or `~/.config/brassctl/config.toml`).
+Tokens are never accepted as value flags or printed. For CI:
+
+```bash
+export BRASS_API_URL="https://brass.lan.otakeessen.com"
+export BRASS_ADMIN_TOKEN="<operator-or-admin-token>"
+brassctl status --output json
+```
+
+Common operations:
+
+```bash
+# reads (viewer)
+brassctl agents list --output json
+brassctl agents get general_assistant
+brassctl registry list
+
+# offline validation / upsert (admin)
+brassctl agents validate -f my-agent.yaml --config-dir ./config
+brassctl agents apply -f my-agent.yaml
+brassctl prompts apply -f prompt.yaml
+brassctl config security-policy get --output json > policy.json
+brassctl config security-policy apply -f policy.json
+
+# toggles/reload (operator), delete (admin)
+brassctl agents disable my-agent
+brassctl reload
+brassctl agents delete my-agent --yes
+```
+
+Global flags: `--output table|json`, `--endpoint URL`, `--token-env NAME`,
+`--insecure` (opt-in TLS verification off), `--timeout SECONDS`, `--version`.
+Exit codes: `0` success; `1` input/offline validation or API domain failure
+(`400`/`404`/`409`/`422`, including `409 reload_failed` flags); `2` auth/RBAC
+(`401`/`403`); `3` transport/server failure (`503`/`5xx`/connection). Offline
+`validate --config-dir DIR` checks cross-references/default-profile rules
+against the YAML config snapshot without contacting a server; the API always
+re-validates and remains the only writer. See
+[brassctl](brassctl.md) for examples.

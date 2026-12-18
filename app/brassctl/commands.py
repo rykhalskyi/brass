@@ -1,0 +1,410 @@
+"""Command handlers and output formatting for brassctl."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from ..persistence.registry import RegistryKind
+from ..services.registry_validation import valid_id
+from .client import ApiError, BrassClient
+from .config import (
+    ConfigError,
+    delete_token,
+    load_config,
+    read_login_token,
+    resolve_endpoint,
+    resolve_token,
+    set_endpoint,
+    store_token,
+    token_source_for_display,
+)
+from .validate import ValidatedDocument, validate_files
+
+ENTITY_KINDS: dict[str, RegistryKind] = {
+    "agents": RegistryKind.AGENT,
+    "workflows": RegistryKind.WORKFLOW,
+    "mcp": RegistryKind.MCP,
+    "skills": RegistryKind.SKILL,
+    "sandbox-profiles": RegistryKind.SANDBOX_PROFILE,
+    "prompts": RegistryKind.PROMPT,
+    "model-aliases": RegistryKind.MODEL_ALIAS,
+}
+RESOURCE_PATHS: dict[RegistryKind, str] = {
+    RegistryKind.AGENT: "/api/agents",
+    RegistryKind.WORKFLOW: "/api/workflows",
+    RegistryKind.MCP: "/api/mcp",
+    RegistryKind.SKILL: "/api/skills",
+    RegistryKind.SANDBOX_PROFILE: "/api/sandbox-profiles",
+    RegistryKind.PROMPT: "/api/prompts",
+    RegistryKind.MODEL_ALIAS: "/api/model-aliases",
+}
+FIXED_CONFIG_GROUPS: dict[str, RegistryKind] = {
+    "security-policy": RegistryKind.SECURITY_POLICY,
+    "routing-settings": RegistryKind.ROUTING_SETTINGS,
+    "sandbox-settings": RegistryKind.SANDBOX_SETTINGS,
+}
+FIXED_CONFIG_PATHS: dict[RegistryKind, str] = {
+    RegistryKind.SECURITY_POLICY: "/api/config/security-policy",
+    RegistryKind.ROUTING_SETTINGS: "/api/config/routing-settings",
+    RegistryKind.SANDBOX_SETTINGS: "/api/config/sandbox-settings",
+}
+
+
+class CommandError(Exception):
+    """User-facing CLI command error (exit code 1)."""
+
+
+def _emit_json(data: Any) -> None:
+    print(json.dumps(data, indent=2, sort_keys=True))
+
+
+def _emit_table(headers: list[str], rows: list[list[str]]) -> None:
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        if rows
+        else len(headers[index])
+        for index in range(len(headers))
+    ]
+    header_line = "  ".join(header.ljust(widths[index]) for index, header in enumerate(headers))
+    print(header_line.rstrip())
+    for row in rows:
+        print("  ".join(value.ljust(widths[index]) for index, value in enumerate(row)).rstrip())
+
+
+def _emit_record(record: dict[str, Any], output: str) -> None:
+    if output == "json":
+        _emit_json(record)
+        return
+    for key in (
+        "kind",
+        "id",
+        "enabled",
+        "version",
+        "source",
+        "updated_by",
+        "updated_at",
+    ):
+        if key in record:
+            print(f"{key}: {record[key]}")
+
+
+def _client(args: Any) -> BrassClient:
+    endpoint = resolve_endpoint(getattr(args, "endpoint", None))
+    token, _source = resolve_token(endpoint, getattr(args, "token_env", None))
+    if not token:
+        raise ConfigError(
+            "no admin token configured; set BRASS_ADMIN_TOKEN or run "
+            "`brassctl config login`"
+        )
+    return BrassClient(
+        endpoint,
+        token,
+        timeout=float(getattr(args, "timeout", 30.0)),
+        verify=not bool(getattr(args, "insecure", False)),
+    )
+
+
+def _enabled_filter(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    return value == "true"
+
+
+def _validate_docs(
+    kind: RegistryKind,
+    files: list[str],
+    *,
+    config_dir: Path | None,
+    output: str,
+) -> list[ValidatedDocument]:
+    documents = validate_files(
+        kind,
+        [Path(item) for item in files],
+        config_dir=config_dir,
+    )
+    if output == "json":
+        _emit_json(
+            {
+                "valid": True,
+                "items": [{"kind": doc.kind.value, "id": doc.id} for doc in documents],
+            }
+        )
+    else:
+        for doc in documents:
+            print(f"valid: {doc.kind.value} {doc.id}")
+    return documents
+
+
+def _apply_document(
+    client: BrassClient,
+    kind: RegistryKind,
+    document: ValidatedDocument,
+    output: str,
+) -> None:
+    resource_path = RESOURCE_PATHS[kind]
+    try:
+        client.get_record(resource_path, document.id)
+        exists = True
+    except ApiError as exc:
+        if exc.status_code != 404:
+            raise
+        exists = False
+    payload = copy.deepcopy(document.raw_payload)
+    if kind is RegistryKind.SANDBOX_PROFILE and "id" not in payload:
+        payload["id"] = document.id
+    if exists:
+        record = client.update_record(resource_path, document.id, payload)
+    else:
+        record = client.create_record(resource_path, payload)
+    _emit_record(record, output)
+
+
+def cmd_entity(args: Any, kind: RegistryKind) -> None:
+    action = args.action
+    output = args.output
+    if action == "validate":
+        _validate_docs(
+            kind,
+            args.files,
+            config_dir=getattr(args, "config_dir", None),
+            output=output,
+        )
+        return
+    if action in {"get", "enable", "disable", "delete"} and not valid_id(args.id):
+        raise CommandError("id must be a valid slug")
+    documents: list[ValidatedDocument] = []
+    if action == "apply":
+        documents = validate_files(
+            kind,
+            [Path(args.file)],
+            config_dir=getattr(args, "config_dir", None),
+        )
+    with _client(args) as client:
+        resource_path = RESOURCE_PATHS[kind]
+        if action == "apply":
+            _apply_document(client, kind, documents[0], output)
+        elif action == "list":
+            response = client.list_records(
+                resource_path,
+                enabled=_enabled_filter(getattr(args, "enabled", None)),
+            )
+            if output == "json":
+                _emit_json(response)
+            else:
+                items = response.get("items", [])
+                rows = [
+                    [
+                        str(item.get("id", "")),
+                        str(item.get("enabled", "")),
+                        str(item.get("version", "")),
+                        str(item.get("updated_by", "")),
+                        str(item.get("updated_at", "")),
+                    ]
+                    for item in items
+                    if isinstance(item, dict)
+                ]
+                _emit_table(
+                    ["id", "enabled", "version", "updated_by", "updated_at"],
+                    rows,
+                )
+        elif action == "get":
+            _emit_record(client.get_record(resource_path, args.id), output)
+        elif action in {"enable", "disable"}:
+            _emit_record(
+                client.set_enabled(
+                    resource_path,
+                    args.id,
+                    enabled=action == "enable",
+                ),
+                output,
+            )
+        elif action == "delete":
+            if not args.yes:
+                if not sys.stdin.isatty():
+                    raise CommandError("refusing to delete without --yes in non-interactive mode")
+                answer = input(f"Delete {kind.value} {args.id}? [y/N] ").strip().lower()
+                if answer not in {"y", "yes"}:
+                    raise CommandError("delete cancelled")
+            response = client.delete_record(resource_path, args.id)
+            if output == "json":
+                _emit_json(response)
+            else:
+                print(f"deleted: {kind.value} {args.id}")
+        else:
+            raise CommandError(f"unknown action {action!r}")
+
+
+def cmd_fixed_config(args: Any, kind: RegistryKind) -> None:
+    action = args.action
+    output = args.output
+    if action == "validate":
+        _validate_docs(
+            kind,
+            args.files,
+            config_dir=getattr(args, "config_dir", None),
+            output=output,
+        )
+        return
+    documents: list[ValidatedDocument] = []
+    if action == "apply":
+        documents = validate_files(
+            kind,
+            [Path(args.file)],
+            config_dir=getattr(args, "config_dir", None),
+        )
+    with _client(args) as client:
+        if action == "get":
+            response = client.get_registry_records(kind.value)
+            items = response.get("items", [])
+            record = next(
+                (
+                    item
+                    for item in items
+                    if isinstance(item, dict) and item.get("id") == "default"
+                ),
+                None,
+            )
+            if record is None:
+                raise ApiError(
+                    404,
+                    error="not_found",
+                    detail=f"{kind.value} 'default' not found",
+                )
+            _emit_record(record, output)
+        elif action == "apply":
+            record = client.update_config(
+                FIXED_CONFIG_PATHS[kind],
+                documents[0].raw_payload,
+            )
+            _emit_record(record, output)
+        else:
+            raise CommandError(f"unknown action {action!r}")
+
+
+def cmd_registry_list(args: Any) -> None:
+    with _client(args) as client:
+        response = client.get_registries()
+    if args.output == "json":
+        _emit_json(response)
+        return
+    rows = [
+        [
+            str(item.get("kind", "")),
+            str(item.get("total", "")),
+            str(item.get("enabled", "")),
+        ]
+        for item in response.get("items", [])
+        if isinstance(item, dict)
+    ]
+    _emit_table(["kind", "total", "enabled"], rows)
+    if "backend" in response:
+        print(f"backend: {response['backend']}")
+
+
+def cmd_status(args: Any) -> None:
+    with _client(args) as client:
+        response = client.get_status()
+    if args.output == "json":
+        _emit_json(response)
+        return
+    for key in (
+        "status",
+        "version",
+        "registry_backend",
+        "registry_store",
+        "registry_loaded",
+        "last_reload_error",
+    ):
+        print(f"{key}: {response.get(key)}")
+    counts = response.get("counts")
+    if isinstance(counts, dict):
+        rows = [
+            [str(kind), str(value.get("total", "")), str(value.get("enabled", ""))]
+            for kind, value in sorted(counts.items())
+            if isinstance(value, dict)
+        ]
+        print()
+        _emit_table(["kind", "total", "enabled"], rows)
+
+
+def cmd_reload(args: Any) -> None:
+    with _client(args) as client:
+        response = client.reload()
+    if args.output == "json":
+        _emit_json(response)
+    else:
+        print("reloaded: true")
+
+
+def cmd_config_set_endpoint(args: Any) -> None:
+    path = set_endpoint(args.url)
+    if args.output == "json":
+        _emit_json({"endpoint": args.url.rstrip("/"), "config_path": str(path)})
+    else:
+        print(f"endpoint: {args.url.rstrip('/')}")
+        print(f"config: {path}")
+
+
+def cmd_config_login(args: Any) -> None:
+    endpoint = resolve_endpoint(getattr(args, "endpoint", None))
+    token = read_login_token(token_stdin=bool(args.token_stdin))
+    source, path = store_token(endpoint, token)
+    if args.output == "json":
+        _emit_json(
+            {
+                "endpoint": endpoint,
+                "token_source": source,
+                "config_path": str(path),
+            }
+        )
+    else:
+        print(f"endpoint: {endpoint}")
+        print(f"token source: {source}")
+        if source == "file":
+            print(
+                f"warning: keyring unavailable; stored token in {path} "
+                "(mode 0600)"
+            )
+
+
+def cmd_config_logout(args: Any) -> None:
+    endpoint = resolve_endpoint(getattr(args, "endpoint", None))
+    removed = delete_token(endpoint)
+    if args.output == "json":
+        _emit_json({"endpoint": endpoint, "removed": removed})
+    else:
+        print(f"token removed: {str(removed).lower()}")
+
+
+def cmd_config_show(args: Any) -> None:
+    cli_endpoint = getattr(args, "endpoint", None)
+    if cli_endpoint:
+        raw: Any = cli_endpoint
+        source = "cli"
+    else:
+        raw = os.environ.get("BRASS_API_URL")
+        if raw:
+            source = "env"
+        else:
+            raw = load_config().get("api_url")
+            if raw:
+                source = "file"
+            else:
+                source = "none"
+    endpoint = raw.rstrip("/") if isinstance(raw, str) and raw else None
+    token_source = token_source_for_display(endpoint, getattr(args, "token_env", None))
+    payload = {
+        "endpoint": endpoint,
+        "endpoint_source": source if endpoint else "none",
+        "token_source": token_source,
+    }
+    if args.output == "json":
+        _emit_json(payload)
+    else:
+        print(f"endpoint: {endpoint or '(not set)'} ({payload['endpoint_source']})")
+        print(f"token source: {token_source}")

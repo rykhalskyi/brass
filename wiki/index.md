@@ -9,6 +9,7 @@
 - [architecture-diagrams](pages/architecture-diagrams.md) — Mermaid diagrams — structural architecture, request interaction sequence, and hybrid routing flow.
 - [architecture](pages/architecture.md) — Consolidated architecture baseline — vision, design, routing, registries, and Phase 1 implementation status.
 - [as-built-architecture](pages/as-built-architecture.md) — As-built architecture — what the code actually wires today, distinct from the target design in architecture-diagrams.md.
+- [brassctl](pages/brassctl.md) — Planned brassctl CLI usage examples — configure endpoint/auth, list/get agents, validate and apply new or edited agents, toggle/delete, JSON output and troubleshooting.
 - [workflows-and-sandboxes](pages/workflows-and-sandboxes.md) — Practical guide to Brass multi-agent workflows and sandboxed code execution — workflow cards, sandbox lifecycle, tool calls, context handoffs, sandbox image building, and a bug-fix factory example.
 
 ## Specs
@@ -22,6 +23,7 @@
 - [plans/admin-registry-store](pages/plans/admin-registry-store.md) — Phase 5 / A2.1 core persistent registry store — PostgreSQL records + version history for agents, workflows, MCP servers, skills and sandbox profiles, YAML seeding, validated runtime loading and atomic reload with last-good retention.
 - [plans/approvals-implementation](pages/plans/approvals-implementation.md) — Implementation plan for durable approvals across Brass and homelab — PostgreSQL approval store, graph pause/resume, decision API, Open WebUI inline buttons as primary UX with configurable hosted-page fallback, and cluster rollout wiring.
 - [plans/brass-presentation](pages/plans/brass-presentation.md) — Plan for a 30-minute external-team presentation on Brass Section — thesis, slide outline, time budget, two demo storyboards, risks and next steps.
+- [plans/brassctl](pages/plans/brassctl.md) — Phase 5 / A5 brassctl implementation plan — Python console CLI reusing Brass Pydantic models for offline validation and calling the Admin API for authoritative remote operations, with safe credential resolution and CI-friendly output/exit codes.
 - [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A (rules + in-memory embedding nearest-card + simple stickiness) shipped 2026-12-11; Phase B (pgvector, Kev/Laya classifier, drift/hysteresis) moved to the post-Phase-4 deferred track (D-32).
 - [plans/llamacpp-embedding-deployment](pages/plans/llamacpp-embedding-deployment.md) — Deploy a dedicated llama.cpp embedding server (bge-m3) and expose it through LiteLLM as embedding-default for Brass routing.
 - [plans/phase-1-core-orchestration](pages/plans/phase-1-core-orchestration.md) — Concrete build plan for Phase 1 (MVP) — scaffold, deploy, first generic agent, testing.

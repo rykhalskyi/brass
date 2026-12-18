@@ -182,7 +182,8 @@ This is the *scope* of operations (the content behind the auth gate):
   versioned (including delete tombstones) and audited; agent apply updates
   embeddings/index; apply failures keep last-good and are explicit; changes
   take effect without image rebuild.
-- **A5 — `brassctl`.** Thin client + offline validate. *Acceptance:* apply/list/
+- **A5 — `brassctl`.** Thin client + offline validate. *Status:* implemented
+  ([`../plans/brassctl.md`](../plans/brassctl.md)). *Acceptance:* apply/list/
   enable/disable work against the API; CI validate passes/fails correctly.
 - **A6 — Web UI.** Forms over the API. *Acceptance:* no code upload path; all
   writes go through the authorized API.
