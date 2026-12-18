@@ -73,3 +73,8 @@ def admin_route(
         return endpoint
 
     return decorator
+
+
+from .admin_read import register_read_routes  # noqa: E402
+
+register_read_routes(router)

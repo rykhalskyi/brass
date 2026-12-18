@@ -281,3 +281,28 @@ from Open WebUI forwarded user headers. Configure them in a Secret as
 routes reject all requests. Repeat the same `principal_id`/`role` with a second
 token to rotate without downtime. See
 [admin-control-plane-rbac](plans/admin-control-plane-rbac.md).
+
+## Admin API read endpoints (Phase 5 / A3)
+
+All read endpoints require at least the `viewer` admin role
+(`Authorization: Bearer <admin-token>`) and read directly from the PostgreSQL
+registry store (`REGISTRY_BACKEND=postgres`, returning `503`
+`{"error":"registry_store_unavailable"}` in `yaml` mode except for status):
+
+- `GET /api/agents`, `GET /api/agents/{id}`
+- `GET /api/workflows`, `GET /api/workflows/{id}`
+- `GET /api/mcp`, `GET /api/mcp/{id}`
+- `GET /api/skills`, `GET /api/skills/{id}`
+- `GET /api/sandbox-profiles`, `GET /api/sandbox-profiles/{id}`
+- `GET /api/registries` — per-kind `total` / `enabled` counts across all
+  `RegistryKind` values
+- `GET /api/registries/{kind}` — stored records for any core or extended
+  `RegistryKind` (404 on unknown kind)
+- `GET /api/status` — service version, `registry_backend`, store/load status,
+  sanitized `last_reload_error`, and per-kind `counts` (works in both `postgres`
+  and `yaml` modes)
+
+List endpoints include disabled records by default and accept `?enabled=true|false`.
+For `mcp` and `sandbox_profile`, `env` map values are redacted to `"***"` for
+`viewer` and `operator` callers while `admin` callers receive the stored map.
+See [admin-api-read](plans/admin-api-read.md).

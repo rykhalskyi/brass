@@ -15,6 +15,8 @@
 - [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → Web UI, with a two-layer authorization model and API/CLI/UI scope.
 
 ## Plans
+- [plans/admin-api-read](pages/plans/admin-api-read.md) — Phase 5 / A3 Admin API read slice — viewer-authenticated inspection of agents, workflows, MCP servers, skills, sandbox profiles, registry summaries and status, backed by the persistent store and fail-closed RBAC.
+- [plans/admin-api-write](pages/plans/admin-api-write.md) — Phase 5 / A4 Admin API write slice — validated, versioned, audited CRUD/enable/disable/delete and reload for agents, workflows, MCP servers, skills, sandbox profiles and extended configs, applied to the live registry without image rebuilds.
 - [plans/admin-control-plane-rbac](pages/plans/admin-control-plane-rbac.md) — Phase 5 / A1 first step — dedicated control-plane admin principals, token→role config, RBAC dependencies, audit and fail-closed behavior, separate from end-user request auth.
 - [plans/admin-extended-config-store](pages/plans/admin-extended-config-store.md) — Phase 5 / A2.2 extended config store — PostgreSQL records + validation/seeding/reload for security/approval policy, local prompt definitions, model aliases, routing settings and sandbox global runtime settings.
 - [plans/admin-registry-store](pages/plans/admin-registry-store.md) — Phase 5 / A2.1 core persistent registry store — PostgreSQL records + version history for agents, workflows, MCP servers, skills and sandbox profiles, YAML seeding, validated runtime loading and atomic reload with last-good retention.
@@ -36,7 +38,9 @@
 ## Research
 - [research/agent-interface-and-single-agent-workflow](pages/research/agent-interface-and-single-agent-workflow.md) — Derived agent interface, single-agent orchestrator graph, hybrid sticky routing, and open decisions.
 - [research/agent-registration](pages/research/agent-registration.md) — How agents are added — manifest-first cards applied through one validated registry, with CLI/API/UI as surfaces and an MVP→UI roadmap.
+- [research/brass-section-web-ui](pages/research/brass-section-web-ui.md) — Feasibility analysis, Angular architecture, open-question answers, API/UX gaps, and phased roadmap for the Brass Section Web UI (Phase 5 / A6).
 - [research/brassctl-cli](pages/research/brassctl-cli.md) — brassctl CLI design — thin client over the Admin API with an offline validate mode, command surface and GitOps relationship.
+- [research/guardrails-architecture](pages/research/guardrails-architecture.md) — Analysis of Brass agent and workflow guardrails as built, identified gaps, best practices, and a proposed layered guardrail architecture.
 - [research/langfuse-evals](pages/research/langfuse-evals.md) — How to use Langfuse evaluations to test Brass Section agents — trace evals, dataset experiments, metrics per agent aspect.
 - [research/self-tuning-skills](pages/research/self-tuning-skills.md) — Self-tuning skills — registry of versioned skills plus an offline evaluate-and-rewrite tuner loop gated by Langfuse evals.
 - [research/serverless-agents](pages/research/serverless-agents.md) — Serverless container agents — Harbor + Knative/OpenFaaS on a Cilium cluster, sandboxing, gotchas, and the recommended phased plan.
