@@ -1,7 +1,7 @@
 ---
 created: 2026-11-27
 type: research
-status: proposed
+status: implemented
 summary: brassctl CLI design — thin client over the Admin API with an offline validate mode, command surface and GitOps relationship.
 ---
 
@@ -12,7 +12,9 @@ path (the registry behind the API) and many surfaces (CLI, UI, CI, curl).
 
 > Part of the ordered admin track — see
 > [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md)
-> (authn/authz → Admin API → brassctl → Web UI).
+> (authn/authz → Admin API → brassctl → Web UI). Implemented in
+> [`../plans/brassctl.md`](../plans/brassctl.md) with usage examples in
+> [`../brassctl.md`](../brassctl.md).
 
 **Name:** `brassctl` (kubectl/argocd convention), shipped with `brass` as a short
 alias/symlink.

@@ -52,6 +52,10 @@ CORE_KIND_ROUTES: tuple[tuple[str, RegistryKind], ...] = (
     ("/skills", RegistryKind.SKILL),
     ("/sandbox-profiles", RegistryKind.SANDBOX_PROFILE),
 )
+EXTENDED_ENTITY_ROUTES: tuple[tuple[str, RegistryKind], ...] = (
+    ("/prompts", RegistryKind.PROMPT),
+    ("/model-aliases", RegistryKind.MODEL_ALIAS),
+)
 
 
 def _registry_store(request: Request) -> RegistryStore | None:
@@ -136,7 +140,7 @@ def register_read_routes(router: AdminRouter) -> None:
     """Register all A3 read-only inspection routes on ``router``."""
     from .admin import admin_route
 
-    for path, kind in CORE_KIND_ROUTES:
+    for path, kind in (*CORE_KIND_ROUTES, *EXTENDED_ENTITY_ROUTES):
         _register_kind_read_routes(router, path, kind)
 
     @admin_route(

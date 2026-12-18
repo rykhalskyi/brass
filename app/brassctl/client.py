@@ -1,0 +1,218 @@
+"""HTTP client for the Brass Admin API."""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+from ..services.registry_validation import valid_id
+
+
+def _path_id(record_id: str) -> str:
+    if not valid_id(record_id):
+        raise ValueError("invalid record id")
+    return quote(record_id, safe="")
+
+
+class TransportError(Exception):
+    """Network/timeout/server transport failure."""
+
+
+class ApiError(Exception):
+    """Admin API domain/HTTP error using the shared JSON error envelope."""
+
+    def __init__(
+        self,
+        status_code: int,
+        *,
+        error: str,
+        detail: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(detail or error)
+        self.status_code = status_code
+        self.error = error
+        self.detail = detail
+        self.payload = payload or {
+            key: value
+            for key, value in (
+                ("error", error),
+                ("detail", detail),
+            )
+            if value is not None
+        }
+
+    def envelope(self) -> dict[str, Any]:
+        return dict(self.payload)
+
+
+class BrassClient:
+    def __init__(
+        self,
+        endpoint: str,
+        token: str | None,
+        *,
+        timeout: float = 30.0,
+        verify: bool = True,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        headers = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        self._client = httpx.Client(
+            base_url=endpoint.rstrip("/"),
+            headers=headers,
+            timeout=timeout,
+            verify=verify,
+            transport=transport,
+        )
+
+    def __enter__(self) -> BrassClient:
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._client.close()
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        try:
+            response = self._client.request(method, path, json=json, params=params)
+        except httpx.HTTPError as exc:
+            raise TransportError(f"{type(exc).__name__}: {exc}") from exc
+        if response.status_code >= 400:
+            payload: dict[str, Any] = {}
+            error = f"http_{response.status_code}"
+            detail: str | None = None
+            try:
+                decoded = response.json()
+            except ValueError:
+                decoded = None
+            if isinstance(decoded, dict):
+                payload = decoded
+                raw_error = decoded.get("error")
+                if isinstance(raw_error, str) and raw_error:
+                    error = raw_error
+                raw_detail = decoded.get("detail")
+                if isinstance(raw_detail, str):
+                    detail = raw_detail
+            else:
+                text = response.text.strip()
+                if text:
+                    detail = text[:300]
+            if response.status_code >= 500 and response.status_code != 503:
+                raise TransportError(
+                    detail or f"server returned HTTP {response.status_code}"
+                )
+            raise ApiError(
+                response.status_code,
+                error=error,
+                detail=detail,
+                payload=payload or None,
+            )
+        if not response.content:
+            return None
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise TransportError("server returned a malformed JSON response") from exc
+
+    def list_records(
+        self,
+        resource_path: str,
+        *,
+        enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        params = None
+        if enabled is not None:
+            params = {"enabled": "true" if enabled else "false"}
+        result = self._request("GET", resource_path, params=params)
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected list response")
+        return result
+
+    def get_record(self, resource_path: str, record_id: str) -> dict[str, Any]:
+        result = self._request("GET", f"{resource_path}/{_path_id(record_id)}")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected record response")
+        return result
+
+    def create_record(
+        self, resource_path: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        result = self._request("POST", resource_path, json=payload)
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected record response")
+        return result
+
+    def update_record(
+        self,
+        resource_path: str,
+        record_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        result = self._request(
+            "PUT", f"{resource_path}/{_path_id(record_id)}", json=payload
+        )
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected record response")
+        return result
+
+    def delete_record(self, resource_path: str, record_id: str) -> dict[str, Any]:
+        result = self._request("DELETE", f"{resource_path}/{_path_id(record_id)}")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected delete response")
+        return result
+
+    def set_enabled(
+        self,
+        resource_path: str,
+        record_id: str,
+        *,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        action = "enable" if enabled else "disable"
+        result = self._request("POST", f"{resource_path}/{_path_id(record_id)}/{action}")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected record response")
+        return result
+
+    def get_registries(self) -> dict[str, Any]:
+        result = self._request("GET", "/api/registries")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected registry response")
+        return result
+
+    def get_registry_records(self, kind: str) -> dict[str, Any]:
+        result = self._request("GET", f"/api/registries/{kind}")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected registry response")
+        return result
+
+    def get_status(self) -> dict[str, Any]:
+        result = self._request("GET", "/api/status")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected status response")
+        return result
+
+    def update_config(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        result = self._request("PUT", path, json=payload)
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected config response")
+        return result
+
+    def reload(self) -> dict[str, Any]:
+        result = self._request("POST", "/api/registry/reload")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected reload response")
+        return result
