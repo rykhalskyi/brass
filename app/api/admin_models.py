@@ -71,6 +71,14 @@ class AdminStatusResponse(BaseModel):
     counts: dict[str, RegistryKindCount] | None = None
 
 
+class DeletedResponse(BaseModel):
+    deleted: bool
+
+
+class ReloadResponse(BaseModel):
+    reloaded: bool
+
+
 class AdminApiError(Exception):
     """Domain error rendered with the shared Admin API JSON envelope."""
 
@@ -92,6 +100,34 @@ class AdminApiError(Exception):
 class AdminNotFoundError(AdminApiError):
     def __init__(self, detail: str) -> None:
         super().__init__(status_code=404, error="not_found", detail=detail)
+
+
+class AdminValidationError(AdminApiError):
+    def __init__(self, detail: str | None = None) -> None:
+        super().__init__(
+            status_code=422,
+            error="validation_failed",
+            detail=detail,
+        )
+
+
+class AdminConflictError(AdminApiError):
+    def __init__(self, detail: str | None = None) -> None:
+        super().__init__(
+            status_code=409,
+            error="conflict",
+            detail=detail,
+        )
+
+
+class AdminReloadFailedError(AdminApiError):
+    def __init__(self, *, persisted: bool, detail: str | None = None) -> None:
+        super().__init__(
+            status_code=409,
+            error="reload_failed",
+            detail=detail,
+            extra={"persisted": persisted, "applied": False},
+        )
 
 
 class AdminStoreUnavailableError(AdminApiError):

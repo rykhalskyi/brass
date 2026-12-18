@@ -1,11 +1,17 @@
 ---
 created: 2026-12-17
 type: plan
-status: proposed
+status: implemented
 summary: Phase 5 / A4 Admin API write slice — validated, versioned, audited CRUD/enable/disable/delete and reload for agents, workflows, MCP servers, skills, sandbox profiles and extended configs, applied to the live registry without image rebuilds.
 ---
 
 # Admin API write (Phase 5 / A4) — implementation plan
+
+Status: implemented 2026-12-18 — `RegistryAdminService` validation/persist/
+reload/audit pipeline (`app/services/registry_admin.py`), write routes and RBAC
+(`app/api/admin_write.py`), cross-process `write_lock()`, versioned delete
+tombstones, `SkillWrite`/optional `Skill.file`, candidate validation seam and
+fail-closed profile loading, tests and docs.
 
 Implements the A4 write slice from
 [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md) §3/§8 on
@@ -370,22 +376,22 @@ direct DB writers are out of scope.
 
 ## Acceptance — definition of done
 
-- [ ] Agents/workflows/MCP/skills/sandbox profiles can be created/edited/
+- [x] Agents/workflows/MCP/skills/sandbox profiles can be created/edited/
       deleted (admin) and enabled/disabled (operator), and
       `POST /api/registry/reload` works (operator), all with explicit RBAC;
       extended configs are writable through the M4 endpoints.
-- [ ] Writes follow the shared-lock validate → resolve → persist → reload/apply
+- [x] Writes follow the shared-lock validate → resolve → persist → reload/apply
       → audit path; validation failures fail closed with no store or live
       snapshot change (including disabled-record refs and sandbox default/last
       profile rules).
-- [ ] Reload failures are detected via `manager.last_error` under the shared
+- [x] Reload failures are detected via `manager.last_error` under the shared
       lock and return 409 with explicit `persisted`/`applied` flags; last-good
       live snapshot is retained.
-- [ ] Create/update/enable/disable/delete are versioned and attributed
+- [x] Create/update/enable/disable/delete are versioned and attributed
       (tombstone history for deletes), audited with no secrets/raw bodies, and
       use one sanitized error envelope shared with A3.
-- [ ] Omitted `enabled` is preserved on PUT; sandbox-profile enable/disable is
+- [x] Omitted `enabled` is preserved on PUT; sandbox-profile enable/disable is
       resolved; skill write shape matches the model; agent/workflow applies
       update live registries and trigger routing index rebuild.
-- [ ] JSON-only API with no file upload / arbitrary code path; store-unavailable
+- [x] JSON-only API with no file upload / arbitrary code path; store-unavailable
       deployments fail closed with 503; tests, ruff, mypy and wiki lint green.

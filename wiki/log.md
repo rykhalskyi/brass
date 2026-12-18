@@ -72,3 +72,4 @@
 ## [2026-12-17] build | Implemented Phase 5 / A3 Admin API read endpoints, schemas, shared error envelope, role-aware env redaction, status, tests and docs
 ## [2026-12-17] research | Added guardrails architecture analysis, gaps, and proposals (wiki/pages/research/guardrails-architecture.md)
 ## [2026-12-17] research | Added Angular-based Brass Section Web UI (A6) analysis, open-question answers, API gaps and roadmap (wiki/pages/research/brass-section-web-ui.md)
+## [2026-12-18] implementation | A4 Admin API write slice: shared-lock validate/persist/reload/audit service, core+extended CRUD/toggle/reload routes with RBAC, versioned delete tombstones, SkillWrite/optional Skill.file, candidate validation seam, fail-closed profile loading, tests and docs (367 passed, 5 skipped)

@@ -343,6 +343,7 @@ def build_core_snapshot(
     base_routing_settings: RoutingSettings | None = None,
     sandbox_overrides: dict[str, Any] | None = None,
     default_model: str | None = None,
+    require_profile_records: bool = False,
 ) -> CoreRegistrySnapshot:
     by_kind: dict[RegistryKind, list[RegistryRecord]] = {kind: [] for kind in RegistryKind}
     for record in records:
@@ -367,6 +368,8 @@ def build_core_snapshot(
             for record in profile_records
             if record.enabled
         }
+    elif require_profile_records:
+        raise ValueError("registry store has no sandbox_profile records")
     else:
         profiles = {
             name: profile.model_copy(deep=True)
@@ -573,10 +576,13 @@ class RegistryManager:
             raise RuntimeError("registry manager has not been loaded")
         return self._snapshot
 
-    async def _load_snapshot(self) -> CoreRegistrySnapshot:
-        records: list[RegistryRecord] = []
-        for kind in RegistryKind:
-            records.extend(await self._store.list_records(kind, include_disabled=True))
+    @property
+    def base_sandbox_config(self) -> SandboxConfig:
+        return self._base_sandbox_config
+
+    def build_candidate_snapshot(
+        self, records: Sequence[RegistryRecord]
+    ) -> CoreRegistrySnapshot:
         return build_core_snapshot(
             records,
             base_sandbox_config=self._base_sandbox_config,
@@ -588,7 +594,14 @@ class RegistryManager:
             base_routing_settings=self._base_routing_settings,
             sandbox_overrides=self._sandbox_overrides,
             default_model=self._default_model,
+            require_profile_records=True,
         )
+
+    async def _load_snapshot(self) -> CoreRegistrySnapshot:
+        records: list[RegistryRecord] = []
+        for kind in RegistryKind:
+            records.extend(await self._store.list_records(kind, include_disabled=True))
+        return self.build_candidate_snapshot(records)
 
     def _install(self, snapshot: CoreRegistrySnapshot) -> None:
         previous_sandbox_config = (

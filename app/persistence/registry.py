@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -11,9 +12,10 @@ from typing import Any, Protocol
 import psycopg
 from psycopg.types.json import Jsonb
 
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _SCHEMA_LOCK_KEY = 734632199
 _SEED_LOCK_KEY = 734632200
+_WRITE_LOCK_KEY = 734632201
 
 _COLUMNS = (
     "kind",
@@ -27,6 +29,7 @@ _COLUMNS = (
     "updated_at",
 )
 _SELECT_COLUMNS = ", ".join(_COLUMNS)
+_HISTORY_COLUMNS = (*_COLUMNS, "deleted")
 
 _SCHEMA_STATEMENTS = (
     """
@@ -53,8 +56,13 @@ _SCHEMA_STATEMENTS = (
         source text NOT NULL,
         updated_by text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now(),
+        deleted boolean NOT NULL DEFAULT false,
         PRIMARY KEY (kind, id, version)
     )
+    """,
+    """
+    ALTER TABLE brass_registry_record_versions
+        ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false
     """,
     """
     CREATE TABLE IF NOT EXISTS brass_registry_seed_state (
@@ -116,6 +124,7 @@ class RegistryRecord:
     updated_by: str = "system"
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
+    deleted: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,7 +168,16 @@ class RegistryStore(Protocol):
         updated_by: str = "system",
     ) -> RegistryRecord: ...
 
-    async def delete(self, kind: RegistryKind, record_id: str) -> bool: ...
+    async def delete(
+        self,
+        kind: RegistryKind,
+        record_id: str,
+        *,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> bool: ...
+
+    def write_lock(self) -> AbstractAsyncContextManager[None]: ...
 
     async def history(self, kind: RegistryKind, record_id: str) -> list[RegistryRecord]: ...
 
@@ -170,9 +188,9 @@ class RegistryStore(Protocol):
     async def seed_once(self, name: str, records: Sequence[RegistryRecord]) -> SeedResult: ...
 
 
-def _row_to_record(row: Any) -> RegistryRecord:
+def _row_to_record(row: Any, *, columns: tuple[str, ...] = _COLUMNS) -> RegistryRecord:
     if not isinstance(row, dict):
-        row = dict(zip(_COLUMNS, row, strict=True))
+        row = dict(zip(columns, row, strict=True))
     return RegistryRecord(
         kind=RegistryKind(row["kind"]),
         id=str(row["id"]),
@@ -183,16 +201,17 @@ def _row_to_record(row: Any) -> RegistryRecord:
         updated_by=str(row["updated_by"]),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        deleted=bool(row.get("deleted", False)),
     )
 
 
-def _insert_record(record: RegistryRecord, now: datetime) -> RegistryRecord:
+def _insert_record(record: RegistryRecord, now: datetime, *, version: int = 1) -> RegistryRecord:
     return RegistryRecord(
         kind=record.kind,
         id=record.id,
         spec=record.spec,
         enabled=record.enabled,
-        version=1,
+        version=version,
         source=record.source,
         updated_by=record.updated_by,
         created_at=now,
@@ -272,10 +291,18 @@ class PostgresRegistryStore:
 
     async def create(self, record: RegistryRecord) -> RegistryRecord:
         now = utcnow()
-        created = _insert_record(record, now)
         try:
             async with await self._connect() as conn:
                 async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT COALESCE(MAX(version), 0) "
+                        "FROM brass_registry_record_versions "
+                        "WHERE kind = %s AND id = %s",
+                        (record.kind.value, record.id),
+                    )
+                    row = await cur.fetchone()
+                    next_version = int(row[0]) + 1 if row else 1
+                    created = _insert_record(record, now, version=next_version)
                     await cur.execute(
                         f"""
                         INSERT INTO brass_registry_records ({_SELECT_COLUMNS})
@@ -297,7 +324,7 @@ class PostgresRegistryStore:
                 await conn.commit()
         except psycopg.errors.UniqueViolation as exc:
             raise RegistryConflict(
-                f"{created.kind.value} {created.id!r} already exists"
+                f"{record.kind.value} {record.id!r} already exists"
             ) from exc
         return created
 
@@ -373,16 +400,46 @@ class PostgresRegistryStore:
             updated_by=updated_by,
         )
 
-    async def delete(self, kind: RegistryKind, record_id: str) -> bool:
+    async def delete(
+        self,
+        kind: RegistryKind,
+        record_id: str,
+        *,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> bool:
+        now = utcnow()
         async with await self._connect() as conn:
             async with conn.cursor() as cur:
+                await cur.execute(
+                    f"SELECT {_SELECT_COLUMNS} FROM brass_registry_records "
+                    "WHERE kind = %s AND id = %s FOR UPDATE",
+                    (kind.value, record_id),
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    await conn.commit()
+                    return False
+                current = _row_to_record(row)
+                tombstone = RegistryRecord(
+                    kind=kind,
+                    id=record_id,
+                    spec=current.spec,
+                    enabled=current.enabled,
+                    version=current.version + 1,
+                    source=source,
+                    updated_by=updated_by,
+                    created_at=current.created_at,
+                    updated_at=now,
+                    deleted=True,
+                )
+                await self._insert_version(cur, tombstone, tombstone.version)
                 await cur.execute(
                     "DELETE FROM brass_registry_records WHERE kind = %s AND id = %s",
                     (kind.value, record_id),
                 )
-                deleted = cur.rowcount > 0
             await conn.commit()
-        return deleted
+        return True
 
     async def history(self, kind: RegistryKind, record_id: str) -> list[RegistryRecord]:
         async with await self._connect() as conn:
@@ -390,7 +447,7 @@ class PostgresRegistryStore:
                 await cur.execute(
                     """
                     SELECT kind, id, spec, enabled, version, source, updated_by,
-                           created_at, created_at
+                           created_at, created_at, deleted
                     FROM brass_registry_record_versions
                     WHERE kind = %s AND id = %s
                     ORDER BY version ASC
@@ -399,7 +456,20 @@ class PostgresRegistryStore:
                 )
                 rows = await cur.fetchall()
             await conn.commit()
-        return [_row_to_record(row) for row in rows]
+        return [_row_to_record(row, columns=_HISTORY_COLUMNS) for row in rows]
+
+    @asynccontextmanager
+    async def write_lock(self) -> AsyncIterator[None]:
+        async with await psycopg.AsyncConnection.connect(
+            self._require_url(), autocommit=True
+        ) as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT pg_advisory_lock(%s)", (_WRITE_LOCK_KEY,))
+            try:
+                yield
+            finally:
+                async with conn.cursor() as cur:
+                    await cur.execute("SELECT pg_advisory_unlock(%s)", (_WRITE_LOCK_KEY,))
 
     async def _insert_version(
         self, cur: psycopg.AsyncCursor, record: RegistryRecord, version: int
@@ -407,9 +477,9 @@ class PostgresRegistryStore:
         await cur.execute(
             """
             INSERT INTO brass_registry_record_versions
-                (kind, id, version, spec, enabled, source, updated_by, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (kind, id, version) DO NOTHING
+                (kind, id, version, spec, enabled, source, updated_by,
+                 created_at, deleted)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 record.kind.value,
@@ -420,6 +490,7 @@ class PostgresRegistryStore:
                 record.source,
                 record.updated_by,
                 record.updated_at,
+                record.deleted,
             ),
         )
 
@@ -429,7 +500,15 @@ class PostgresRegistryStore:
         inserted = 0
         skipped = 0
         for record in records:
-            candidate = _insert_record(record, now)
+            await cur.execute(
+                "SELECT COALESCE(MAX(version), 0) "
+                "FROM brass_registry_record_versions "
+                "WHERE kind = %s AND id = %s",
+                (record.kind.value, record.id),
+            )
+            row = await cur.fetchone()
+            next_version = int(row[0]) + 1 if row else 1
+            candidate = _insert_record(record, now, version=next_version)
             await cur.execute(
                 f"""
                 INSERT INTO brass_registry_records ({_SELECT_COLUMNS})
@@ -453,7 +532,7 @@ class PostgresRegistryStore:
             if row is None:
                 skipped += 1
                 continue
-            await self._insert_version(cur, candidate, 1)
+            await self._insert_version(cur, candidate, candidate.version)
             inserted += 1
         return inserted, skipped
 

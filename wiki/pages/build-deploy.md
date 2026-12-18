@@ -306,3 +306,82 @@ List endpoints include disabled records by default and accept `?enabled=true|fal
 For `mcp` and `sandbox_profile`, `env` map values are redacted to `"***"` for
 `viewer` and `operator` callers while `admin` callers receive the stored map.
 See [admin-api-read](plans/admin-api-read.md).
+
+## Admin API write endpoints (Phase 5 / A4)
+
+All write endpoints are JSON-only (no multipart/file/code upload, no YAML or
+direct DB writes) and require the PostgreSQL registry store
+(`REGISTRY_BACKEND=postgres`); in `yaml` mode or when the store is unavailable
+they return `503` `{"error":"registry_store_unavailable"}`.
+
+Roles (`Authorization: Bearer <admin-token>`):
+
+- `admin` — create/edit/delete records and edit fixed config records.
+- `operator` — `enable`/`disable` toggles and `POST /api/registry/reload`.
+- `viewer` — read-only (A3 endpoints).
+
+Core entity endpoints (list/detail reads are documented above):
+
+- `POST /api/agents`, `PUT|DELETE /api/agents/{id}`,
+  `POST /api/agents/{id}/enable|disable`
+- `POST /api/workflows`, `PUT|DELETE /api/workflows/{id}`,
+  `POST /api/workflows/{id}/enable|disable`
+- `POST /api/mcp`, `PUT|DELETE /api/mcp/{id}`,
+  `POST /api/mcp/{id}/enable|disable`
+- `POST /api/skills`, `PUT|DELETE /api/skills/{id}`,
+  `POST /api/skills/{id}/enable|disable`
+- `POST /api/sandbox-profiles`, `PUT|DELETE /api/sandbox-profiles/{id}`,
+  `POST /api/sandbox-profiles/{id}/enable|disable`
+- `POST /api/registry/reload`
+
+Extended config endpoints:
+
+- `PUT /api/config/security-policy`
+- `POST|PUT|DELETE /api/prompts`, `/api/prompts/{id}`,
+  `POST /api/prompts/{id}/enable|disable`
+- `POST|PUT|DELETE /api/model-aliases`, `/api/model-aliases/{id}`,
+  `POST /api/model-aliases/{id}/enable|disable`
+- `PUT /api/config/routing-settings`
+- `PUT /api/config/sandbox-settings`
+
+Conventions:
+
+- Requests use the entity JSON spec shape. Create requires `id`; update takes
+  `id` from the path and rejects a mismatched body `id` (`422`). Prompts and
+  model aliases follow the same CRUD/toggle rules; fixed-id config records
+  (`security_policy`, `routing_settings`, `sandbox_settings`, id `default`) are
+  edited in place and cannot be created/deleted.
+- The record `enabled` column is authoritative. Create defaults to `true` when
+  `enabled` is omitted; PUT preserves the existing column when `enabled` is
+  omitted and updates it only when explicitly supplied; enable/disable changes
+  only the column. Sandbox profiles have no `enabled` field and are toggled via
+  the record endpoints.
+- Skill API writes use inline `body` (non-empty) and optional metadata `file`;
+  no files are read from disk or uploaded.
+- Responses: `201` for created records, `200` for updates/toggles/delete
+  (`{"deleted": true}`) and reload (`{"reloaded": true}`). Records use the A3
+  `RegistryRecordView` schema (role-aware `env` redaction below `admin`).
+
+Validation and apply contract:
+
+- Every write is validated against the full candidate record set (including
+  disabled records): schema, cross-references, workflow graph/expressions, MCP
+  transport rules, sandbox profile defaults/allowed secrets, and delete
+  protection for referenced records and the default/last enabled profile.
+  Validation failures return `422` `{"error":"validation_failed"}` with safe
+  field-path/type details, change neither store nor live snapshot, and emit a
+  denied `admin_action` audit event.
+- Writes hold a cross-process PostgreSQL advisory write lock across validate →
+  persist → reload. Create/update/toggle/delete are versioned and attributed to
+  `admin:<principal_id>`; deletes write a tombstone history row.
+- If persistence succeeds but live reload fails (detected via exceptions or
+  `RegistryManager.last_error`), the API returns `409`
+  `{"error":"reload_failed","detail":"...","persisted":true,"applied":false}`
+  and keeps the last-good live snapshot. The persisted record remains
+  authoritative for the next successful reload. `/api/registry/reload` also
+  returns `409` on failure with `persisted: false`.
+- Other error codes: `404` `not_found`, `409` `conflict`, `422`
+  `validation_failed`, `503` `registry_store_unavailable`, `500`
+  `internal_error` (generic); auth/RBAC keep the 401/403 shapes. `admin_action`
+  audit events record actor/role/resource/method/path and a sanitized reason,
+  never request bodies, tokens or secrets.
