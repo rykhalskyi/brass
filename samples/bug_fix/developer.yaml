@@ -1,0 +1,30 @@
+id: developer
+kind: generic
+name: Developer
+description: Clone a repository, implement a bug fix, push a branch and open a pull
+  request.
+enabled: true
+activation:
+  description: Implement a bug fix in a repository and open a pull request.
+  keywords:
+  - developer
+  - implement
+  - bug fix
+  intent_categories:
+  - development
+  priority: 15
+prompt:
+  provider: langfuse
+  name: developer-prompt
+  label: production
+model:
+  provider: litellm
+  name: llama3.2-3b-cpp
+  context_tokens: 8192
+  max_output_tokens: 1000
+execution:
+  max_iterations: 100
+  timeout_seconds: 900
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json
