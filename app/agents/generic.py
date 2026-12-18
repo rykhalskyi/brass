@@ -148,41 +148,63 @@ _TEXT_TOOL_BLOCK = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 _TEXT_TOOL_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 
 
+class _TextToolParseError(ValueError):
+    """A response clearly attempted a text tool call but was malformed."""
+
+
 def _parse_text_tool_call(content: str, *, step: int) -> Any | None:
     """Parse one tool call from model text without llama.cpp tool parsing.
 
     Accepts the prompted ``<tool_call>...</tool_call>`` form, a fenced JSON
-    block (qwen2.5-coder emits this naturally), or a bare JSON object.
+    block (qwen2.5-coder emits this naturally), or a bare JSON object. Returns
+    ``None`` only when the content does not look like a tool call; a malformed
+    attempt raises ``_TextToolParseError`` so the loop can return a tool error
+    to the model instead of treating it as the final answer.
     """
-    candidates: list[str] = []
-    candidates.extend(match.group(1).strip() for match in _TEXT_TOOL_BLOCK.finditer(content))
-    candidates.extend(match.group(1).strip() for match in _TEXT_TOOL_FENCE.finditer(content))
+    candidates: list[tuple[str, bool]] = [
+        (match.group(1).strip(), True) for match in _TEXT_TOOL_BLOCK.finditer(content)
+    ]
+    for match in _TEXT_TOOL_FENCE.finditer(content):
+        candidate = match.group(1).strip()
+        if candidate.startswith("{") and '"name"' in candidate:
+            candidates.append((candidate, True))
     stripped = content.strip()
-    if stripped:
-        candidates.append(stripped)
-    for candidate in candidates:
+    if stripped.startswith("{") and '"name"' in stripped:
+        candidates.append((stripped, True))
+    for candidate, explicit in candidates:
         try:
             payload = json.loads(candidate)
-        except (json.JSONDecodeError, TypeError, ValueError):
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            if explicit:
+                raise _TextToolParseError(f"invalid JSON in tool call: {exc}") from exc
             continue
         if not isinstance(payload, dict):
+            if explicit:
+                raise _TextToolParseError("tool call must be a JSON object")
             continue
         name = payload.get("name")
         if not isinstance(name, str) or not name.strip():
-            continue
+            raise _TextToolParseError("tool call must include a non-empty string name")
         arguments = payload.get("arguments", {})
         if isinstance(arguments, dict):
             raw_arguments = json.dumps(arguments, ensure_ascii=False)
         elif isinstance(arguments, str):
             raw_arguments = arguments
         else:
-            raw_arguments = json.dumps({})
+            raise _TextToolParseError("tool call arguments must be a JSON object")
         return SimpleNamespace(
             id=f"text-call-{step}",
             type="function",
             function=SimpleNamespace(name=name.strip(), arguments=raw_arguments),
         )
     return None
+
+
+def _text_tool_parse_error_message(exc: Exception) -> str:
+    return (
+        f"Tool error: invalid tool call: {str(exc)[:200]}. "
+        "Output exactly one valid <tool_call> JSON block with name and arguments."
+    )
 
 
 class GenericAgent:
@@ -420,14 +442,21 @@ class GenericAgent:
     def _tool_system_section(self, bindings: list[_ToolBinding]) -> str:
         servers: set[str] = set()
         names: list[str] = []
+        text_tools = self._uses_text_tools()
         for binding in bindings:
             server_id = binding.server.id if binding.server is not None else binding.server_id
             if server_id is not None:
                 servers.add(server_id)
+            if text_tools or server_id is not None:
                 names.append(binding.name)
         if not names:
             return ""
-        if self._uses_text_tools():
+        if text_tools:
+            heading = (
+                f"Servers: {', '.join(sorted(servers))}. Available tools:"
+                if servers
+                else "Available tools:"
+            )
             lines = [
                 "## Tools",
                 "Use the text tool-call protocol. To call a tool, output exactly one block "
@@ -438,7 +467,7 @@ class GenericAgent:
                 "Use the exact tool names and argument schemas below. Do not invent tool "
                 "names. Call at most one tool per response and wait for its result before "
                 "the next call.",
-                f"Servers: {', '.join(sorted(servers))}. Available tools:",
+                heading,
             ]
             for binding in bindings:
                 schema = json.dumps(
@@ -765,7 +794,19 @@ class GenericAgent:
             message = response.choices[0].message
             if text_protocol:
                 content = message.content or ""
-                parsed_call = _parse_text_tool_call(content, step=step)
+                try:
+                    parsed_call = _parse_text_tool_call(content, step=step)
+                except _TextToolParseError as exc:
+                    emit_event(
+                        "tool_call_parse_failed",
+                        agent_id=self.card.id,
+                        reason=str(exc)[:200],
+                    )
+                    chat_messages.append({"role": "assistant", "content": content})
+                    chat_messages.append(
+                        {"role": "user", "content": _text_tool_parse_error_message(exc)}
+                    )
+                    continue
                 if parsed_call is None:
                     return content, "ok"
                 tool_calls = [parsed_call]
@@ -1150,13 +1191,14 @@ class GenericAgent:
     async def astream_chunks(self, messages: list[dict[str, Any]]):
         """Yield raw OpenAI chunks (SSE, D-14).
 
-        The plain path forwards upstream chunks unchanged. The tool path streams
-        assistant content tokens as they arrive, then emits a stop frame and
-        usage. Tool-call turns are buffered for history, but any content the
-        model emits before deciding to call a tool has already been streamed;
-        the prompt asks the model to call tools without narrating. Nothing is
-        emitted before the first upstream call, so an early failure still yields
-        a 502.
+        The plain path forwards upstream chunks unchanged. The native tool path
+        streams assistant content tokens as they arrive, then emits a stop frame
+        and usage; tool-call turns are buffered for history, but any content the
+        model emits before deciding to call a tool has already been streamed.
+        The ``text_json`` path buffers each turn because the full response is
+        needed to distinguish a tool-call block from final prose, then emits a
+        final answer as a single content chunk. Nothing is emitted before the
+        first upstream call, so an early failure still yields a 502.
         """
         self._citations_requested = citations_requested(messages)
         self._reset_citations()
@@ -1230,7 +1272,20 @@ class GenericAgent:
                     ):
                         content_parts.append(content)
                     raw_content = "".join(content_parts)
-                    parsed_call = _parse_text_tool_call(raw_content, step=step)
+                    _merge_usage(usage, sink.get("usage"))
+                    try:
+                        parsed_call = _parse_text_tool_call(raw_content, step=step)
+                    except _TextToolParseError as exc:
+                        emit_event(
+                            "tool_call_parse_failed",
+                            agent_id=self.card.id,
+                            reason=str(exc)[:200],
+                        )
+                        chat_messages.append({"role": "assistant", "content": raw_content})
+                        chat_messages.append(
+                            {"role": "user", "content": _text_tool_parse_error_message(exc)}
+                        )
+                        continue
                     if parsed_call is None:
                         if raw_content:
                             output_parts.append(raw_content)
@@ -1239,7 +1294,6 @@ class GenericAgent:
                         if footer:
                             output_parts.append(footer)
                             yield _content_chunk(self.card, footer)
-                        _merge_usage(usage, sink.get("usage"))
                         generation_span.update(
                             output="".join(output_parts),
                             usage_details=_usage_details(usage),
@@ -1289,7 +1343,8 @@ class GenericAgent:
                             ),
                         )
                     )
-                _merge_usage(usage, sink.get("usage"))
+                if not text_protocol:
+                    _merge_usage(usage, sink.get("usage"))
                 for tool_call in tool_calls:
                     self._approval_cursor = self._build_agent_cursor(
                         mode="stream",

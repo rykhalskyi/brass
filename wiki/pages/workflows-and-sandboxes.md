@@ -394,6 +394,9 @@ and JSON schemas into the system prompt, and parses one
 JSON) from the model's text content. Tool execution still goes through the same
 authorization, approval, audit and sandbox paths; malformed or unknown calls
 are returned to the model as tool errors instead of failing the provider call.
+In streaming mode, `text_json` buffers each turn before deciding whether it is
+a tool call, so final answers are emitted as a single content chunk rather than
+token-streamed.
 
 ## Credentials, bot identity and merge safety
 
