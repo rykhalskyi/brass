@@ -62,6 +62,19 @@ def _user_from_config(config: RunnableConfig | None) -> UserContext:
     return UserContext.from_dict(configurable.get("user"))
 
 
+def _notify_sandbox(config: RunnableConfig | None, sandbox_id: str | None) -> None:
+    if not sandbox_id:
+        return
+    configurable = (config or {}).get("configurable") or {}
+    callback = configurable.get("sandbox_callback")
+    if not callable(callback):
+        return
+    try:
+        callback(sandbox_id)
+    except Exception:
+        logger.debug("sandbox callback failed", exc_info=True)
+
+
 def _route_dict(decision: RoutingDecision) -> dict[str, Any]:
     return asdict(decision)
 
@@ -615,6 +628,7 @@ def build_graph(
                         "citations": [],
                     }
                 sandbox_id = sandbox.id
+                _notify_sandbox(config, sandbox_id)
                 bundle = replace(bundle, sandbox=sandbox)
             agent_name = _display_name(card)
             try:
@@ -805,6 +819,7 @@ def build_graph(
                         "citations": [],
                     }
                 sandbox_id = sandbox.id
+                _notify_sandbox(config, sandbox_id)
             workflow_prior = prior.get("workflow")
             if not isinstance(workflow_prior, dict):
                 workflow_prior = {}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -79,12 +80,56 @@ def _failed_resume(record: ApprovalRecord) -> dict[str, Any]:
     }
 
 
+def _cancelled_resume(record: ApprovalRecord) -> dict[str, Any]:
+    return {
+        "status": "cancelled",
+        "final": "Run cancelled.",
+        "agent_id": record.agent_id,
+        "workflow_id": record.workflow_id,
+        "approval": None,
+        "approval_id": None,
+        "citations": [],
+    }
+
+
+def _run_manager(request: Request) -> Any:
+    return getattr(request.app.state, "run_manager", None)
+
+
+def _run_is_cancelled(request: Request, record: ApprovalRecord) -> bool:
+    manager = _run_manager(request)
+    if manager is None or not record.request_id:
+        return False
+    return bool(manager.is_cancelled(record.request_id))
+
+
+def _resume_cancel_requested(
+    manager: Any, request_id: str, token: object | None
+) -> bool:
+    if manager is None:
+        return False
+    record = manager.get(request_id)
+    return bool(
+        record is not None and record.cancel_requested and record.token is token
+    )
+
+
 async def resume_record(
-    graph: Any, record: ApprovalRecord
+    graph: Any,
+    record: ApprovalRecord,
+    *,
+    run_manager: Any = None,
 ) -> dict[str, Any] | None:
     continuation = record.continuation or {}
     if record.continuation_error:
         raise RuntimeError(record.continuation_error)
+    request_id = (
+        continuation.get("request_id")
+        or record.request_id
+        or f"resume-{record.id}"
+    )
+    if run_manager is not None and run_manager.is_cancelled(request_id):
+        return _result_summary(_cancelled_resume(record))
     if graph is None or not continuation:
         return None
     stored_user = UserContext.from_dict(continuation.get("user"))
@@ -94,11 +139,7 @@ async def resume_record(
         or record.id
     )
     state: dict[str, Any] = {
-        "request_id": (
-            continuation.get("request_id")
-            or record.request_id
-            or f"resume-{record.id}"
-        ),
+        "request_id": request_id,
         "conversation_id": conversation_id,
         "stream": False,
         "messages": continuation.get("messages")
@@ -107,13 +148,64 @@ async def resume_record(
         "explicit_workflow_id": continuation.get("explicit_workflow_id"),
         "approval_resume": continuation,
     }
-    config = {
+    config: dict[str, Any] = {
         "configurable": {
             "thread_id": thread_id_for(stored_user, conversation_id),
             "user": stored_user.to_dict(),
         }
     }
-    result = await graph.ainvoke(state, config=config)
+    run_token: object | None = None
+    result: dict[str, Any] = {}
+    status = "failed"
+    graph_task: asyncio.Task[Any] | None = None
+    try:
+        graph_task = asyncio.create_task(graph.ainvoke(state, config=config))
+        if run_manager is not None:
+            run_record = run_manager.start(
+                request_id,
+                conversation_id=conversation_id,
+                workflow_id=record.workflow_id or state.get("explicit_workflow_id"),
+                agent_id=record.agent_id or state.get("explicit_agent_id"),
+                actor=record.actor,
+                task=graph_task,
+            )
+            run_token = run_record.token
+            config["configurable"]["sandbox_callback"] = (
+                lambda sandbox_id: run_manager.update_sandbox(
+                    request_id, sandbox_id, token=run_token
+                )
+            )
+        try:
+            result = await graph_task
+        except asyncio.CancelledError:
+            if _resume_cancel_requested(run_manager, request_id, run_token):
+                status = "cancelled"
+                result = _cancelled_resume(record)
+            else:
+                graph_task.cancel()
+                raise
+        else:
+            status = result.get("status") or "ok"
+            if run_manager is not None:
+                run_manager.update_route(
+                    request_id,
+                    workflow_id=result.get("workflow_id"),
+                    agent_id=result.get("agent_id"),
+                    token=run_token,
+                )
+    except asyncio.CancelledError:
+        status = "cancelled"
+        if graph_task is not None and not graph_task.done():
+            graph_task.cancel()
+        raise
+    finally:
+        if run_manager is not None:
+            run_manager.finish(
+                request_id,
+                status,
+                approval_id=result.get("approval_id"),
+                token=run_token,
+            )
     return _result_summary(result)
 
 
@@ -127,8 +219,18 @@ async def _resume(
         logger.exception("failed to mark approval %s running", record.id)
     try:
         resumed = await resume_record(
-            getattr(request.app.state, "graph", None), record
+            getattr(request.app.state, "graph", None),
+            record,
+            run_manager=_run_manager(request),
         )
+    except asyncio.CancelledError:
+        try:
+            await store.update_resume(
+                record.id, status="cancelled", error="run cancelled"
+            )
+        except Exception:
+            logger.exception("failed to mark approval %s cancelled", record.id)
+        raise
     except Exception:
         logger.exception("approval resume failed for %s", record.id)
         try:
@@ -144,6 +246,14 @@ async def _resume(
         except Exception:
             logger.exception("failed to mark approval %s skipped", record.id)
         return None, "skipped", ""
+    if resumed.get("status") == "cancelled":
+        try:
+            await store.update_resume(
+                record.id, status="cancelled", error="run cancelled"
+            )
+        except Exception:
+            logger.exception("failed to mark approval %s cancelled", record.id)
+        return resumed, "cancelled", "run cancelled"
     if resumed.get("status") == "approval_conflict":
         try:
             await store.update_resume(
@@ -194,6 +304,8 @@ async def _decide(
     except ApprovalNotFound:
         return None, None, (404, "approval not found")
     except ApprovalExpired:
+        if _run_is_cancelled(request, record):
+            return None, None, (409, "run cancelled")
         return None, None, (409, "approval expired")
     except ApprovalConflict:
         return None, None, (409, "approval already decided")
@@ -299,6 +411,10 @@ async def decide_approval(
             approval_id=record.id,
         )
         return _error(403, "forbidden")
+    if record.status == "cancelled":
+        return _error(409, "approval cancelled")
+    if _run_is_cancelled(request, record):
+        return _error(409, "run cancelled")
     if record.status in ("approved", "denied"):
         expected = "approve" if record.status == "approved" else "deny"
         if body.decision != expected:
@@ -501,6 +617,12 @@ async def approval_form_decision(approval_id: str, request: Request):
     if decision not in ("approve", "deny"):
         return _page("Bad request", "<h1>Invalid decision</h1>", status_code=400)
     reason = (form.get("reason") or [""])[0].strip()[:500]
+    if record.status == "cancelled":
+        return _page(
+            "Brass approval", "<h1>Approval cancelled</h1>", status_code=409
+        )
+    if _run_is_cancelled(request, record):
+        return _page("Brass approval", "<h1>Run cancelled</h1>", status_code=409)
     if record.status in ("approved", "denied"):
         expected = "approve" if record.status == "approved" else "deny"
         if decision != expected:

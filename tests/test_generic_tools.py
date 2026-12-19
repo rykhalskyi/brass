@@ -1029,3 +1029,76 @@ async def test_text_json_injects_skill_tool_schema_without_mcp_servers():
     assert "<tool_call>" in system
     assert "brass__load_skill" in system
     assert '"enum": ["k8s-triage"]' in system
+
+
+@pytest.mark.asyncio
+async def test_agent_passes_max_output_tokens_as_max_tokens():
+    card = AgentCard(
+        id="general_assistant",
+        name="General",
+        model={"name": "fake-model", "max_output_tokens": 123},
+    )
+    bundle = ResourceBundle(
+        agent_id=card.id,
+        prompt="system",
+        model="fake-model",
+        mcp=[_server()],
+    )
+    agent = GenericAgent(card, _Client([_response(content="ok")]), bundle)
+
+    with patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])):
+        await agent.run([{"role": "user", "content": "ping"}])
+
+    assert agent._client.chat.completions.calls[0]["max_tokens"] == 123
+
+
+@pytest.mark.asyncio
+async def test_text_json_protocol_accepts_literal_newlines_in_arguments():
+    agent = _agent(
+        [
+            _response(
+                content=(
+                    '<tool_call>{"name": "ragatool__ping", '
+                    '"arguments": {"x": "line1\nline2"}}</tool_call>'
+                )
+            ),
+            _response(content="done"),
+        ],
+        tool_protocol="text_json",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("ok")),
+        ) as call,
+    ):
+        result = await agent.run([{"role": "user", "content": "ping"}])
+
+    assert result["output"] == "done"
+    call.assert_awaited_once_with(_server(), "ping", {"x": "line1\nline2"})
+
+
+@pytest.mark.asyncio
+async def test_context_compaction_preserves_task_and_elides_old_text_tool_result():
+    card = AgentCard(
+        id="local",
+        name="Local",
+        model={"name": "small", "context_tokens": 600, "max_output_tokens": 100},
+    )
+    bundle = ResourceBundle(agent_id="local", prompt="system", model="small")
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()))
+    agent = GenericAgent(card, client, bundle)
+    original = "ORIGINAL TASK " * 20
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": original},
+        {"role": "assistant", "content": '<tool_call>{"name":"sandbox__read_file"}</tool_call>'},
+        {"role": "user", "content": "Tool result for sandbox__read_file:\n" + "A" * 3000},
+        {"role": "user", "content": "Tool result for sandbox__read_file:\nLATEST"},
+    ]
+    fitted = agent._fit_context(messages)
+    assert fitted[1]["content"] == original
+    assert "elided" in fitted[3]["content"]
+    assert fitted[-1]["content"].endswith("LATEST")

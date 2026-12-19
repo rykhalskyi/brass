@@ -243,6 +243,8 @@ class DurableApprover:
         if existing is not None:
             if existing.status == "pending":
                 raise ApprovalPending(existing)
+            if existing.status == "cancelled":
+                return ApprovalDecision(allowed=False, reason="approval cancelled")
             if existing.status in ("approved", "denied"):
                 if existing.consumed_at is not None:
                     raise ApprovalConflict(existing.id)

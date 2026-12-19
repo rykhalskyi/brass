@@ -661,3 +661,69 @@ enabled: true
         updated_alias = json.loads(capsys.readouterr().out)
         assert updated_alias["version"] == 2
         assert updated_alias["spec"]["description"] == "Updated alias"
+
+
+def test_client_runs_list_cancel_and_cancel_all(tmp_path, monkeypatch, capsys):
+    _set_clean_env(monkeypatch, tmp_path)
+    run = {
+        "request_id": "req-1",
+        "conversation_id": "conv-1",
+        "workflow_id": "bug_fix",
+        "agent_id": "developer",
+        "actor": "user:alice",
+        "status": "running",
+        "sandbox_id": "sbx-1",
+        "approval_id": None,
+        "cancel_requested": False,
+        "started_at": "2026-12-19T00:00:00Z",
+        "updated_at": "2026-12-19T00:00:00Z",
+    }
+    cancel_payload = {"cancelled": 1, "request_ids": ["req-1"], "skipped": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/api/runs":
+            return httpx.Response(200, json={"items": [run], "total": 1})
+        if request.method == "POST" and path == "/api/runs/req-1/cancel":
+            return httpx.Response(200, json=cancel_payload)
+        if request.method == "POST" and path == "/api/runs/cancel-all":
+            return httpx.Response(200, json=cancel_payload)
+        return httpx.Response(404, json={"error": "not_found", "detail": path})
+
+    requests = _use_mock_client(monkeypatch, handler)
+
+    assert (
+        main(
+            [
+                "runs",
+                "list",
+                "--status",
+                "active",
+                "--workflow-id",
+                "bug_fix",
+                "--conversation-id",
+                "conv-1",
+                "--output",
+                "json",
+            ]
+        )
+        == 0
+    )
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["total"] == 1
+    assert requests[-1].url.params.get("status") == "active"
+    assert requests[-1].url.params.get("workflow_id") == "bug_fix"
+    assert requests[-1].url.params.get("conversation_id") == "conv-1"
+
+    assert main(["runs", "list"]) == 0
+    table = capsys.readouterr().out
+    assert "req-1" in table and "bug_fix" in table and "sbx-1" in table
+    assert "conv-1" in table and "approval_id" in table
+
+    assert main(["runs", "cancel", "req-1", "--output", "json"]) == 0
+    assert json.loads(capsys.readouterr().out) == cancel_payload
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert main(["runs", "cancel-all"]) == 1
+    assert "without --yes" in capsys.readouterr().err
+    assert main(["runs", "cancel-all", "--yes", "--output", "json"]) == 0
+    assert json.loads(capsys.readouterr().out) == cancel_payload
