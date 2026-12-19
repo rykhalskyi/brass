@@ -24,6 +24,7 @@ from .commands import (
     cmd_fixed_config,
     cmd_registry_list,
     cmd_reload,
+    cmd_runs,
     cmd_status,
 )
 from .config import ConfigError
@@ -166,6 +167,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _ = registry_list_parser
 
+    runs_group = subparsers.add_parser("runs", help="Inspect and cancel active runs")
+    runs_actions = runs_group.add_subparsers(dest="runs_action", required=True)
+    runs_list = runs_actions.add_parser(
+        "list", parents=[global_parent], help="List runs"
+    )
+    runs_list.add_argument("--status", default="active")
+    runs_list.add_argument("--workflow-id", default=None)
+    runs_list.add_argument("--conversation-id", default=None)
+    runs_cancel = runs_actions.add_parser(
+        "cancel", parents=[global_parent], help="Cancel one run by request id"
+    )
+    runs_cancel.add_argument("request_id")
+    runs_cancel_all = runs_actions.add_parser(
+        "cancel-all", parents=[global_parent], help="Cancel all active runs"
+    )
+    runs_cancel_all.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Skip confirmation prompt",
+    )
+
     subparsers.add_parser("status", parents=[global_parent], help="Show Brass status")
     subparsers.add_parser("reload", parents=[global_parent], help="Reload the registry")
     return parser
@@ -194,6 +217,8 @@ def _dispatch(args: argparse.Namespace) -> None:
         cmd_status(args)
     elif args.command == "reload":
         cmd_reload(args)
+    elif args.command == "runs":
+        cmd_runs(args)
     else:
         raise CommandError(f"unknown command {args.command!r}")
 

@@ -38,6 +38,7 @@ from .services.registry_runtime import (
     RegistryManager,
     seed_registry_store_from_yaml,
 )
+from .services.runs import RunManager
 from .services.sandbox import SandboxConfig, SandboxManager
 from .services.tracing import shutdown_tracing
 
@@ -188,6 +189,8 @@ async def lifespan(app: FastAPI):
     app.state.factory = factory
     app.state.sandbox_manager = sandbox_manager
     app.state.workflow_registry = workflow_manager
+    run_manager = RunManager(sandbox_manager, approval_store)
+    app.state.run_manager = run_manager
 
     router: Router | None = None
     embeddings: Embeddings | None = None
@@ -255,7 +258,10 @@ async def lifespan(app: FastAPI):
         try:
             yield
         finally:
-            await sandbox_manager.close_all()
+            try:
+                await run_manager.cancel_all(actor="system:shutdown")
+            finally:
+                await sandbox_manager.close_all()
             await client.close()
             shutdown_tracing()
 

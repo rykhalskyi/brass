@@ -76,7 +76,9 @@ def admin_route(
 
 
 from .admin_read import register_read_routes  # noqa: E402
+from .admin_runs import register_run_routes  # noqa: E402
 from .admin_write import register_write_routes  # noqa: E402
 
 register_read_routes(router)
 register_write_routes(router)
+register_run_routes(router)

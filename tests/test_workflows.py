@@ -1241,3 +1241,43 @@ async def test_workflow_citation_edge_cases_rewrite_result_ids():
     assert result["workflow_results"][0]["citations"][0]["id"] == "S1"
     assert result["workflow_results"][1]["citations"][0]["id"] == "S2"
     assert "Two [S2]." in result["final"]
+
+
+@pytest.mark.asyncio
+async def test_agent_run_reports_sandbox_id_via_callback():
+    from app.services.sandbox import SandboxConfig, SandboxManager
+
+    registry = AgentRegistry(
+        [
+            AgentCard(
+                id="developer",
+                name="Developer",
+                resources={"sandbox": "default"},
+            )
+        ]
+    )
+    factory = ScriptedFactory({"developer": "ok"})
+    sandbox_manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        registry,
+        factory,
+        sandbox_manager=sandbox_manager,
+    )
+    seen: list[str] = []
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-sbx-cb",
+            "conversation_id": "conv-sbx-cb",
+            "messages": [{"role": "user", "content": "go"}],
+            "explicit_agent_id": "developer",
+        },
+        config={
+            "configurable": {
+                "thread_id": "conv-sbx-cb",
+                "sandbox_callback": seen.append,
+            }
+        },
+    )
+    assert result["sandbox_id"]
+    assert seen == [result["sandbox_id"]]
+    assert sandbox_manager.get(result["sandbox_id"]) is None

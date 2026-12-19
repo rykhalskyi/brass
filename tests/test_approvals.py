@@ -37,6 +37,7 @@ from app.security.context import UserContext
 from app.security.policy import AccessRule, Authorizer, SecurityPolicy
 from app.services.mcp import McpTool, McpToolResult
 from app.services.redaction import sanitize_arguments
+from app.services.runs import RunManager
 
 
 class FakeApprovalStore:
@@ -119,7 +120,7 @@ class FakeApprovalStore:
             and record.workflow_id == workflow_id
             and record.node_id == node_id
             and record.call_id == call_id
-            and record.status in ("pending", "approved", "denied")
+            and record.status in ("pending", "approved", "denied", "cancelled")
             and (record.consumed_at is not None or record.expires_at > now)
         ]
         matches.sort(key=lambda item: item.created_at, reverse=True)
@@ -178,6 +179,37 @@ class FakeApprovalStore:
         record = self.records.get(approval_id)
         if record is not None and record.status == "pending":
             record.continuation = continuation
+
+    async def cancel_for_request(
+        self,
+        request_id,
+        *,
+        approval_id=None,
+        actor,
+        reason="",
+        now=None,
+    ):
+        now = now or utcnow()
+        cancelled = []
+        for record in self.records.values():
+            if (
+                record.consumed_at is None
+                and record.status in ("pending", "approved", "denied")
+                and (
+                    (request_id is not None and record.request_id == request_id)
+                    or (approval_id is not None and record.id == approval_id)
+                )
+            ):
+                record.status = "cancelled"
+                record.decided_by = actor
+                record.decided_at = now
+                record.reason = reason[:500]
+                record.consumed_at = now
+                record.continuation = {}
+                record.resume_status = "cancelled"
+                record.resume_error = reason[:500]
+                cancelled.append(record)
+        return cancelled
 
 
 def _record(
@@ -1700,3 +1732,119 @@ async def test_parallel_node_cancels_branch_tasks_on_outer_cancellation():
         await task
     await asyncio.sleep(0.05)
     assert state_flags["cancelled"] is True
+
+
+@pytest.mark.asyncio
+async def test_resume_record_tracks_run_in_run_manager():
+    from app.services.runs import RunManager
+
+    manager = RunManager()
+    record = _record(
+        continuation={
+            "request_id": "req-1",
+            "conversation_id": "conv-1",
+            "messages": [{"role": "user", "content": "run"}],
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+            "explicit_agent_id": "general_assistant",
+        }
+    )
+
+    resumed = await resume_record(
+        _RecordingGraph(), record, run_manager=manager
+    )
+
+    assert resumed is not None
+    assert resumed["status"] == "ok"
+    run = manager.get("req-1")
+    assert run is not None
+    assert run.status == "completed"
+    assert run.agent_id == "general_assistant"
+
+
+@pytest.mark.asyncio
+async def test_cancel_waiting_approval_prevents_stale_resume():
+    store = FakeApprovalStore()
+    manager = RunManager(None, store)
+    record = _record(
+        continuation={
+            "request_id": "req-1",
+            "conversation_id": "conv-1",
+            "messages": [{"role": "user", "content": "run"}],
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+            "explicit_agent_id": "general_assistant",
+        }
+    )
+    store.records[record.id] = record
+    manager.start("req-1", workflow_id="bug_fix")
+    manager.update_sandbox("req-1", "sbx-1")
+    manager.finish("req-1", "approval_required", approval_id=record.id)
+
+    outcome = await manager.cancel("req-1", actor="admin:bob")
+
+    assert outcome.cancelled == ["req-1"]
+    assert manager.is_cancelled("req-1") is True
+    assert record.status == "cancelled"
+    assert record.consumed_at is not None
+    assert record.resume_status == "cancelled"
+    graph = _RecordingGraph()
+    resumed = await resume_record(graph, record, run_manager=manager)
+    assert resumed is not None
+    assert resumed["status"] == "cancelled"
+    assert graph.calls == []
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_approval_resume_marks_resume_status_cancelled():
+    from starlette.requests import Request
+
+    from app.api.approvals import _resume
+
+    store = FakeApprovalStore()
+    record = _record(
+        status="approved",
+        continuation={
+            "request_id": "req-1",
+            "conversation_id": "conv-1",
+            "messages": [{"role": "user", "content": "run"}],
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+            "explicit_agent_id": "general_assistant",
+        },
+    )
+    store.records[record.id] = record
+    manager = RunManager(None, store)
+
+    class SlowGraph:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+
+        async def ainvoke(self, state, config):
+            self.started.set()
+            await asyncio.sleep(10)
+            return {"status": "ok", "final": "should not finish"}
+
+    graph_instance = SlowGraph()
+
+    class State:
+        approval_store = store
+        run_manager = manager
+        graph = graph_instance
+
+    class App:
+        state = State()
+
+    request = Request(
+        {"type": "http", "method": "POST", "path": "/", "headers": [], "app": App()}
+    )
+    task = asyncio.create_task(_resume(request, record))
+    await asyncio.wait_for(graph_instance.started.wait(), timeout=2)
+
+    outcome = await manager.cancel("req-1", actor="admin:bob")
+    resumed, resume_status, resume_error = await asyncio.wait_for(task, timeout=3)
+
+    assert outcome.cancelled == ["req-1"]
+    assert resumed is not None
+    assert resumed["status"] == "cancelled"
+    assert resume_status == "cancelled"
+    assert resume_error == "run cancelled"
+    assert record.status == "cancelled"
+    assert record.resume_status == "cancelled"

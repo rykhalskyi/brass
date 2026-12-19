@@ -185,6 +185,9 @@ class ApprovalRecord:
         }
 
 
+_ApprovalRecordList = list["ApprovalRecord"]
+
+
 class ApprovalStore(Protocol):
     async def ensure_schema(self) -> None: ...
 
@@ -236,6 +239,16 @@ class ApprovalStore(Protocol):
     async def update_continuation(
         self, approval_id: str, continuation: dict[str, Any]
     ) -> None: ...
+
+    async def cancel_for_request(
+        self,
+        request_id: str | None,
+        *,
+        approval_id: str | None = None,
+        actor: str,
+        reason: str = "",
+        now: datetime | None = None,
+    ) -> _ApprovalRecordList: ...
 
 
 def _row_to_record(
@@ -466,7 +479,7 @@ class PostgresApprovalStore:
                       AND workflow_id IS NOT DISTINCT FROM %s
                       AND node_id IS NOT DISTINCT FROM %s
                       AND call_id IS NOT DISTINCT FROM %s
-                      AND status IN ('pending', 'approved', 'denied')
+                      AND status IN ('pending', 'approved', 'denied', 'cancelled')
                       AND (consumed_at IS NOT NULL OR expires_at > %s)
                     ORDER BY created_at DESC
                     LIMIT 1
@@ -578,6 +591,56 @@ class PostgresApprovalStore:
                 (Jsonb(self._cipher.encrypt(continuation)), approval_id),
             )
             await conn.commit()
+
+    async def cancel_for_request(
+        self,
+        request_id: str | None,
+        *,
+        approval_id: str | None = None,
+        actor: str,
+        reason: str = "",
+        now: datetime | None = None,
+    ) -> _ApprovalRecordList:
+        if not request_id and not approval_id:
+            return []
+        now = _normalize_time(now)
+        label = reason[:500]
+        async with await self._connect() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"""
+                    UPDATE brass_approvals
+                    SET status = 'cancelled',
+                        decided_by = %s,
+                        decided_at = %s,
+                        reason = %s,
+                        consumed_at = %s,
+                        continuation = '{{}}'::jsonb,
+                        resume_status = 'cancelled',
+                        resume_error = %s
+                    WHERE consumed_at IS NULL
+                      AND status IN ('pending', 'approved', 'denied')
+                      AND (
+                          (%s::text IS NOT NULL AND request_id = %s::text)
+                          OR (%s::text IS NOT NULL AND id = %s::text)
+                      )
+                    RETURNING {_SELECT_COLUMNS}
+                    """,
+                    (
+                        actor,
+                        now,
+                        label,
+                        now,
+                        label,
+                        request_id,
+                        request_id,
+                        approval_id,
+                        approval_id,
+                    ),
+                )
+                rows = await cur.fetchall()
+            await conn.commit()
+        return [_row_to_record(row, self._cipher) for row in rows]
 
 
 def make_approval_store(

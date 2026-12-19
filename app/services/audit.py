@@ -127,6 +127,17 @@ def audit_security_event(
     return _emit(record, "audit.security_event")
 
 
+def _audit_detail(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [
+            sanitize_text(item, _MAX_IDENTIFIER_CHARS) if item is not None else None
+            for item in list(value)[:50]
+        ]
+    return sanitize_text(value, _MAX_IDENTIFIER_CHARS)
+
+
 def audit_admin_event(
     *,
     event: str,
@@ -137,6 +148,7 @@ def audit_admin_event(
     resource: str | None = None,
     path: str | None = None,
     method: str | None = None,
+    details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     actor_value = actor or "anonymous"
     record: dict[str, Any] = {
@@ -152,6 +164,10 @@ def audit_admin_event(
             record[key] = sanitize_text(value, _MAX_IDENTIFIER_CHARS)
     if reason:
         record["reason"] = sanitize_text(reason, _MAX_REASON_CHARS)
+    if details:
+        for key, value in details.items():
+            if isinstance(key, str) and key:
+                record[sanitize_text(key, _MAX_IDENTIFIER_CHARS)] = _audit_detail(value)
     return _emit(record, f"audit.{record['event']}")
 
 
@@ -164,6 +180,7 @@ def audit_admin_action(
     reason: str | None = None,
     path: str | None = None,
     method: str | None = None,
+    details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return audit_admin_event(
         event="admin_action",
@@ -174,4 +191,5 @@ def audit_admin_action(
         reason=reason,
         path=path,
         method=method,
+        details=details,
     )

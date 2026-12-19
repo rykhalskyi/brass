@@ -216,3 +216,36 @@ class BrassClient:
         if not isinstance(result, dict):
             raise TransportError("server returned an unexpected reload response")
         return result
+
+    def list_runs(
+        self,
+        *,
+        status: str | None = None,
+        workflow_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {}
+        if status:
+            params["status"] = status
+        if workflow_id:
+            params["workflow_id"] = workflow_id
+        if conversation_id:
+            params["conversation_id"] = conversation_id
+        result = self._request("GET", "/api/runs", params=params or None)
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected run list response")
+        return result
+
+    def cancel_run(self, request_id: str) -> dict[str, Any]:
+        result = self._request(
+            "POST", f"/api/runs/{quote(request_id, safe='')}/cancel"
+        )
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected cancel response")
+        return result
+
+    def cancel_all_runs(self) -> dict[str, Any]:
+        result = self._request("POST", "/api/runs/cancel-all")
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected cancel response")
+        return result

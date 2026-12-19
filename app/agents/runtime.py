@@ -151,6 +151,9 @@ async def run_agent(
             "usage": usage,
             "citations": citations,
         }
+    except asyncio.CancelledError:
+        emit_event("agent_failed", agent_id=card.id, status="cancelled")
+        raise
     except ApprovalPending as pending:
         emit_event(
             "agent_completed",

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import time
@@ -120,6 +121,80 @@ def _thread_id(user: UserContext, conversation_id: str) -> str:
     return f"{quote(user.actor, safe='')}:{quote(conversation_id, safe='')}"
 
 
+def _start_run_tracking(
+    request: Request,
+    request_id: str,
+    *,
+    conversation_id: str,
+    user: UserContext,
+    workflow_id: str | None,
+    agent_id: str | None,
+    config: dict[str, Any],
+    task: asyncio.Task[Any] | None = None,
+) -> tuple[Any, object | None]:
+    manager = getattr(request.app.state, "run_manager", None)
+    if manager is None:
+        return None, None
+    record = manager.start(
+        request_id,
+        conversation_id=conversation_id,
+        workflow_id=workflow_id,
+        agent_id=agent_id,
+        actor=user.actor,
+        task=task or asyncio.current_task(),
+    )
+    token = record.token
+    configurable = config.setdefault("configurable", {})
+    configurable["sandbox_callback"] = lambda sandbox_id: manager.update_sandbox(
+        request_id, sandbox_id, token=token
+    )
+    return manager, token
+
+
+def _run_cancel_requested(manager: Any, request_id: str, token: object | None) -> bool:
+    if manager is None:
+        return False
+    record = manager.get(request_id)
+    return bool(
+        record is not None and record.cancel_requested and record.token is token
+    )
+
+
+def _cancelled_result(
+    agent_id: str | None, workflow_id: str | None
+) -> dict[str, Any]:
+    return {
+        "status": "cancelled",
+        "final": "Run cancelled.",
+        "agent_id": agent_id,
+        "workflow_id": workflow_id,
+        "citations": [],
+        "agent_results": [],
+        "workflow_results": [],
+    }
+
+
+def _cancelled_chunks() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "chatcmpl-cancelled",
+            "object": "chat.completion.chunk",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"content": "Run cancelled."},
+                    "finish_reason": None,
+                }
+            ],
+        },
+        {
+            "id": "chatcmpl-cancelled",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        },
+    ]
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions(
     body: ChatRequest,
@@ -233,85 +308,258 @@ async def chat_completions(
         async def event_stream():
             parts: list[str] = []
             started = False
-            with request_trace(
-                "chat.completion",
-                session_id=thread_id,
-                input=body.messages,
-                tags=["brass", "stream:true"],
-                user_id=trace_user_id,
-            ) as trace:
+            queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+            manager: Any = None
+            run_token: object | None = None
+            graph_task: asyncio.Task[Any] | None = None
+            status = "failed"
+            approval_id: str | None = None
+            cancelled = False
+
+            async def run_graph_stream() -> None:
+                generator = request.app.state.graph.astream(
+                    state, config=config, stream_mode="custom"
+                )
                 try:
-                    async for chunk in request.app.state.graph.astream(
-                        state, config=config, stream_mode="custom"
-                    ):
-                        content = _chunk_text(chunk)
-                        if content:
-                            parts.append(content)
-                        started = True
-                        yield f"data: {json.dumps(chunk)}\n\n"
+                    async for chunk in generator:
+                        await queue.put(("chunk", chunk))
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:
-                    # Before the first frame we can still fail the HTTP request;
-                    # after that headers are sent, so surface the error in-band.
-                    if not started:
-                        raise
-                    logger.exception("streaming completion failed")
-                    trace.update(level="ERROR", status_message=str(exc))
-                    yield ": error\n\n"
-                else:
-                    # A policy timeout ends the stream cleanly, so surface it on
-                    # the trace instead of letting it look like a normal finish.
-                    try:
-                        snapshot = await request.app.state.graph.aget_state(config)
-                    except Exception:
-                        logger.exception("failed to read final graph state")
-                    else:
-                        values = snapshot.values or {}
-                        updates: dict[str, Any] = {
-                            "metadata": {
-                                "agent_id": values.get("agent_id"),
-                                "workflow_id": values.get("workflow_id"),
-                                "sandbox_id": values.get("sandbox_id"),
-                                "config_version": values.get("config_version"),
-                                "route": values.get("route"),
-                                "status": values.get("status"),
-                                "citations": values.get("citations", []),
-                                "approval_id": values.get("approval_id"),
-                            }
-                        }
-                        if values.get("status") == "timeout":
-                            updates.update(level="ERROR", status_message="agent timed out")
-                        trace.update(**updates)
-                        if values.get("status") == "forbidden" and not started:
-                            raise _Forbidden()
-                        if values.get("status") == "stale_config" and not started:
-                            raise _Conflict()
+                    queue.put_nowait(("error", exc))
                 finally:
-                    trace.update(output=scrub_approval_secrets("".join(parts)))
+                    try:
+                        close = getattr(generator, "aclose", None)
+                        if close is not None:
+                            await close()
+                    except BaseException:
+                        logger.debug("failed to close graph stream", exc_info=True)
+                    finally:
+                        queue.put_nowait(("end", None))
+
+            try:
+                with request_trace(
+                    "chat.completion",
+                    session_id=thread_id,
+                    input=body.messages,
+                    tags=["brass", "stream:true"],
+                    user_id=trace_user_id,
+                ) as trace:
+                    graph_task = asyncio.create_task(run_graph_stream())
+                    manager, run_token = _start_run_tracking(
+                        request,
+                        request_id,
+                        conversation_id=conversation_id,
+                        user=user,
+                        workflow_id=explicit_workflow,
+                        agent_id=explicit_agent,
+                        config=config,
+                        task=graph_task,
+                    )
+                    error: Exception | None = None
+                    try:
+                        while True:
+                            kind, payload = await queue.get()
+                            if kind == "chunk":
+                                content = _chunk_text(payload)
+                                if content:
+                                    parts.append(content)
+                                started = True
+                                yield f"data: {json.dumps(payload)}\n\n"
+                            elif kind == "error":
+                                error = payload
+                                break
+                            else:
+                                break
+                        try:
+                            await graph_task
+                        except asyncio.CancelledError:
+                            if _run_cancel_requested(manager, request_id, run_token):
+                                cancelled = True
+                                status = "cancelled"
+                            else:
+                                raise
+                        except Exception as exc:
+                            if error is None:
+                                error = exc
+                        if error is not None:
+                            status = "failed"
+                            if not started:
+                                raise error
+                            logger.error("streaming completion failed: %s", error)
+                            trace.update(level="ERROR", status_message=str(error))
+                            yield ": error\n\n"
+                        elif cancelled:
+                            for chunk in _cancelled_chunks():
+                                yield f"data: {json.dumps(chunk)}\n\n"
+                            trace.update(level="ERROR", status_message="run cancelled")
+                        else:
+                            # A policy timeout ends the stream cleanly, so surface it on
+                            # the trace instead of letting it look like a normal finish.
+                            try:
+                                snapshot = await request.app.state.graph.aget_state(
+                                    config
+                                )
+                            except Exception:
+                                logger.exception("failed to read final graph state")
+                                status = "completed"
+                            else:
+                                values = snapshot.values or {}
+                                status = values.get("status") or "ok"
+                                approval_id = values.get("approval_id")
+                                if manager is not None:
+                                    manager.update_route(
+                                        request_id,
+                                        workflow_id=values.get("workflow_id"),
+                                        agent_id=values.get("agent_id"),
+                                        token=run_token,
+                                    )
+                                updates: dict[str, Any] = {
+                                    "metadata": {
+                                        "agent_id": values.get("agent_id"),
+                                        "workflow_id": values.get("workflow_id"),
+                                        "sandbox_id": values.get("sandbox_id"),
+                                        "config_version": values.get("config_version"),
+                                        "route": values.get("route"),
+                                        "status": values.get("status"),
+                                        "citations": values.get("citations", []),
+                                        "approval_id": values.get("approval_id"),
+                                    }
+                                }
+                                if values.get("status") == "timeout":
+                                    updates.update(
+                                        level="ERROR", status_message="agent timed out"
+                                    )
+                                trace.update(**updates)
+                                if values.get("status") == "forbidden" and not started:
+                                    raise _Forbidden()
+                                if values.get("status") == "stale_config" and not started:
+                                    raise _Conflict()
+                    finally:
+                        trace.update(output=scrub_approval_secrets("".join(parts)))
+            except asyncio.CancelledError:
+                status = "cancelled"
+                if graph_task is not None and not graph_task.done():
+                    graph_task.cancel()
+                raise
+            except GeneratorExit:
+                status = "cancelled"
+                if graph_task is not None and not graph_task.done():
+                    graph_task.cancel()
+                raise
+            finally:
+                if manager is not None:
+                    manager.finish(
+                        request_id,
+                        status,
+                        approval_id=approval_id,
+                        token=run_token,
+                    )
             yield "data: [DONE]\n\n"
 
         return _ChatStream(event_stream(), media_type="text/event-stream")
 
-    with request_trace(
-        "chat.completion",
-        session_id=thread_id,
-        input=body.messages,
-        tags=["brass", "stream:false"],
-        user_id=trace_user_id,
-    ) as trace:
-        result = await request.app.state.graph.ainvoke(state, config=config)
-        trace.update(
-            output=scrub_approval_secrets(result.get("final") or ""),
-            metadata={
-                "agent_id": result.get("agent_id"),
-                "workflow_id": result.get("workflow_id"),
-                "sandbox_id": result.get("sandbox_id"),
-                "config_version": result.get("config_version"),
-                "route": result.get("route"),
-                "status": result.get("status"),
-                "citations": result.get("citations", []),
-                "approval_id": result.get("approval_id"),
+    manager: Any = None
+    run_token: object | None = None
+    graph_task: asyncio.Task[Any] | None = None
+    result: dict[str, Any] = {}
+    status = "failed"
+    cancelled = False
+    try:
+        with request_trace(
+            "chat.completion",
+            session_id=thread_id,
+            input=body.messages,
+            tags=["brass", "stream:false"],
+            user_id=trace_user_id,
+        ) as trace:
+            graph_task = asyncio.create_task(
+                request.app.state.graph.ainvoke(state, config=config)
+            )
+            manager, run_token = _start_run_tracking(
+                request,
+                request_id,
+                conversation_id=conversation_id,
+                user=user,
+                workflow_id=explicit_workflow,
+                agent_id=explicit_agent,
+                config=config,
+                task=graph_task,
+            )
+            try:
+                result = await graph_task
+            except asyncio.CancelledError:
+                if _run_cancel_requested(manager, request_id, run_token):
+                    cancelled = True
+                    status = "cancelled"
+                    result = _cancelled_result(explicit_agent, explicit_workflow)
+                    trace.update(level="ERROR", status_message="run cancelled")
+                else:
+                    graph_task.cancel()
+                    raise
+            else:
+                status = result.get("status") or "ok"
+                if manager is not None:
+                    manager.update_route(
+                        request_id,
+                        workflow_id=result.get("workflow_id"),
+                        agent_id=result.get("agent_id"),
+                        token=run_token,
+                    )
+                trace.update(
+                    output=scrub_approval_secrets(result.get("final") or ""),
+                    metadata={
+                        "agent_id": result.get("agent_id"),
+                        "workflow_id": result.get("workflow_id"),
+                        "sandbox_id": result.get("sandbox_id"),
+                        "config_version": result.get("config_version"),
+                        "route": result.get("route"),
+                        "status": result.get("status"),
+                        "citations": result.get("citations", []),
+                        "approval_id": result.get("approval_id"),
+                    },
+                )
+    except asyncio.CancelledError:
+        status = "cancelled"
+        if graph_task is not None and not graph_task.done():
+            graph_task.cancel()
+        raise
+    finally:
+        if manager is not None:
+            manager.finish(
+                request_id,
+                status,
+                approval_id=result.get("approval_id"),
+                token=run_token,
+            )
+
+    if cancelled or result.get("status") == "cancelled":
+        model_name = explicit_workflow or explicit_agent or "brass"
+        return {
+            "id": request_id,
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": model_name,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": result.get("final") or "Run cancelled.",
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {},
+            "brass": {
+                "conversation_id": conversation_id,
+                "workflow_id": explicit_workflow,
+                "route": None,
+                "citations": [],
+                "status": "cancelled",
+                "approval": None,
             },
-        )
+        }
 
     if result.get("status") == "stale_config":
         return JSONResponse(
@@ -332,10 +580,18 @@ async def chat_completions(
         )
         return JSONResponse(status_code=403, content={"error": "forbidden"})
 
-    card = registry.get(result.get("agent_id")) if result.get("agent_id") else None
+    result_agent_id = result.get("agent_id")
+    result_workflow_id = result.get("workflow_id")
+    card = (
+        registry.get(result_agent_id)
+        if isinstance(result_agent_id, str) and result_agent_id
+        else None
+    )
     workflow_card = (
-        workflows.get(result.get("workflow_id"))
-        if workflows is not None and result.get("workflow_id")
+        workflows.get(result_workflow_id)
+        if workflows is not None
+        and isinstance(result_workflow_id, str)
+        and result_workflow_id
         else None
     )
     if card is not None:

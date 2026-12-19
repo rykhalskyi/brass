@@ -306,6 +306,82 @@ def cmd_registry_list(args: Any) -> None:
         print(f"backend: {response['backend']}")
 
 
+def cmd_runs(args: Any) -> None:
+    action = args.runs_action
+    output = args.output
+    with _client(args) as client:
+        if action == "list":
+            response = client.list_runs(
+                status=getattr(args, "status", None),
+                workflow_id=getattr(args, "workflow_id", None),
+                conversation_id=getattr(args, "conversation_id", None),
+            )
+            if output == "json":
+                _emit_json(response)
+                return
+            rows = [
+                [
+                    str(item.get("request_id", "")),
+                    str(item.get("status", "")),
+                    str(item.get("conversation_id") or ""),
+                    str(item.get("workflow_id") or ""),
+                    str(item.get("agent_id") or ""),
+                    str(item.get("sandbox_id") or ""),
+                    str(item.get("approval_id") or ""),
+                    str(item.get("actor") or ""),
+                    str(item.get("started_at") or ""),
+                ]
+                for item in response.get("items", [])
+                if isinstance(item, dict)
+            ]
+            _emit_table(
+                [
+                    "request_id",
+                    "status",
+                    "conversation_id",
+                    "workflow_id",
+                    "agent_id",
+                    "sandbox_id",
+                    "approval_id",
+                    "actor",
+                    "started_at",
+                ],
+                rows,
+            )
+        elif action == "cancel":
+            response = client.cancel_run(args.request_id)
+            if output == "json":
+                _emit_json(response)
+            else:
+                print(f"cancelled: {response.get('cancelled', 0)}")
+                for request_id in response.get("request_ids", []):
+                    print(f"  {request_id}")
+                for skipped in response.get("skipped", []):
+                    if isinstance(skipped, dict):
+                        print(
+                            f"skipped: {skipped.get('request_id')} "
+                            f"({skipped.get('reason')})"
+                        )
+        elif action == "cancel-all":
+            if not getattr(args, "yes", False):
+                if not sys.stdin.isatty():
+                    raise CommandError(
+                        "refusing to cancel all runs without --yes in non-interactive mode"
+                    )
+                answer = input("Cancel all active runs? [y/N] ").strip().lower()
+                if answer not in {"y", "yes"}:
+                    raise CommandError("cancel-all cancelled")
+            response = client.cancel_all_runs()
+            if output == "json":
+                _emit_json(response)
+            else:
+                print(f"cancelled: {response.get('cancelled', 0)}")
+                for request_id in response.get("request_ids", []):
+                    print(f"  {request_id}")
+        else:
+            raise CommandError(f"unknown runs action {action!r}")
+
+
 def cmd_status(args: Any) -> None:
     with _client(args) as client:
         response = client.get_status()
