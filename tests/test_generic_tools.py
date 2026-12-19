@@ -1102,3 +1102,31 @@ async def test_context_compaction_preserves_task_and_elides_old_text_tool_result
     assert fitted[1]["content"] == original
     assert "elided" in fitted[3]["content"]
     assert fitted[-1]["content"].endswith("LATEST")
+
+
+@pytest.mark.asyncio
+async def test_text_json_protocol_accepts_trailing_data_after_tool_call():
+    agent = _agent(
+        [
+            _response(
+                content=(
+                    '{"name": "ragatool__ping", "arguments": {}}\n'
+                    "</tool_call>"
+                )
+            ),
+            _response(content="done"),
+        ],
+        tool_protocol="text_json",
+    )
+
+    with (
+        patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("ok")),
+        ) as call,
+    ):
+        result = await agent.run([{"role": "user", "content": "ping"}])
+
+    assert result["output"] == "done"
+    call.assert_awaited_once_with(_server(), "ping", {})

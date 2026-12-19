@@ -146,6 +146,7 @@ def _expose_name(server_id: str, tool_name: str, used: set[str]) -> str:
 
 _TEXT_TOOL_BLOCK = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 _TEXT_TOOL_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
+_TEXT_JSON_DECODER = json.JSONDecoder(strict=False)
 
 
 class _TextToolParseError(ValueError):
@@ -173,7 +174,7 @@ def _parse_text_tool_call(content: str, *, step: int) -> Any | None:
         candidates.append((stripped, True))
     for candidate, explicit in candidates:
         try:
-            payload = json.loads(candidate, strict=False)
+            payload, _end = _TEXT_JSON_DECODER.raw_decode(candidate.strip())
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             if explicit:
                 raise _TextToolParseError(f"invalid JSON in tool call: {exc}") from exc
