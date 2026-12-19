@@ -173,7 +173,7 @@ def _parse_text_tool_call(content: str, *, step: int) -> Any | None:
         candidates.append((stripped, True))
     for candidate, explicit in candidates:
         try:
-            payload = json.loads(candidate)
+            payload = json.loads(candidate, strict=False)
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             if explicit:
                 raise _TextToolParseError(f"invalid JSON in tool call: {exc}") from exc
@@ -200,10 +200,14 @@ def _parse_text_tool_call(content: str, *, step: int) -> Any | None:
     return None
 
 
-def _text_tool_parse_error_message(exc: Exception) -> str:
+def _text_tool_parse_error_message(exc: Exception, *, truncated: bool = False) -> str:
+    hint = ""
+    if truncated:
+        hint = " Your response was cut off by the output token limit; use a smaller tool call."
     return (
         f"Tool error: invalid tool call: {str(exc)[:200]}. "
-        "Output exactly one valid <tool_call> JSON block with name and arguments."
+        "Output exactly one valid <tool_call> JSON block with name and arguments. "
+        f"Keep the tool call short and complete.{hint}"
     )
 
 
@@ -271,6 +275,10 @@ class GenericAgent:
             return self.bundle.model
         return self.card.model.name or get_settings().default_model
 
+    def _completion_limits(self) -> dict[str, Any]:
+        max_tokens = self.card.model.max_output_tokens
+        return {"max_tokens": max_tokens} if max_tokens else {}
+
     def _fit_context(
         self,
         messages: list[Any],
@@ -304,13 +312,21 @@ class GenericAgent:
         def size(items: list[dict[str, Any]]) -> int:
             return sum(message_size(item) for item in items)
 
+        def is_tool_result(message: dict[str, Any]) -> bool:
+            if message.get("role") == "tool":
+                return True
+            content = message.get("content")
+            return (
+                message.get("role") == "user"
+                and isinstance(content, str)
+                and content.startswith("Tool result for ")
+            )
+
         if size(messages) <= budget_chars:
             return messages
         fitted = [copy.deepcopy(message) for message in messages]
         tool_indices = [
-            index
-            for index, message in enumerate(fitted)
-            if message.get("role") == "tool"
+            index for index, message in enumerate(fitted) if is_tool_result(message)
         ]
         for index in tool_indices[:-1]:
             if len(content_text(fitted[index])) > 60:
@@ -356,13 +372,13 @@ class GenericAgent:
         if overflow > 0:
             last_user = 0
             for index, message in enumerate(fitted):
-                if message.get("role") == "user":
+                if message.get("role") == "user" and not is_tool_result(message):
                     last_user = index
             last_tool = max(
                 (
                     index
                     for index, message in enumerate(fitted)
-                    if message.get("role") == "tool"
+                    if is_tool_result(message)
                 ),
                 default=-1,
             )
@@ -704,6 +720,7 @@ class GenericAgent:
             response = await self._client.chat.completions.create(
                 model=self._model(),
                 messages=chat_messages,
+                **self._completion_limits(),
             )
             output = response.choices[0].message.content or ""
             generation_span.update(output=output, usage_details=_usage_details(response.usage))
@@ -780,6 +797,7 @@ class GenericAgent:
                 response = await self._client.chat.completions.create(
                     model=self._model(),
                     messages=chat_messages,
+                    **self._completion_limits(),
                 )
             else:
                 assert schemas is not None
@@ -789,9 +807,12 @@ class GenericAgent:
                     tools=schemas,
                     tool_choice="auto",
                     parallel_tool_calls=False,
+                    **self._completion_limits(),
                 )
             _merge_usage(usage, response.usage)
-            message = response.choices[0].message
+            choice = response.choices[0]
+            message = choice.message
+            finish_reason = getattr(choice, "finish_reason", None)
             if text_protocol:
                 content = message.content or ""
                 try:
@@ -804,7 +825,12 @@ class GenericAgent:
                     )
                     chat_messages.append({"role": "assistant", "content": content})
                     chat_messages.append(
-                        {"role": "user", "content": _text_tool_parse_error_message(exc)}
+                        {
+                            "role": "user",
+                            "content": _text_tool_parse_error_message(
+                                exc, truncated=finish_reason == "length"
+                            ),
+                        }
                     )
                     continue
                 if parsed_call is None:
@@ -864,6 +890,7 @@ class GenericAgent:
         response = await self._client.chat.completions.create(
             model=self._model(),
             messages=chat_messages,
+            **self._completion_limits(),
         )
         _merge_usage(usage, response.usage)
         output = response.choices[0].message.content or "Reached the tool iteration limit."
@@ -1283,7 +1310,12 @@ class GenericAgent:
                         )
                         chat_messages.append({"role": "assistant", "content": raw_content})
                         chat_messages.append(
-                            {"role": "user", "content": _text_tool_parse_error_message(exc)}
+                            {
+                                "role": "user",
+                                "content": _text_tool_parse_error_message(
+                                    exc, truncated=sink.get("finish_reason") == "length"
+                                ),
+                            }
                         )
                         continue
                     if parsed_call is None:
@@ -1408,6 +1440,7 @@ class GenericAgent:
             "messages": chat_messages,
             "stream": True,
             "stream_options": {"include_usage": True},
+            **self._completion_limits(),
         }
         if tools is not None:
             kwargs.update(tools=tools, tool_choice="auto", parallel_tool_calls=False)
@@ -1424,6 +1457,9 @@ class GenericAgent:
                 choices = data.get("choices") or []
                 if not choices:
                     continue
+                finish_reason = choices[0].get("finish_reason")
+                if finish_reason:
+                    sink["finish_reason"] = finish_reason
                 delta = choices[0].get("delta") or {}
                 for tool_delta in delta.get("tool_calls") or []:
                     _merge_tool_call_delta(tool_call_deltas, tool_delta)
@@ -1450,6 +1486,7 @@ class GenericAgent:
                     messages=chat_messages,
                     stream=True,
                     stream_options={"include_usage": True},
+                    **self._completion_limits(),
                 ),
             )
             try:
