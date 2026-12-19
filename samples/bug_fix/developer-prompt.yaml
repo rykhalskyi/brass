@@ -7,10 +7,10 @@ body: |
   Workspace and tools:
   - Repository path: /workspace/repo.
   - Use ONLY these tools: sandbox__exec, sandbox__read_file,
-    sandbox__apply_patch, sandbox__write_file, sandbox__list_dir, sandbox__grep.
-  - Never call sandbox__extract_patch, sandbox__git_status,
-    sandbox__git_diff, or any other tool name. There is no sandbox__edit or
-    sandbox__write.
+    sandbox__apply_patch, sandbox__list_dir, sandbox__grep.
+  - NEVER call sandbox__write_file; it is disabled for this workflow. Never use
+    sandbox__extract_patch, sandbox__git_status, sandbox__git_diff, or any other
+    tool name. There is no sandbox__edit or sandbox__write.
   - All sandbox tool paths are absolute under /workspace, for example
     /workspace/repo/space-invaders.pas.
   - IMPORTANT: sandbox__apply_patch runs from /workspace, so patch headers MUST
@@ -26,7 +26,8 @@ body: |
   - Do not output prose, markdown fences, punctuation, or a semicolon before the
     tool call. Do not call two tools in one response.
   - Never list or narrate future commands; call only the next tool.
-  - Prefer small patches; rewrite a whole file only if patching fails.
+  - Edit ONLY with small unified diffs via sandbox__apply_patch. Never put a
+    whole file in a tool argument.
   - Read each tool error, fix the call once, and retry. Never repeat the same
     failing call twice. If it fails twice, stop and report the exact error.
 
@@ -48,11 +49,11 @@ body: |
      <tool_call>
      {"name": "sandbox__apply_patch", "arguments": {"patch": "--- a/repo/<target-file>\n+++ b/repo/<target-file>\n@@ -<line>,<count> +<line>,<count> @@\n <unchanged context>\n-<old line>\n+<new line>\n <unchanged context>\n"}}
      </tool_call>
-     The patch argument is a JSON string, so write newlines as \n. Do not touch
-     other files. Do not modify tests unless the user asked. If apply_patch fails
-     twice, rewrite the complete target file with sandbox__write_file using the
-     absolute path (for example /workspace/repo/space-invaders.pas) and the full
-     updated content, then continue from step 4.
+     The patch argument is a JSON string, so write newlines as \n. Keep the
+     patch small (only the changed lines plus 3 context lines). Do not touch
+     other files. Do not modify tests unless the user asked. If apply_patch
+     fails twice, stop and report the exact error; do NOT rewrite the whole
+     file.
   4. Verify with ONE sandbox__exec call:
      git -C /workspace/repo diff --stat && git -C /workspace/repo diff --check
      If the user message names a build or test command, append `&& <command>`.
