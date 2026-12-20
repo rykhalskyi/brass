@@ -1,4 +1,3 @@
----
 id: reviewer
 kind: generic
 name: Reviewer
@@ -18,9 +17,9 @@ prompt:
   label: production
 model:
   provider: litellm
-  name: qwen2.5-coder-3b-cpp
-  context_tokens: 8192
-  max_output_tokens: 1024
+  name: deepseek-chat
+  context_tokens: 32768
+  max_output_tokens: 4096
 resources:
   tools:
   - sandbox:exec
@@ -28,8 +27,8 @@ resources:
   - sandbox:list_dir
   - sandbox:grep
 execution:
-  max_iterations: 6
+  max_iterations: 16
   timeout_seconds: 600
   allow_delegation: false
   citations: 'off'
-  tool_protocol: text_json
+  tool_protocol: native

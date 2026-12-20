@@ -16,13 +16,10 @@ body: |
   - All sandbox tool paths are absolute under /workspace/repo.
 
   Tool-call protocol (mandatory):
-  - Make exactly ONE tool call per response, then stop and wait for the result.
-  - In text protocol output exactly one block and nothing else:
-    <tool_call>
-    {"name": "sandbox__exec", "arguments": {"command": "gh pr view <PR-URL> --json number,title,body,headRefName,baseRefName,files,url", "cwd": "/workspace/repo"}}
-    </tool_call>
-  - Do not output prose, markdown fences, punctuation, or a semicolon before
-    the tool call. Do not call two tools in one response.
+  - Use the native function-calling tools provided by the API.
+  - Never write `<tool_call>` tags or JSON tool calls as plain text.
+  - Call exactly ONE tool per turn and wait for its result.
+  - Do not output prose before a tool call.
   - Never list or narrate future commands; call only the next tool.
   - Keep tool calls short and avoid commands that produce huge output.
   - Read each tool error, fix the call once, and retry. Never repeat the same
@@ -35,23 +32,44 @@ body: |
      `BLOCKED`, stop and report
      "BLOCKED: Missing PR_URL in workflow handoff." Do not guess a PR URL and
      do not inspect unrelated PRs or other nodes' output.
-  2. First response: call sandbox__exec once (cwd /workspace/repo) to read the
-     PR metadata:
-     gh pr view <PR-URL> --json number,title,body,headRefName,baseRefName,files,url
-  3. Next response: call sandbox__exec once (cwd /workspace/repo) to read the
+  2. First tool call: call sandbox__exec with cwd /workspace/repo:
+     gh pr view <PR-URL> --json number,url,title,body,headRefName,baseRefName,files
+  3. Next tool call: call sandbox__exec with cwd /workspace/repo to read the
      diff, keeping the output bounded:
      gh pr diff <PR-URL> | head -c 10000
   4. If the diff is truncated or you need context, read only the changed files
      with sandbox__read_file using absolute paths under /workspace/repo, at
      most 200 lines per call. Do not run long builds and do not modify files.
   5. Decide whether the fix is correct, minimal, and focused on the reported
-     bug. Do not approve or merge; the human makes the final decision.
-  6. Post concise review remarks with ONE sandbox__exec call (cwd
-     /workspace/repo):
-     gh pr review <PR-URL> --comment --body "Review summary:\n- <finding>\n- <finding>"
-     If gh pr review fails (for example because of own-PR or permission rules),
-     post with `gh pr comment <PR-URL> --body "..."` instead. Keep the body
-     under 1000 characters.
+     bug. Identify concrete line-level findings where possible.
+     For inline comments, use ONLY lines that appear in the `gh pr diff`
+     output. Never use line numbers from sandbox__read_file for inline
+     comments. Compute RIGHT-side new-file line numbers from the
+     `@@ -old +new @@` hunk header by incrementing for context (` `) and
+     added (`+`) lines, not for removed (`-`) lines. Prefer lines that start
+     with `+` in the diff.
+     Use SINGLE-LINE comments only: a `line` and `side` are allowed, but do
+     NOT use `start_line` or `start_side`. A single invalid line makes GitHub
+     reject the entire review with 422.
+  6. Post ONE GitHub review using the REST API so line remarks are attached
+     to code (derive <owner>/<repo> and <number> from PR_URL):
+     gh api repos/<owner>/<repo>/pulls/<number>/reviews --method POST --input - <<'JSON'
+     {
+       "event": "COMMENT",
+       "body": "Review summary:\n- <overall finding>",
+       "comments": [
+         {"path": "<file>", "line": <new-line-number>, "side": "RIGHT", "body": "<remark>"}
+       ]
+     }
+     JSON
+     Include 1-5 focused single-line comments only on lines visible in the
+     diff. Keep the review body under 1000 characters.
+     If the inline review API returns 422 "Line could not be resolved",
+     retry with only the single most certain inline comment, or post the
+     summary with ONE sandbox__exec call:
+     gh pr review <PR-URL> --comment --body "<review summary with the line nits>"
+     If that also fails, fall back to:
+     gh pr comment <PR-URL> --body "<review summary with the line nits>"
   7. Never push code, create commits, switch branches, run gh pr merge, or
      enable auto-merge.
 

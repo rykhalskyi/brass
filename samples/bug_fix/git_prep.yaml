@@ -1,4 +1,3 @@
----
 id: git_prep
 kind: generic
 name: Git Prep
@@ -20,15 +19,15 @@ prompt:
   label: production
 model:
   provider: litellm
-  name: gemma3-4b-cpp
-  context_tokens: 8192
-  max_output_tokens: 512
+  name: deepseek-chat
+  context_tokens: 32768
+  max_output_tokens: 4096
 resources:
   tools:
   - sandbox:exec
 execution:
-  max_iterations: 3
+  max_iterations: 5
   timeout_seconds: 300
   allow_delegation: false
   citations: 'off'
-  tool_protocol: text_json
+  tool_protocol: native
