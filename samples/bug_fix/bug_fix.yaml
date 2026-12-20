@@ -43,8 +43,10 @@ edges:
     to: develop
   - from: develop
     to: git_publish
+    when: "'CHANGES_READY' in $state.develop.output"
   - from: git_publish
     to: review
+    when: "'PR_URL:' in $state.git_publish.output"
 
 execution:
   max_steps: 4

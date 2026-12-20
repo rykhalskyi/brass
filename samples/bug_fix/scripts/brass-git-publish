@@ -3,12 +3,12 @@ set -euo pipefail
 
 title="${1:-Fix: automated bug fix}"
 summary="${2:-Automated bug fix.}"
-
-repo=/workspace/repo
-branch_file=/workspace/.brass-branch
+workspace="${SANDBOX_WORKDIR:-/workspace}"
+repo="$workspace/repo"
+branch_file="$workspace/.brass-branch"
 
 [ -d "$repo/.git" ] || { echo "BLOCKED: repository not ready" >&2; exit 1; }
-[ -f "$branch_file" ] || { echo "BLOCKED: missing /workspace/.brass-branch" >&2; exit 1; }
+[ -f "$branch_file" ] || { echo "BLOCKED: missing $branch_file" >&2; exit 1; }
 branch="$(tr -d '\r\n' < "$branch_file")"
 [ -n "$branch" ] || { echo "BLOCKED: empty branch name" >&2; exit 1; }
 
@@ -19,6 +19,9 @@ if git -C "$repo" diff --cached --quiet; then
   echo "BLOCKED: no changes to commit" >&2
   exit 1
 fi
+
+files="$(git -C "$repo" diff --cached --name-only | paste -sd ', ' -)"
+body="${summary}"$'\n\n'"Changed files: ${files:-unknown}"
 
 default_branch="$(git -C "$repo" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null \
   | sed 's#refs/remotes/origin/##' || true)"
@@ -35,10 +38,7 @@ fi
 git -C "$repo" commit -m "$title"
 git -C "$repo" push -u origin "$branch"
 
-files="$(git -C "$repo" diff --name-only HEAD~1 HEAD | paste -sd ', ' -)"
-body="${summary}"$'\n\n'"Changed files: ${files:-unknown}"
-
-url="$(cd "$repo" && gh pr list --head "$branch" --json url -q '.[0].url' 2>/dev/null || true)"
+url="$(cd "$repo" && gh pr list --state open --head "$branch" --json url -q '.[0].url' 2>/dev/null || true)"
 if [ -z "$url" ]; then
   url="$(cd "$repo" && gh pr create --head "$branch" --title "$title" --body "$body")"
 fi

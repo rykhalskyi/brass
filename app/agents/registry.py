@@ -1,8 +1,10 @@
+import re
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 if TYPE_CHECKING:
     from ..registries.mcp_registry import McpRegistry
@@ -37,6 +39,9 @@ class Execution(BaseModel):
     tool_protocol: Literal["native", "text_json"] = "native"
 
 
+_TOOL_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]-]+:[A-Za-z0-9_.*?\[\]-]+$")
+
+
 class Resources(BaseModel):
     """Typed resource references (Phase 2, D-25/D-26).
 
@@ -48,6 +53,39 @@ class Resources(BaseModel):
     mcp: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     sandbox: str | None = None
+    # Optional per-agent allowlist of `server:tool` glob patterns. None means
+    # inherit all tools allowed by the security policy; an explicit empty list
+    # denies all tools.
+    tools: list[str] | None = None
+
+    @field_validator("tools")
+    @classmethod
+    def _validate_tools(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        sandbox_tools: list[str] | None = None
+        for pattern in value:
+            if not isinstance(pattern, str) or not _TOOL_PATTERN_RE.fullmatch(pattern):
+                raise ValueError(
+                    f"invalid tool pattern {pattern!r}; expected 'server:tool' "
+                    "(glob patterns are allowed)"
+                )
+            server, tool = pattern.split(":", 1)
+            if server == "sandbox":
+                if sandbox_tools is None:
+                    from ..services.sandbox import SANDBOX_TOOLS
+
+                    sandbox_tools = [spec.name for spec in SANDBOX_TOOLS]
+                if not any(fnmatchcase(name, tool) for name in sandbox_tools):
+                    raise ValueError(
+                        f"invalid sandbox tool pattern {pattern!r}; "
+                        f"known tools: {', '.join(sorted(sandbox_tools))}"
+                    )
+            elif server == "brass" and not fnmatchcase("load_skill", tool):
+                raise ValueError(
+                    f"invalid brass tool pattern {pattern!r}; known tools: load_skill"
+                )
+        return value
 
 
 class AgentCard(BaseModel):
@@ -143,6 +181,15 @@ class AgentRegistry:
                 for sid in card.resources.skills
                 if skill_registry.get(sid) is None
             )
+        if mcp_registry is not None:
+            for pattern in card.resources.tools or []:
+                server = pattern.split(":", 1)[0]
+                if any(char in server for char in "*?["):
+                    continue
+                if server in {"sandbox", "brass"}:
+                    continue
+                if mcp_registry.get(server) is None:
+                    missing.append(f"tools:{pattern}")
         if missing:
             refs = ", ".join(missing)
             raise ValueError(f"agent {card.id!r} references unknown/disabled resources: {refs}")

@@ -3,6 +3,9 @@ set -euo pipefail
 
 repo_url="${1:?repo url required}"
 slug="${2:-bugfix}"
+workspace="${SANDBOX_WORKDIR:-/workspace}"
+repo="$workspace/repo"
+branch_file="$workspace/.brass-branch"
 
 slug="$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]' \
   | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-40)"
@@ -11,12 +14,13 @@ slug="$(printf '%s' "$slug" | tr '[:upper:]' '[:lower:]' \
 branch="fix/brass-${slug}-$(date -u +%Y%m%d-%H%M%S)"
 git check-ref-format --branch "$branch" >/dev/null
 
-if [ -d /workspace/repo/.git ]; then
-  git -C /workspace/repo fetch --all --prune
+mkdir -p "$workspace"
+if [ -d "$repo/.git" ]; then
+  git -C "$repo" fetch --all --prune
 else
-  git clone "$repo_url" /workspace/repo
+  git clone "$repo_url" "$repo"
 fi
 
-git -C /workspace/repo checkout -B "$branch"
-printf '%s\n' "$branch" > /workspace/.brass-branch
+git -C "$repo" checkout -B "$branch"
+printf '%s\n' "$branch" > "$branch_file"
 echo "BRANCH_NAME: $branch"

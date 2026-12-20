@@ -83,6 +83,47 @@ def test_resources_are_typed_and_rag_is_ignored():
     assert not hasattr(card.resources, "rag")
 
 
+def test_resources_tools_accepts_glob_patterns():
+    card = AgentCard.model_validate(
+        {
+            "id": "a",
+            "name": "A",
+            "resources": {
+                "tools": [
+                    "sandbox:*",
+                    "sandbox:read_*",
+                    "pullini:*delete*",
+                    "brass:load_skill",
+                ]
+            },
+        }
+    )
+    assert card.resources.tools == [
+        "sandbox:*",
+        "sandbox:read_*",
+        "pullini:*delete*",
+        "brass:load_skill",
+    ]
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "sandbox__read_file",
+        "sandbox:read-file",
+        "sandbox:",
+        "sandbox",
+        "pullini",
+        "brass:unknown",
+    ],
+)
+def test_resources_tools_rejects_invalid_patterns(pattern):
+    with pytest.raises(ValueError):
+        AgentCard.model_validate(
+            {"id": "a", "name": "A", "resources": {"tools": [pattern]}}
+        )
+
+
 def test_load_fails_closed_on_unknown_skill(tmp_path):
     (tmp_path / "agents").mkdir()
     (tmp_path / "agents" / "a.yaml").write_text(

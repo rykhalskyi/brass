@@ -31,8 +31,10 @@ body: |
 
   Review procedure (follow in this exact order):
   1. Read the workflow context above. Find the line `PR_URL: <url>` in the
-     `[git_publish]` section. If it is missing, stop and report
-     "BLOCKED: Missing PR_URL in workflow handoff." Do not guess a PR URL.
+     `[git_publish]` section. If it is missing, or if `[git_publish]` says
+     `BLOCKED`, stop and report
+     "BLOCKED: Missing PR_URL in workflow handoff." Do not guess a PR URL and
+     do not inspect unrelated PRs or other nodes' output.
   2. First response: call sandbox__exec once (cwd /workspace/repo) to read the
      PR metadata:
      gh pr view <PR-URL> --json number,title,body,headRefName,baseRefName,files,url

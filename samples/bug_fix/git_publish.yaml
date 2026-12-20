@@ -23,6 +23,9 @@ model:
   name: gemma3-4b-cpp
   context_tokens: 8192
   max_output_tokens: 512
+resources:
+  tools:
+  - sandbox:exec
 execution:
   max_iterations: 3
   timeout_seconds: 300

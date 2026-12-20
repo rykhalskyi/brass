@@ -107,10 +107,12 @@ def _agent(
     skills: list[Skill] | None = None,
     citations: Literal["inline", "footer", "off"] = "inline",
     tool_protocol: Literal["native", "text_json"] = "native",
+    resources: dict | None = None,
 ) -> GenericAgent:
     card = AgentCard(
         id="general_assistant",
         name="General",
+        resources=resources or {},
         execution=Execution(
             max_iterations=max_iterations,
             citations=citations,
@@ -133,6 +135,48 @@ def test_expose_name_sanitizes_and_caps():
 
     assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name)
     assert used == {name}
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_allowlist_filters_mcp_and_skill_tools():
+    agent = _agent(
+        [_response(content="done")],
+        mcp=[_server()],
+        skills=[_skill()],
+        resources={"tools": ["ragatool:ping", "brass:load_skill"]},
+    )
+    with patch(
+        "app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])
+    ):
+        await agent.run([{"role": "user", "content": "ping"}])
+
+    first_call = agent._client.chat.completions.calls[0]
+    names = [tool["function"]["name"] for tool in first_call["tools"]]
+    assert names == ["brass__load_skill", "ragatool__ping"]
+    system_prompt = first_call["messages"][0]["content"]
+    assert "brass__load_skill" in system_prompt
+    assert "ragatool__ping" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_allowlist_hides_skill_catalog_when_load_skill_excluded():
+    agent = _agent(
+        [_response(content="done")],
+        mcp=[_server()],
+        skills=[_skill()],
+        resources={"tools": ["ragatool:ping"]},
+    )
+    with patch(
+        "app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])
+    ):
+        await agent.run([{"role": "user", "content": "ping"}])
+
+    first_call = agent._client.chat.completions.calls[0]
+    names = [tool["function"]["name"] for tool in first_call["tools"]]
+    assert names == ["ragatool__ping"]
+    system_prompt = first_call["messages"][0]["content"]
+    assert "## Skills" not in system_prompt
+    assert "brass__load_skill" not in system_prompt
 
 
 @pytest.mark.asyncio
