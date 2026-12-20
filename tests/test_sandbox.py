@@ -178,6 +178,61 @@ async def test_agent_uses_sandbox_tools_in_brass_loop():
 
 
 @pytest.mark.asyncio
+async def test_agent_tool_allowlist_hides_unpermitted_sandbox_tools():
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    async with manager.session() as sandbox:
+        card = AgentCard(
+            id="developer",
+            name="Developer",
+            resources={"tools": ["sandbox:read_file", "sandbox:apply_patch"]},
+            execution=Execution(max_iterations=2, citations="off"),
+        )
+        bundle = ResourceBundle(
+            agent_id=card.id,
+            prompt="system",
+            model="fake-model",
+            sandbox=sandbox,
+        )
+        client = _Client([_response(content="done")])
+        agent = GenericAgent(card, client, bundle)
+        await agent.run([{"role": "user", "content": "edit"}])
+
+        first_call = client.chat.completions.calls[0]
+        names = [tool["function"]["name"] for tool in first_call["tools"]]
+        assert names == ["sandbox__read_file", "sandbox__apply_patch"]
+        system_prompt = first_call["messages"][0]["content"]
+        assert "sandbox__read_file" in system_prompt
+        assert "sandbox__apply_patch" in system_prompt
+        assert "sandbox__exec" not in system_prompt
+        assert "sandbox__write_file" not in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_allowlist_empty_denies_all_tools():
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    async with manager.session() as sandbox:
+        card = AgentCard(
+            id="developer",
+            name="Developer",
+            resources={"tools": []},
+            execution=Execution(max_iterations=2, citations="off"),
+        )
+        bundle = ResourceBundle(
+            agent_id=card.id,
+            prompt="system",
+            model="fake-model",
+            sandbox=sandbox,
+        )
+        client = _Client([_response(content="plain answer")])
+        agent = GenericAgent(card, client, bundle)
+        result = await agent.run([{"role": "user", "content": "hello"}])
+
+        assert result["output"] == "plain answer"
+        assert "tools" not in client.chat.completions.calls[0]
+        assert "## Tools" not in client.chat.completions.calls[0]["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_read_only_sandbox_hides_mutating_tools():
     manager = SandboxManager(SandboxConfig(allow_local_backend=True))
     async with manager.session() as sandbox:

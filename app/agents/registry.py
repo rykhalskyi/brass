@@ -48,6 +48,10 @@ class Resources(BaseModel):
     mcp: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     sandbox: str | None = None
+    # Optional per-agent allowlist of `server:tool` glob patterns. None means
+    # inherit all tools allowed by the security policy; an explicit empty list
+    # denies all tools.
+    tools: list[str] | None = None
 
 
 class AgentCard(BaseModel):

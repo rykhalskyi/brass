@@ -20,9 +20,15 @@ prompt:
   label: production
 model:
   provider: litellm
-  name: gemma3-4b-cpp
+  name: qwen2.5-coder-3b-cpp
   context_tokens: 8192
   max_output_tokens: 1024
+resources:
+  tools:
+  - sandbox:read_file
+  - sandbox:apply_patch
+  - sandbox:list_dir
+  - sandbox:grep
 execution:
   max_iterations: 8
   timeout_seconds: 900

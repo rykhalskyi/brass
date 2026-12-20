@@ -14,6 +14,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from fnmatch import fnmatchcase
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -254,8 +255,13 @@ class GenericAgent:
         if bundle is not None:
             if skills:
                 self._skill_tool_name = _expose_name(_SKILL_SERVER_ID, _SKILL_TOOL, set())
+                prompt_skills = (
+                    skills
+                    if self._tool_authorized(_SKILL_SERVER_ID, _SKILL_TOOL)
+                    else []
+                )
                 self._system_prompt = _compose_system_prompt(
-                    bundle.prompt, skills, self._skill_tool_name
+                    bundle.prompt, prompt_skills, self._skill_tool_name
                 )
             else:
                 self._system_prompt = bundle.prompt
@@ -651,6 +657,11 @@ class GenericAgent:
         return bindings
 
     def _tool_authorized(self, server_id: str, tool_name: str) -> bool:
+        allowlist = self.card.resources.tools
+        if allowlist is not None:
+            spec = f"{server_id}:{tool_name}"
+            if not any(fnmatchcase(spec, pattern) for pattern in allowlist):
+                return False
         if self._authorizer is None:
             return True
         return self._authorizer.can_use_tool(self._user or UserContext(), server_id, tool_name)
