@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+title="${1:-Fix: automated bug fix}"
+summary="${2:-Automated bug fix.}"
+
+repo=/workspace/repo
+branch_file=/workspace/.brass-branch
+
+[ -d "$repo/.git" ] || { echo "BLOCKED: repository not ready" >&2; exit 1; }
+[ -f "$branch_file" ] || { echo "BLOCKED: missing /workspace/.brass-branch" >&2; exit 1; }
+branch="$(tr -d '\r\n' < "$branch_file")"
+[ -n "$branch" ] || { echo "BLOCKED: empty branch name" >&2; exit 1; }
+
+git -C "$repo" checkout "$branch"
+git -C "$repo" add -A
+
+if git -C "$repo" diff --cached --quiet; then
+  echo "BLOCKED: no changes to commit" >&2
+  exit 1
+fi
+
+default_branch="$(git -C "$repo" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null \
+  | sed 's#refs/remotes/origin/##' || true)"
+if [ -z "$default_branch" ]; then
+  default_branch="$(git -C "$repo" remote show origin 2>/dev/null \
+    | awk '/HEAD branch/ {print $NF}' || true)"
+fi
+[ -n "$default_branch" ] || default_branch="main"
+[ "$branch" != "$default_branch" ] || {
+  echo "BLOCKED: refusing to push default branch" >&2
+  exit 1
+}
+
+git -C "$repo" commit -m "$title"
+git -C "$repo" push -u origin "$branch"
+
+files="$(git -C "$repo" diff --name-only HEAD~1 HEAD | paste -sd ', ' -)"
+body="${summary}"$'\n\n'"Changed files: ${files:-unknown}"
+
+url="$(cd "$repo" && gh pr list --head "$branch" --json url -q '.[0].url' 2>/dev/null || true)"
+if [ -z "$url" ]; then
+  url="$(cd "$repo" && gh pr create --head "$branch" --title "$title" --body "$body")"
+fi
+[ -n "$url" ] || { echo "BLOCKED: gh pr create returned no URL" >&2; exit 1; }
+
+echo "PR_URL: $url"

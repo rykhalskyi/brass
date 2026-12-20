@@ -1,3 +1,4 @@
+---
 id: bug_fix
 kind: workflow
 name: Bug Fix
@@ -6,9 +7,10 @@ enabled: true
 
 activation:
   description: >-
-    Fix a bug in a repository: the developer agent clones the repo, implements
-    the fix and opens a pull request; the reviewer agent reviews the branch and
-    posts remarks on the pull request. The user checks and merges manually.
+    Fix a bug in a repository: git_prep clones the repo and creates a fix
+    branch; developer applies a patch; git_publish commits, pushes and opens a
+    pull request; reviewer posts remarks on the pull request. The user checks
+    and merges manually.
   keywords:
     - bug
     - bugfix
@@ -23,17 +25,27 @@ activation:
 
 sandbox: github-dev
 nodes:
+  - id: git_prep
+    kind: agent
+    ref: git_prep
   - id: develop
     kind: agent
     ref: developer
+  - id: git_publish
+    kind: agent
+    ref: git_publish
   - id: review
     kind: agent
     ref: reviewer
 
 edges:
+  - from: git_prep
+    to: develop
   - from: develop
+    to: git_publish
+  - from: git_publish
     to: review
 
 execution:
   max_steps: 4
-  timeout_seconds: 1800
+  timeout_seconds: 2400

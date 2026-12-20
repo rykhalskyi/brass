@@ -1,11 +1,12 @@
+---
 id: developer
 kind: generic
 name: Developer
-description: Clone a repository, implement a bug fix, push a branch and open a pull
-  request.
+description: Implement a bug fix in an existing repository checkout and leave the
+  changes in the working tree.
 enabled: true
 activation:
-  description: Implement a bug fix in a repository and open a pull request.
+  description: Implement a bug fix in a repository checkout.
   keywords:
   - developer
   - implement
@@ -19,11 +20,11 @@ prompt:
   label: production
 model:
   provider: litellm
-  name: qwen2.5-coder-3b-cpp
+  name: gemma3-4b-cpp
   context_tokens: 8192
-  max_output_tokens: 4096
+  max_output_tokens: 1024
 execution:
-  max_iterations: 12
+  max_iterations: 8
   timeout_seconds: 900
   allow_delegation: false
   citations: 'off'
