@@ -19,6 +19,9 @@ RUN apt-get update \
     && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin sandbox
 
 COPY app/sandbox_runner.py /sandbox_runner.py
+COPY samples/bug_fix/scripts/brass-git-prep /usr/local/bin/brass-git-prep
+COPY samples/bug_fix/scripts/brass-git-publish /usr/local/bin/brass-git-publish
+RUN chmod 0755 /usr/local/bin/brass-git-prep /usr/local/bin/brass-git-publish
 
 USER sandbox
 EXPOSE 8080

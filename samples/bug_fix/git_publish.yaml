@@ -1,0 +1,31 @@
+---
+id: git_publish
+kind: generic
+name: Git Publish
+description: Commit the fix, push the branch, and open a pull request on GitHub.
+enabled: true
+activation:
+  description: Commit, push, and open a GitHub pull request for a bug-fix workflow.
+  keywords:
+  - git publish
+  - commit push
+  - open pull request
+  intent_categories:
+  - development
+  - workflow
+  priority: 15
+prompt:
+  provider: langfuse
+  name: git-publish-prompt
+  label: production
+model:
+  provider: litellm
+  name: gemma3-4b-cpp
+  context_tokens: 8192
+  max_output_tokens: 512
+execution:
+  max_iterations: 3
+  timeout_seconds: 300
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json
