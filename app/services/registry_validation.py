@@ -382,6 +382,20 @@ def _validate_agents(
                 raise AdminValidationError(
                     "enabled agent references disabled sandbox profile"
                 )
+        for pattern in card.resources.tools or []:
+            server = pattern.split(":", 1)[0]
+            if any(char in server for char in "*?["):
+                continue
+            if server in {"sandbox", "brass"}:
+                continue
+            if server not in mcp_servers:
+                raise AdminValidationError(
+                    "agent tool allowlist references unknown MCP server"
+                )
+            if enabled and not mcp_records[server].enabled:
+                raise AdminValidationError(
+                    "enabled agent tool allowlist references disabled MCP server"
+                )
 
 
 def _validate_workflows(

@@ -208,6 +208,55 @@ async def test_agent_tool_allowlist_hides_unpermitted_sandbox_tools():
 
 
 @pytest.mark.asyncio
+async def test_agent_tool_allowlist_supports_glob_patterns():
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    async with manager.session() as sandbox:
+        card = AgentCard(
+            id="developer",
+            name="Developer",
+            resources={"tools": ["sandbox:read_*", "sandbox:*_dir"]},
+            execution=Execution(max_iterations=2, citations="off"),
+        )
+        bundle = ResourceBundle(
+            agent_id=card.id,
+            prompt="system",
+            model="fake-model",
+            sandbox=sandbox,
+        )
+        client = _Client([_response(content="done")])
+        agent = GenericAgent(card, client, bundle)
+        await agent.run([{"role": "user", "content": "hello"}])
+
+        names = [
+            tool["function"]["name"]
+            for tool in client.chat.completions.calls[0]["tools"]
+        ]
+        assert names == ["sandbox__read_file", "sandbox__list_dir"]
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_allowlist_denies_runtime_binding():
+    card = AgentCard(
+        id="developer",
+        name="Developer",
+        resources={"tools": ["sandbox:read_file"]},
+        execution=Execution(max_iterations=2, citations="off"),
+    )
+    bundle = ResourceBundle(agent_id=card.id, prompt="system", model="fake-model")
+    agent = GenericAgent(card, _Client([]), bundle)
+    binding = _ToolBinding(
+        tool=McpTool(name="write_file", description="write", input_schema={}),
+        name="sandbox__write_file",
+        server_id="sandbox",
+    )
+    message = await agent._execute_tool_call(
+        _tool_call("sandbox__write_file", {"path": "x", "content": "y"}),
+        {"sandbox__write_file": binding},
+    )
+    assert "not authorized" in message["content"]
+
+
+@pytest.mark.asyncio
 async def test_agent_tool_allowlist_empty_denies_all_tools():
     manager = SandboxManager(SandboxConfig(allow_local_backend=True))
     async with manager.session() as sandbox:

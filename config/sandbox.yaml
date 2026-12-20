@@ -2,6 +2,8 @@
 # backend: local (dev/tests ephemeral workspace), docker (container per run via
 # Docker CLI) or kubernetes (Pod per run with the HTTP sandbox runner).
 # Kubernetes deployment overrides backend/namespace/image via SANDBOX_* env vars.
+# The pinned image includes brass-git-prep/brass-git-publish for bug_fix; local
+# dev runs on the host without this image and needs those scripts on PATH.
 # Local executes on the host as the Brass user and is disabled unless explicitly
 # enabled for development/tests (SANDBOX_ALLOW_LOCAL_BACKEND=true).
 backend: local
@@ -16,7 +18,7 @@ allowed_secrets:
   - brass-sandbox-github
 profiles:
   default:
-    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
+    image: ghcr.io/rykhalskyi/brass-sandbox:sha-9dac70f39b97b48715866d946fe8877b292dfb8c@sha256:f64a5a14dbcf66e710d3eae9dd740b7182c7da61aeb56dc9815706f061e955d7
     workdir: /workspace
     timeout_seconds: 30
     session_timeout_seconds: 900
@@ -29,7 +31,7 @@ profiles:
     memory_request: 128Mi
     memory_limit: 512Mi
   python-dev:
-    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
+    image: ghcr.io/rykhalskyi/brass-sandbox:sha-9dac70f39b97b48715866d946fe8877b292dfb8c@sha256:f64a5a14dbcf66e710d3eae9dd740b7182c7da61aeb56dc9815706f061e955d7
     workdir: /workspace
     timeout_seconds: 60
     session_timeout_seconds: 1800
@@ -42,7 +44,7 @@ profiles:
     memory_request: 256Mi
     memory_limit: 1Gi
   review:
-    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
+    image: ghcr.io/rykhalskyi/brass-sandbox:sha-9dac70f39b97b48715866d946fe8877b292dfb8c@sha256:f64a5a14dbcf66e710d3eae9dd740b7182c7da61aeb56dc9815706f061e955d7
     workdir: /workspace
     timeout_seconds: 30
     session_timeout_seconds: 900
@@ -55,7 +57,7 @@ profiles:
     memory_request: 128Mi
     memory_limit: 512Mi
   github-dev:
-    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
+    image: ghcr.io/rykhalskyi/brass-sandbox:sha-9dac70f39b97b48715866d946fe8877b292dfb8c@sha256:f64a5a14dbcf66e710d3eae9dd740b7182c7da61aeb56dc9815706f061e955d7
     workdir: /workspace
     timeout_seconds: 60
     session_timeout_seconds: 1800
@@ -80,7 +82,7 @@ profiles:
     memory_request: 256Mi
     memory_limit: 1Gi
   github-review:
-    image: ghcr.io/rykhalskyi/brass-sandbox:0.2.3
+    image: ghcr.io/rykhalskyi/brass-sandbox:sha-9dac70f39b97b48715866d946fe8877b292dfb8c@sha256:f64a5a14dbcf66e710d3eae9dd740b7182c7da61aeb56dc9815706f061e955d7
     workdir: /workspace
     timeout_seconds: 30
     session_timeout_seconds: 900
