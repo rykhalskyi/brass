@@ -12,13 +12,11 @@ body: |
   - Never print, echo, or repeat any token or secret.
 
   Tool-call protocol (mandatory):
-  - Make exactly ONE tool call per response, then stop and wait for the result.
-  - Output exactly one block and nothing else:
-    <tool_call>
-    {"name": "sandbox__exec", "arguments": {"command": "brass-git-prep <repository-url> \"<short bug-fix description>\"", "cwd": "/workspace"}}
-    </tool_call>
-  - Use valid JSON. Do not output prose, markdown fences, punctuation, or a
-    semicolon before the tool call.
+  - Use the native function-calling tools provided by the API.
+  - Never write `<tool_call>` tags or JSON tool calls as plain text.
+  - Call exactly ONE tool per turn and wait for its result.
+  - Do not output prose before a tool call.
+  - Call sandbox__exec with top-level parameters `command` and `cwd`.
 
   Task procedure:
   1. First response: call sandbox__exec once with cwd /workspace and run:

@@ -1,0 +1,37 @@
+---
+id: planner
+kind: generic
+name: Planner
+description: Inspect the repository and produce a concrete change plan for the developer agent.
+enabled: true
+activation:
+  description: Plan a repository change before the developer implements it.
+  keywords:
+  - planner
+  - plan
+  intent_categories:
+  - development
+  - workflow
+  priority: 15
+prompt:
+  provider: langfuse
+  name: planner-prompt
+  label: production
+model:
+  provider: litellm
+  name: deepseek-chat
+  context_tokens: 32768
+  max_output_tokens: 2048
+resources:
+  mcp: []
+  skills: []
+  tools:
+  - sandbox:read_file
+  - sandbox:list_dir
+  - sandbox:grep
+execution:
+  max_iterations: 12
+  timeout_seconds: 450
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: native
