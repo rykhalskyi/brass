@@ -78,7 +78,7 @@ class SecretEnvRef(BaseModel):
 
 
 class SandboxProfile(BaseModel):
-    image: str = "ghcr.io/rykhalskyi/brass-sandbox:sha-9dac70f39b97b48715866d946fe8877b292dfb8c@sha256:f64a5a14dbcf66e710d3eae9dd740b7182c7da61aeb56dc9815706f061e955d7"
+    image: str = "ghcr.io/rykhalskyi/brass-sandbox:sha-1cba74ba3f8de68c47ef73cafd634966a74669a6@sha256:547cd2ede57e4c6bbeacd9388a934a70e14f338a6fd2d4ea7c31200e81e866cc"
     backend: BackendName | None = None
     workdir: str = "/workspace"
     timeout_seconds: int = 30
