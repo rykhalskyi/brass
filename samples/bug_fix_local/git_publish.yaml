@@ -1,0 +1,33 @@
+id: git_publish_local
+kind: generic
+name: Git Publish (Local)
+description: Commit the fix, push the branch, and open a pull request on GitHub with a local model.
+enabled: true
+activation:
+  description: Commit, push, and open a GitHub pull request for a local bug-fix workflow.
+  keywords:
+  - git publish
+  - commit push
+  - open pull request
+  intent_categories:
+  - development
+  - workflow
+  priority: 15
+prompt:
+  provider: local
+  name: git_publish_local
+  label: production
+model:
+  provider: litellm
+  name: qwen2.5-coder-3b-cpp
+  context_tokens: 8192
+  max_output_tokens: 1024
+resources:
+  tools:
+  - sandbox:exec
+execution:
+  max_iterations: 5
+  timeout_seconds: 300
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json

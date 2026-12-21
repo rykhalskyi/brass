@@ -1,0 +1,33 @@
+id: git_prep_local
+kind: generic
+name: Git Prep (Local)
+description: Clone the repository and create the fix branch in the sandbox with a local model.
+enabled: true
+activation:
+  description: Prepare a repository checkout and fix branch for a local bug-fix workflow.
+  keywords:
+  - git prep
+  - prepare repository
+  - fix branch
+  intent_categories:
+  - development
+  - workflow
+  priority: 15
+prompt:
+  provider: local
+  name: git_prep_local
+  label: production
+model:
+  provider: litellm
+  name: qwen2.5-coder-3b-cpp
+  context_tokens: 8192
+  max_output_tokens: 1024
+resources:
+  tools:
+  - sandbox:exec
+execution:
+  max_iterations: 5
+  timeout_seconds: 300
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json
