@@ -10,6 +10,9 @@ activation:
     questions: summaries, translations, explanations, writing, planning,
     recommendations and general conversation.
   keywords:
+    - what is
+    - tell me
+    - explain
     - summarize
     - summary
     - translate
