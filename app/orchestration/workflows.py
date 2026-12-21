@@ -41,6 +41,7 @@ from ..security.approval import (
 from ..security.context import UserContext
 from ..security.policy import Authorizer
 from ..services.audit import audit_security_event
+from ..services.progress import summarize_agent_output
 from ..services.prompts import PromptRegistry
 from ..services.sandbox import SandboxConfig, SandboxSession
 from ..services.tracing import span
@@ -462,14 +463,37 @@ def _status_emitter(config: RunnableConfig | None) -> Callable[..., Any] | None:
 
 
 def _emit_agent_status(
-    emitter: Callable[..., Any] | None, description: str, done: bool = False
+    emitter: Callable[..., Any] | None,
+    description: str,
+    done: bool = False,
+    chat: str | None = None,
 ) -> None:
     if not callable(emitter):
         return
     try:
-        emitter(description, done)
+        if chat is None:
+            emitter(description, done)
+        else:
+            try:
+                emitter(description, done, chat)
+            except TypeError:
+                emitter(description, done)
     except Exception:
         logger.debug("workflow status emission failed", exc_info=True)
+
+
+def _emit_agent_progress(
+    emitter: Callable[..., Any] | None,
+    agent_name: str,
+    message: str,
+) -> None:
+    status_message = str(message).replace("`", "")
+    _emit_agent_status(
+        emitter,
+        f"Agent {agent_name}: {status_message}",
+        False,
+        f"**{agent_name}** {message}",
+    )
 
 
 class _AgentRunner:
@@ -574,6 +598,9 @@ class _AgentRunner:
             prior_sandbox = prior.get("sandbox_id")
             if sandbox_id or prior_sandbox:
                 resume_state["sandbox_id"] = sandbox_id or prior_sandbox
+            def progress_callback(kind: str, message: str) -> None:
+                _emit_agent_progress(emitter, agent_name, message)
+
             agent = self._factory.build(
                 card,
                 bundle,
@@ -586,18 +613,43 @@ class _AgentRunner:
                 workflow_id=state.get("workflow_id"),
                 node_id=node_id,
                 resume_state=resume_state,
+                progress_callback=progress_callback if callable(emitter) else None,
             )
-            _emit_agent_status(emitter, f"Agent {agent_name} is working…")
+            _emit_agent_status(
+                emitter,
+                f"Agent {agent_name} is working…",
+                False,
+                f"**{agent_name}** started",
+            )
             result = _normalize_result(
                 card.id,
                 await run_agent(card, agent, messages, on_chunk=None),
             )
-            if result.get("status") == "timeout":
-                _emit_agent_status(emitter, f"Agent {agent_name} timed out", True)
-            elif result.get("status") == "ok":
-                _emit_agent_status(emitter, f"Agent {agent_name} finished", True)
+            summary = summarize_agent_output(
+                result.get("output"), str(result.get("status") or "ok")
+            )
+            status = result.get("status")
+            if status == "timeout":
+                _emit_agent_status(
+                    emitter,
+                    f"Agent {agent_name} timed out",
+                    True,
+                    f"**{agent_name}** timed out",
+                )
+            elif status == "ok":
+                _emit_agent_status(
+                    emitter,
+                    f"Agent {agent_name} finished",
+                    True,
+                    f"**{agent_name}** finished: {summary}",
+                )
             else:
-                _emit_agent_status(emitter, f"Agent {agent_name} failed", True)
+                _emit_agent_status(
+                    emitter,
+                    f"Agent {agent_name} failed",
+                    True,
+                    f"**{agent_name}** failed: {summary}",
+                )
             agent_span.update(
                 output=result["output"],
                 metadata={"status": result["status"], "citations": result.get("citations", [])},

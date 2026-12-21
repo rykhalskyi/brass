@@ -177,6 +177,57 @@ async def test_graph_streams_custom_chunks_and_persists_state():
     assert state.values["agent_results"][-1]["usage"] == {}
 
 
+async def test_graph_stream_keeps_tool_progress_status_until_finish():
+    class ProgressAgent(FakeAgent):
+        def __init__(self, card, bundle, callback):
+            super().__init__(card, bundle)
+            self.callback = callback
+
+        async def astream_chunks(self, messages):
+            if self.callback is not None:
+                self.callback("tool_started", "reading `/workspace/repo/a.py`")
+            async for chunk in super().astream_chunks(messages):
+                yield chunk
+
+    class ProgressFactory(FakeFactory):
+        def build(self, card, bundle=None, **kwargs):
+            return ProgressAgent(card, bundle, kwargs.get("progress_callback"))
+
+    registry = AgentRegistry.load(get_settings().agents_dir)
+    graph = _graph(registry, ProgressFactory())
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-progress-agent",
+                "conversation_id": "conv-progress-agent",
+                "stream": True,
+                "messages": [{"role": "user", "content": "hello"}],
+                "explicit_agent_id": "general_assistant",
+            },
+            config={"configurable": {"thread_id": "conv-progress-agent"}},
+            stream_mode="custom",
+        )
+    ]
+    streamed = "".join(
+        (chunk["choices"][0]["delta"] or {}).get("content") or ""
+        for chunk in chunks
+        if chunk.get("choices")
+    )
+    assert streamed == (
+        "> **General Assistant** reading `/workspace/repo/a.py`\nfake reply"
+    )
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert [status["description"] for status in statuses] == [
+        "Agent General Assistant: reading /workspace/repo/a.py",
+        "Agent General Assistant finished",
+    ]
+
+
 async def test_graph_resolves_agent_resources_into_bundle():
     settings = get_settings()
     mcp, skills = _load_registries()

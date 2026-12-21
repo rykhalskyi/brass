@@ -1,0 +1,34 @@
+id: reviewer_local
+kind: generic
+name: Reviewer (Local)
+description: Review a pull request and post review remarks to GitHub with a local model.
+enabled: true
+activation:
+  description: Review a pull request branch and post review remarks with a local model.
+  keywords:
+  - reviewer
+  - review pull request
+  intent_categories:
+  - development
+  priority: 15
+prompt:
+  provider: local
+  name: reviewer_local
+  label: production
+model:
+  provider: litellm
+  name: llama3.2-3b-cpp
+  context_tokens: 4096
+  max_output_tokens: 1024
+resources:
+  tools:
+  - sandbox:exec
+  - sandbox:read_file
+  - sandbox:list_dir
+  - sandbox:grep
+execution:
+  max_iterations: 8
+  timeout_seconds: 600
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json

@@ -279,6 +279,140 @@ async def test_workflow_streaming_aggregates_into_chunks():
     assert statuses[-1]["done"] is True
 
 
+async def test_workflow_stream_emits_persistent_progress_messages():
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory({"developer": "part one", "reviewer": "part two"})
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-progress",
+                "conversation_id": "conv-progress",
+                "stream": True,
+                "messages": [{"role": "user", "content": "do the task"}],
+                "explicit_workflow_id": "dev_review",
+            },
+            config={"configurable": {"thread_id": "conv-progress"}},
+            stream_mode="custom",
+        )
+    ]
+    streamed = "".join(
+        (chunk["choices"][0]["delta"] or {}).get("content") or ""
+        for chunk in chunks
+        if chunk.get("choices")
+    )
+    assert "> **Workflow Developer Review** started\n" in streamed
+    assert "> **Developer** started\n" in streamed
+    assert "> **Developer** finished: part one\n" in streamed
+    assert "> **Reviewer** finished: part two\n" in streamed
+    assert "> **Workflow Developer Review** finished\n\n" in streamed
+    assert streamed.rstrip().endswith("part two")
+
+
+async def test_workflow_stream_progress_messages_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("PROGRESS_MESSAGES", "false")
+    get_settings.cache_clear()
+    try:
+        agents = _agents("developer", "reviewer")
+        factory = ScriptedFactory({"developer": "part one", "reviewer": "part two"})
+        workflows = _workflow_registry(_base_workflow(), agents, factory)
+        graph = build_graph(agents, factory, workflow_registry=workflows)
+        chunks = [
+            chunk
+            async for chunk in graph.astream(
+                {
+                    "request_id": "req-progress-off",
+                    "conversation_id": "conv-progress-off",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "do the task"}],
+                    "explicit_workflow_id": "dev_review",
+                },
+                config={"configurable": {"thread_id": "conv-progress-off"}},
+                stream_mode="custom",
+            )
+        ]
+    finally:
+        get_settings.cache_clear()
+
+    streamed = "".join(
+        (chunk["choices"][0]["delta"] or {}).get("content") or ""
+        for chunk in chunks
+        if chunk.get("choices")
+    )
+    assert "> **Workflow" not in streamed
+    assert "part one" in streamed and "part two" in streamed
+    statuses = [
+        chunk["brass_status"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert statuses[0]["description"] == "Workflow Developer Review started"
+    assert statuses[-1]["description"] == "Workflow Developer Review finished"
+
+
+async def test_workflow_stream_reports_tool_progress_from_agent():
+    class ProgressAgent(ScriptedAgent):
+        def __init__(self, card, bundle, callback):
+            super().__init__(card, bundle, "done")
+            self.callback = callback
+
+        async def run(self, messages):
+            if self.callback is not None:
+                self.callback("tool_started", "reading `/workspace/repo/a.py`")
+                self.callback("tool_finished", "`sandbox__read_file` done")
+            return await super().run(messages)
+
+    class ProgressFactory:
+        def build(self, card, bundle=None, **kwargs):
+            return ProgressAgent(card, bundle, kwargs.get("progress_callback"))
+
+    agents = _agents("developer")
+    workflow = {
+        "id": "progress_flow",
+        "name": "Progress Flow",
+        "nodes": [{"id": "develop", "kind": "agent", "ref": "developer"}],
+    }
+    factory = ProgressFactory()
+    workflows = _workflow_registry(workflow, agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    chunks = [
+        chunk
+        async for chunk in graph.astream(
+            {
+                "request_id": "req-tool-progress",
+                "conversation_id": "conv-tool-progress",
+                "stream": True,
+                "messages": [{"role": "user", "content": "do the task"}],
+                "explicit_workflow_id": "progress_flow",
+            },
+            config={"configurable": {"thread_id": "conv-tool-progress"}},
+            stream_mode="custom",
+        )
+    ]
+    streamed = "".join(
+        (chunk["choices"][0]["delta"] or {}).get("content") or ""
+        for chunk in chunks
+        if chunk.get("choices")
+    )
+    assert "> **Developer** reading `/workspace/repo/a.py`\n" in streamed
+    assert "> **Developer** `sandbox__read_file` done\n" in streamed
+    statuses = [
+        chunk["brass_status"]["description"]
+        for chunk in chunks
+        if isinstance(chunk, dict) and isinstance(chunk.get("brass_status"), dict)
+    ]
+    assert statuses == [
+        "Workflow Progress Flow started",
+        "Agent Developer is working…",
+        "Agent Developer: reading /workspace/repo/a.py",
+        "Agent Developer: sandbox__read_file done",
+        "Agent Developer finished",
+        "Workflow Progress Flow finished",
+    ]
+
+
 async def test_workflow_stream_reports_failed_final_status():
     agents = _agents("developer")
     factory = ScriptedFactory({"developer": {"output": "boom", "status": "failed"}})

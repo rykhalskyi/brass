@@ -24,6 +24,27 @@ _SECRET_VALUE_RE = re.compile(
     r"|Bearer\s+[A-Za-z0-9._~+/=\-]{4,}"
     r")"
 )
+_URL_CREDENTIALS_RE = re.compile(
+    r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"
+)
+_AUTH_HEADER_RE = re.compile(
+    r"((?:authorization|proxy-authorization)[\"']?\s*[:=]\s*[\"']?)"
+    r"(?:(?:basic|bearer|token|digest)\s+)?[^\s\"',}]+",
+    re.IGNORECASE,
+)
+_SENSITIVE_ASSIGNMENT_RE = re.compile(
+    r"\b([A-Za-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|"
+    r"private[_-]?key|access[_-]?key|credential)[A-Za-z0-9_-]*)="
+    r"([^\s\"']+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_value_patterns(text: str) -> str:
+    text = _URL_CREDENTIALS_RE.sub(r"\1[redacted]@", text)
+    text = _AUTH_HEADER_RE.sub(r"\1[redacted]", text)
+    text = _SENSITIVE_ASSIGNMENT_RE.sub(r"\1=[redacted]", text)
+    return _SECRET_VALUE_RE.sub("[redacted]", text)
 
 
 def _truncate(value: str, limit: int = _MAX_STRING_CHARS) -> str:
@@ -33,7 +54,7 @@ def _truncate(value: str, limit: int = _MAX_STRING_CHARS) -> str:
 
 
 def _sanitize_string(value: str) -> str:
-    return _truncate(_SECRET_VALUE_RE.sub("[redacted]", value))
+    return _truncate(_redact_value_patterns(value))
 
 
 def _sanitize_value(value: Any, depth: int) -> Any:
@@ -90,3 +111,14 @@ def scrub_approval_secrets(value: str) -> str:
         return value
     text = _APPROVAL_MARKER_RE.sub("[approval requested]", value)
     return _QUERY_TOKEN_RE.sub(r"\1[redacted]", text)
+
+
+def redact_text(value: Any, limit: int = 200) -> str:
+    """Return a one-line, secret-redacted, bounded string for user-facing progress."""
+    text = _redact_value_patterns(scrub_approval_secrets(str(value)))
+    text = " ".join(text.replace("\x00", " ").split())
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return f"{text[: limit - 3]}..."

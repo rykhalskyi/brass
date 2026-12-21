@@ -1,0 +1,66 @@
+---
+id: bug_fix_local
+kind: workflow
+name: Bug Fix (Local)
+description: Plan, implement, publish, and review a repository fix with a local llama3.2 model.
+enabled: true
+
+activation:
+  description: >-
+    Fix a bug in a repository using a local llama3.2-3b model with the
+    text_json tool protocol: git_prep clones the repo and creates a fix branch;
+    planner produces a concrete change plan; developer applies the planned
+    patch; git_publish commits, pushes and opens a pull request; reviewer posts
+    remarks on the pull request. The user checks and merges manually.
+  keywords:
+    - bug
+    - bugfix
+    - fix bug
+    - pull request
+    - pr
+    - repository
+    - local model fix
+    - local model
+    - local bug fix
+    - local llama
+    - bug_fix_local
+  intent_categories:
+    - development
+    - workflow
+  priority: 30
+
+sandbox: github-dev
+nodes:
+  - id: git_prep
+    kind: agent
+    ref: git_prep_local
+  - id: plan
+    kind: agent
+    ref: planner_local
+  - id: develop
+    kind: agent
+    ref: developer_local
+  - id: git_publish
+    kind: agent
+    ref: git_publish_local
+  - id: review
+    kind: agent
+    ref: reviewer_local
+
+edges:
+  - from: git_prep
+    to: plan
+    when: "'BRANCH_NAME:' in $state.git_prep.output"
+  - from: plan
+    to: develop
+    when: "'PLAN_READY' in $state.plan.output"
+  - from: develop
+    to: git_publish
+    when: "'CHANGES_READY' in $state.develop.output"
+  - from: git_publish
+    to: review
+    when: "'PR_URL:' in $state.git_publish.output"
+
+execution:
+  max_steps: 5
+  timeout_seconds: 3000
