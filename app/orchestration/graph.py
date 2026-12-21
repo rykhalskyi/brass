@@ -661,14 +661,17 @@ def build_graph(
                 bundle = replace(bundle, sandbox=sandbox)
             agent_name = _display_name(card)
             progress_callback = None
+            status_sent = False
             if state.get("stream"):
 
                 def progress_callback(kind: str, message: str) -> None:
+                    nonlocal status_sent
                     status_message = str(message).replace("`", "")
                     _write_stream_status(
                         f"Agent {agent_name}: {status_message}"
                     )
                     _write_stream_progress(f"**{agent_name}** {message}")
+                    status_sent = True
 
             try:
                 agent = factory.build(
@@ -690,7 +693,6 @@ def build_graph(
                 on_chunk = None
                 if state.get("stream"):
                     writer = _stream_writer()
-                    status_sent = False
 
                     def on_chunk(chunk: dict[str, Any]) -> None:
                         nonlocal status_sent

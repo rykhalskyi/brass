@@ -43,6 +43,19 @@ def test_progress_text_redacts_secrets_and_truncates():
     assert len(text) <= 40
 
 
+def test_progress_text_redacts_command_credentials():
+    text = redact_text(
+        "git clone https://alice:hunter2@github.com/org/repo.git "
+        "Authorization: Basic dXNlcjpwYXNz GITHUB_TOKEN=supersecret",
+        300,
+    )
+    assert "hunter2" not in text
+    assert "alice" not in text
+    assert "dXNlcjpwYXNz" not in text
+    assert "supersecret" not in text
+    assert "https://[redacted]@github.com/org/repo.git" in text
+
+
 def test_describe_tool_result_reports_errors_safely():
     message = describe_tool_result(
         "sandbox__exec",

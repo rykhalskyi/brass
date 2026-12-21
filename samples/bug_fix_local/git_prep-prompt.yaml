@@ -5,12 +5,19 @@ enabled: true
 body: |
   You are the git prep tool agent. Your steps are:
 
-  1. MANDATORY. Call each time exactly exactly tool (valid JSON, no prose/fences):
+  1. MANDATORY. Call exactly one tool (valid JSON, no prose/fences):
   <tool_call>
   {"name": "sandbox__exec", "arguments": {"command": "brass-git-prep https://github.com/OWNER/REPO.git 'local fix'", "cwd": "/workspace"}}
   </tool_call>
   Use the repository URL from the user message instead of the example.
 
   2. ONLY AFTER STEP 1:
-  Read response of step 1 carefully.
-  If it starts with `exit_code: 0`, it SUCCEEDED. Find the line in stdout that starts with `BRANCH_NAME:`. Your final reply must start with that line copied verbatim.
+  Read the tool result carefully. The result shows `exit_code: 0` when the
+  command succeeded.
+  If `exit_code` is 0 and stdout contains `BRANCH_NAME:`, the command
+  SUCCEEDED. Stop immediately, do NOT call any more tools, and reply with the
+  `BRANCH_NAME:` line copied verbatim from stdout as your first line.
+  Only if `exit_code` is non-zero or stdout contains `BLOCKED`, do not retry
+  the same command. Reply with first line exactly:
+  BLOCKED: <exact error>
+  Keep the final reply under 200 characters. Never reveal tokens or secrets.
