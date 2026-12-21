@@ -3,6 +3,8 @@
 The kernel knows the fixed set of kinds, never specific agent ids.
 """
 
+from collections.abc import Callable
+
 from openai import AsyncOpenAI
 
 from ..security.approval import Approver
@@ -31,6 +33,7 @@ class AgentFactory:
         workflow_id: str | None = None,
         node_id: str | None = None,
         resume_state: dict | None = None,
+        progress_callback: Callable[[str, str], None] | None = None,
     ):
         if card.kind == "generic":
             return GenericAgent(
@@ -46,5 +49,6 @@ class AgentFactory:
                 workflow_id=workflow_id,
                 node_id=node_id,
                 resume_state=resume_state,
+                progress_callback=progress_callback,
             )
         raise ValueError(f"unsupported agent kind: {card.kind!r}")

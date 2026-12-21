@@ -44,6 +44,11 @@ from ..services.citations import (
 )
 from ..services.langfuse import resolve_prompt
 from ..services.mcp import McpTool, McpToolResult, call_tool, list_tools_cached
+from ..services.progress import (
+    describe_tool_call,
+    describe_tool_result,
+    tool_error_detail,
+)
 from ..services.sandbox import (
     call_sandbox_tool,
     sandbox_mcp_tool,
@@ -229,6 +234,7 @@ class GenericAgent:
         workflow_id: str | None = None,
         node_id: str | None = None,
         resume_state: dict[str, Any] | None = None,
+        progress_callback: Callable[[str, str], None] | None = None,
     ) -> None:
         self.card = card
         self._client = client
@@ -238,6 +244,7 @@ class GenericAgent:
         self._approver = approver
         self._request_id = request_id
         self._conversation_id = conversation_id
+        self._progress_callback = progress_callback
         bundle_sandbox = bundle.sandbox if bundle is not None else None
         self._sandbox_id = sandbox_id or getattr(bundle_sandbox, "id", None)
         self._workflow_id = workflow_id
@@ -276,6 +283,15 @@ class GenericAgent:
         ) as prompt_span:
             self._system_prompt = resolve_prompt(card)
             prompt_span.update(metadata={"length": len(self._system_prompt)})
+
+    def _emit_progress(self, kind: str, message: str) -> None:
+        callback = self._progress_callback
+        if callback is None:
+            return
+        try:
+            callback(kind, message)
+        except Exception:  # noqa: BLE001 - progress is best-effort
+            logger.debug("agent progress emission failed", exc_info=True)
 
     def _model(self) -> str:
         if self.bundle is not None:
@@ -835,6 +851,7 @@ class GenericAgent:
                         agent_id=self.card.id,
                         reason=str(exc)[:200],
                     )
+                    self._emit_progress("error", "invalid tool call; retrying")
                     chat_messages.append({"role": "assistant", "content": content})
                     chat_messages.append(
                         {
@@ -1039,6 +1056,7 @@ class GenericAgent:
                 tool=safe_name,
                 reason="unknown_tool",
             )
+            self._emit_progress("error", f"unknown tool `{safe_name}`")
             return _tool_message(call_id, f"Tool error: unknown tool {safe_name!r}.")
 
         try:
@@ -1062,6 +1080,12 @@ class GenericAgent:
                 reason="invalid_arguments",
                 error_type=type(exc).__name__,
             )
+            self._emit_progress(
+                "tool_finished",
+                describe_tool_result(
+                    binding.name, ok=False, detail="invalid arguments"
+                ),
+            )
             return _tool_message(call_id, f"Tool error: invalid arguments: {exc}")
 
         server_id = self._binding_server_id(binding)
@@ -1080,6 +1104,12 @@ class GenericAgent:
                 agent_id=self.card.id,
                 **_tool_event_fields(binding),
                 reason="not_authorized",
+            )
+            self._emit_progress(
+                "tool_finished",
+                describe_tool_result(
+                    binding.name, ok=False, detail="not authorized"
+                ),
             )
             return _tool_message(call_id, f"Tool error: not authorized to use tool {name!r}.")
 
@@ -1123,6 +1153,9 @@ class GenericAgent:
                         **_tool_event_fields(binding),
                         reason="approval_required",
                         approval_id=pending.record.id,
+                    )
+                    self._emit_progress(
+                        "approval", f"waiting for approval for `{binding.name}`"
                     )
                     raise
                 except ApprovalConflict as conflict:
@@ -1168,12 +1201,21 @@ class GenericAgent:
                     detail = f"approval denied for tool {name!r}"
                 else:
                     detail = f"approval required for tool {name!r}"
+                self._emit_progress(
+                    "tool_finished",
+                    describe_tool_result(
+                        binding.name, ok=False, detail=detail
+                    ),
+                )
                 return _tool_message(call_id, f"Tool error: {detail}.")
 
         emit_event(
             "tool_execution_started",
             agent_id=self.card.id,
             **_tool_event_fields(binding),
+        )
+        self._emit_progress(
+            "tool_started", describe_tool_call(binding.name, arguments)
         )
         try:
             if binding.handler is not None:
@@ -1198,6 +1240,14 @@ class GenericAgent:
                 **_tool_event_fields(binding),
                 error_type=type(exc).__name__,
             )
+            self._emit_progress(
+                "tool_finished",
+                describe_tool_result(
+                    binding.name,
+                    ok=False,
+                    detail=f"{type(exc).__name__}: {exc}",
+                ),
+            )
             return _tool_message(call_id, f"Tool error: {exc}")
 
         citations = [] if result.is_error else self._register_citations(result.citations)
@@ -1215,6 +1265,14 @@ class GenericAgent:
             **_tool_event_fields(binding),
             status="error" if result.is_error else "ok",
             sources=[citation.id for citation in citations],
+        )
+        self._emit_progress(
+            "tool_finished",
+            describe_tool_result(
+                binding.name,
+                ok=not result.is_error,
+                detail=tool_error_detail(result.text) if result.is_error else None,
+            ),
         )
         text = f"ERROR: {result.text}" if result.is_error else result.text
         if citations and self._citations_mode() == "inline":
@@ -1320,6 +1378,7 @@ class GenericAgent:
                             agent_id=self.card.id,
                             reason=str(exc)[:200],
                         )
+                        self._emit_progress("error", "invalid tool call; retrying")
                         chat_messages.append({"role": "assistant", "content": raw_content})
                         chat_messages.append(
                             {

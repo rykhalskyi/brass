@@ -90,3 +90,14 @@ def scrub_approval_secrets(value: str) -> str:
         return value
     text = _APPROVAL_MARKER_RE.sub("[approval requested]", value)
     return _QUERY_TOKEN_RE.sub(r"\1[redacted]", text)
+
+
+def redact_text(value: Any, limit: int = 200) -> str:
+    """Return a one-line, secret-redacted, bounded string for user-facing progress."""
+    text = _SECRET_VALUE_RE.sub("[redacted]", scrub_approval_secrets(str(value)))
+    text = " ".join(text.replace("\x00", " ").split())
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return f"{text[: limit - 3]}..."

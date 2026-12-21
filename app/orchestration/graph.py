@@ -215,6 +215,32 @@ def _write_stream_status(description: str, done: bool = False) -> None:
     _stream_writer()(_stream_status_chunk(description, done))
 
 
+def _stream_progress_chunk(content: str) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-progress",
+        "object": "chat.completion.chunk",
+        "choices": [
+            {"index": 0, "delta": {"content": content}, "finish_reason": None}
+        ],
+    }
+
+
+def _format_stream_progress(
+    content: str | None, *, final: bool = False
+) -> str | None:
+    if not content or not get_settings().progress_messages:
+        return None
+    line = content if content.startswith("> ") else f"> {content}"
+    suffix = "\n\n" if final else "\n"
+    return f"{line}{suffix}"
+
+
+def _write_stream_progress(content: str | None, *, final: bool = False) -> None:
+    text = _format_stream_progress(content, final=final)
+    if text:
+        _stream_writer()(_stream_progress_chunk(text))
+
+
 def _display_name(card: Any) -> str:
     return getattr(card, "name", "") or getattr(card, "id", "")
 
@@ -231,13 +257,15 @@ def _emit_workflow_final(
     if status == "approval_required" and not denied:
         return
     if denied:
-        _write_stream_status(f"Workflow {workflow_name} stopped", done=True)
+        description, verb = f"Workflow {workflow_name} stopped", "stopped"
     elif status == "ok":
-        _write_stream_status(f"Workflow {workflow_name} finished", done=True)
+        description, verb = f"Workflow {workflow_name} finished", "finished"
     elif status == "timeout":
-        _write_stream_status(f"Workflow {workflow_name} timed out", done=True)
+        description, verb = f"Workflow {workflow_name} timed out", "timed out"
     else:
-        _write_stream_status(f"Workflow {workflow_name} failed", done=True)
+        description, verb = f"Workflow {workflow_name} failed", "failed"
+    _write_stream_status(description, done=True)
+    _write_stream_progress(f"**Workflow {workflow_name}** {verb}", final=True)
 
 
 def _agent_resume_state(
@@ -283,6 +311,7 @@ def _approval_update(
     message = format_approval_message(record, settings)
     if state.get("stream"):
         _write_stream_status("Waiting for approval…")
+        _write_stream_progress("Waiting for approval…", final=True)
         if write_stream:
             _write_stream_content(agent_id or "approval", message)
     return {
@@ -631,6 +660,16 @@ def build_graph(
                 _notify_sandbox(config, sandbox_id)
                 bundle = replace(bundle, sandbox=sandbox)
             agent_name = _display_name(card)
+            progress_callback = None
+            if state.get("stream"):
+
+                def progress_callback(kind: str, message: str) -> None:
+                    status_message = str(message).replace("`", "")
+                    _write_stream_status(
+                        f"Agent {agent_name}: {status_message}"
+                    )
+                    _write_stream_progress(f"**{agent_name}** {message}")
+
             try:
                 agent = factory.build(
                     card,
@@ -645,6 +684,7 @@ def build_graph(
                     resume_state=_agent_resume_state(
                         state, user, card.id, sandbox_id=sandbox_id
                     ),
+                    progress_callback=progress_callback,
                 )
                 messages = state.get("messages", [])
                 on_chunk = None
@@ -782,6 +822,7 @@ def build_graph(
         ) as workflow_span:
             if state.get("stream"):
                 _write_stream_status(f"Workflow {workflow_name} started")
+                _write_stream_progress(f"**Workflow {workflow_name}** started")
             profile = workflow_sandbox_profile(card, registry)
             sandbox = None
             sandbox_id = None
@@ -853,8 +894,15 @@ def build_graph(
                 if state.get("stream"):
                     writer = _stream_writer()
 
-                    def emit_status(description: str, done: bool = False) -> None:
+                    def emit_status(
+                        description: str,
+                        done: bool = False,
+                        chat: str | None = None,
+                    ) -> None:
                         writer(_stream_status_chunk(description, done))
+                        text = _format_stream_progress(chat)
+                        if text:
+                            writer(_stream_progress_chunk(text))
 
                     inner_configurable["status_emitter"] = emit_status
                 initial = {

@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     sandbox_runner_port: int | None = None
     sandbox_startup_timeout_seconds: int | None = None
 
+    # Streaming progress messages (persistent chat lines alongside live status)
+    progress_messages: bool = True
+
     # Defaults
     default_model: str = "llama3.2-3b-cpp"
 

@@ -20,6 +20,10 @@ activation:
     - pr
     - repository
     - local model fix
+    - local model
+    - local bug fix
+    - local qwen
+    - bug_fix_local
   intent_categories:
     - development
     - workflow
