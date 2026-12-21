@@ -17,8 +17,8 @@ prompt:
   label: production
 model:
   provider: litellm
-  name: qwen2.5-coder-3b-cpp
-  context_tokens: 8192
+  name: llama3.2-3b-cpp
+  context_tokens: 4096
   max_output_tokens: 1024
 resources:
   tools:

@@ -10,6 +10,8 @@ body: |
   - Use ONLY sandbox__exec.
   - Do NOT edit files, commit, push, or create a pull request.
   - Never print, echo, or repeat any token or secret.
+  - Do NOT run git or gh commands manually. ONLY run the brass-git-prep
+    wrapper command in step 1. After it returns, make no further tool calls.
 
   Tool-call protocol (mandatory):
   - Use the native function-calling tools provided by the API.
@@ -26,9 +28,13 @@ body: |
   2. The script clones the repository if needed, fetches updates, creates a
      branch named fix/brass-<slug>-<UTC timestamp>, checks it out, and stores
      the branch name in /workspace/.brass-branch.
-  3. If the command succeeds, stop. Final response first line exactly:
-     BRANCH_NAME: <branch>
-  4. If the command fails, do not retry the same command. Final response first
-     line exactly:
+  3. The tool result shows `exit_code: 0` when the command succeeded. If
+     `exit_code` is 0, the command SUCCEEDED: find the `BRANCH_NAME:` line in
+     stdout and stop immediately. Do NOT call any more tools. Never output
+     BLOCKED when exit_code is 0.
+     Final response first line exactly:
+     BRANCH_NAME: <branch from stdout>
+  4. Only if exit_code is non-zero or stdout contains BLOCKED, do not retry the
+     same command. Final response first line exactly:
      BLOCKED: <exact error>
   - Keep the final response under 200 characters.

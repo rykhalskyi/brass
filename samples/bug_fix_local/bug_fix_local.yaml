@@ -2,12 +2,12 @@
 id: bug_fix_local
 kind: workflow
 name: Bug Fix (Local)
-description: Plan, implement, publish, and review a repository fix with a local Qwen model.
+description: Plan, implement, publish, and review a repository fix with a local llama3.2 model.
 enabled: true
 
 activation:
   description: >-
-    Fix a bug in a repository using a local qwen2.5-coder model with the
+    Fix a bug in a repository using a local llama3.2-3b model with the
     text_json tool protocol: git_prep clones the repo and creates a fix branch;
     planner produces a concrete change plan; developer applies the planned
     patch; git_publish commits, pushes and opens a pull request; reviewer posts
@@ -22,7 +22,7 @@ activation:
     - local model fix
     - local model
     - local bug fix
-    - local qwen
+    - local llama
     - bug_fix_local
   intent_categories:
     - development
