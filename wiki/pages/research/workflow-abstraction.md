@@ -2,7 +2,7 @@
 created: 2026-12-01
 type: research
 status: proposed
-summary: Workflow as the single routable abstraction (agents auto-lifted into single-node workflows), two-gate selection, and Langfuse prompts/tracing from Phase 1.
+summary: Workflow as the single routable abstraction (routable agents auto-lifted into single-node workflows), two-gate selection, and Langfuse prompts/tracing from Phase 1.
 ---
 
 # Workflow as the Routable Abstraction
@@ -14,10 +14,14 @@ and the Phase 1 roadmap in
 Resolves the "agents vs. workflows at routing time" ambiguity by making workflows the
 only routable unit, with agents lifted into single-node workflows automatically.
 
+> **Update (D-46):** direct routing is opt-in via `routable: true` on the agent card.
+> Only enabled routable agents auto-lift into `agent:<id>`; workflow-only agents remain
+> usable as workflow `ref:` targets but are never selected directly.
+
 ## Decisions
 
-- **D-10** — Workflow is the only routable abstraction; every agent card is auto-lifted
-  into a single-node workflow at registry build time.
+- **D-10** — Workflow is the only routable abstraction; every enabled routable agent card
+  is auto-lifted into a single-node workflow at registry build time (refined by D-46).
 - **D-11** — Selection is two-gate: rule/explicit trigger, then complexity-gated semantic
   match, so single-agent workflows win by default.
 - **D-12** — Langfuse prompts and tracing are part of Phase 1: prompts resolved as an

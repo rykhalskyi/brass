@@ -431,7 +431,7 @@ def build_graph(
         if explicit_agent and workflows is not None:
             explicit_agent_card = registry.get(explicit_agent)
             if (
-                (explicit_agent_card is None or not explicit_agent_card.routable)
+                (explicit_agent_card is None or not explicit_agent_card.is_routable)
                 and workflows.get(explicit_agent) is not None
             ):
                 explicit_workflow = explicit_workflow or explicit_agent

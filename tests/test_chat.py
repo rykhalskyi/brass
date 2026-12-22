@@ -23,10 +23,12 @@ def test_explicit_agent_id_requires_routable():
         [
             AgentCard(id="general", name="General", routable=True),
             AgentCard(id="workflow_only", name="Workflow Only"),
+            AgentCard(id="disabled", name="Disabled", enabled=False, routable=True),
         ]
     )
     assert _explicit_agent_id("general", registry) == "general"
     assert _explicit_agent_id("workflow_only", registry) is None
+    assert _explicit_agent_id("disabled", registry) is None
     assert _explicit_agent_id("brass", registry) is None
 
 

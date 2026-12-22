@@ -103,15 +103,18 @@ class AgentCard(BaseModel):
     resources: Resources = Field(default_factory=Resources)
     execution: Execution = Field(default_factory=Execution)
 
+    @property
+    def is_routable(self) -> bool:
+        """Enabled agents that opted into direct routing."""
+        return self.enabled and self.routable
+
 
 class AgentRegistry:
     """Generic loader over `config/agents/*.yaml` (D-04). No agent ids in code."""
 
     def __init__(self, cards: list[AgentCard]) -> None:
         self._cards = {card.id: card for card in cards}
-        self._routable_cards = [
-            card for card in cards if card.enabled and card.routable
-        ]
+        self._routable_cards = [card for card in cards if card.is_routable]
         self._routable = [self._lift(card) for card in self._routable_cards]
 
     @classmethod
@@ -202,7 +205,8 @@ class AgentRegistry:
 
     @staticmethod
     def _lift(card: AgentCard) -> dict[str, Any]:
-        # Agent auto-lift into a single-node workflow (D-10). View only, not stored.
+        # Routable agent auto-lift into a single-node workflow (D-10/D-46).
+        # View only, not stored.
         return {"id": f"agent:{card.id}", "source": "auto", "agent_id": card.id}
 
     def get(self, agent_id: str) -> AgentCard | None:

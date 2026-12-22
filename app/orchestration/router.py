@@ -124,7 +124,7 @@ def _explicit_choice(
             return "workflow", workflow_card.id
     if explicit_agent_id:
         agent_card = registry.get(explicit_agent_id)
-        if agent_card is not None and agent_card.routable and (
+        if agent_card is not None and agent_card.is_routable and (
             allowed_agents is None or agent_card.id in allowed_agents
         ):
             return "agent", agent_card.id
@@ -194,7 +194,7 @@ def select_rules(
     """
     if explicit_agent_id:
         card = registry.get(explicit_agent_id)
-        if card is not None and card.routable and (
+        if card is not None and card.is_routable and (
             allowed_agent_ids is None or card.id in allowed_agent_ids
         ):
             return card, "explicit", 1.0
@@ -282,7 +282,7 @@ def _sticky_target(
                 return "workflow", workflow_card.id
     if sticky is not None:
         agent_card = registry.get(sticky)
-        if agent_card is not None and agent_card.routable and (
+        if agent_card is not None and agent_card.is_routable and (
             allowed_agents is None or agent_card.id in allowed_agents
         ):
             return "agent", agent_card.id
@@ -535,7 +535,7 @@ class Router:
             if hit.workflow_id.startswith("agent:"):
                 agent_id = hit.workflow_id.removeprefix("agent:")
                 agent_card = self._registry.get(agent_id)
-                if agent_card is None or not agent_card.routable:
+                if agent_card is None or not agent_card.is_routable:
                     continue
                 if allowed_agents is not None and agent_id not in allowed_agents:
                     continue

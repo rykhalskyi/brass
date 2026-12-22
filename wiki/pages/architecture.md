@@ -786,7 +786,7 @@ The initial API surface should include:
 | Endpoint                    | Purpose                            |
 | --------------------------- | ---------------------------------- |
 | `GET /health`               | Application health                 |
-| `GET /v1/models`            | Available agent-backed models      |
+| `GET /v1/models`            | Routable agents and explicit workflows |
 | `POST /v1/chat/completions` | Chat completion and streaming      |
 | `GET /api/agents`           | Agent discovery and administration |
 | `GET /api/registries`       | Resource registry inspection       |
@@ -958,7 +958,7 @@ A phased implementation keeps the initial platform manageable and delivers usabl
    - Implement the OpenAI-compatible chat endpoint.
    - Integrate LiteLLM.
    - Implement the LangGraph request lifecycle.
-   - Load YAML agent cards and auto-lift them into single-node workflows (D-10).
+   - Load YAML agent cards and auto-lift routable ones into single-node workflows (D-10, D-46).
    - Resolve Langfuse prompts and emit request traces (D-12).
    - Add PostgreSQL persistence and LangGraph checkpointing.
    - Add one general-purpose agent and one specialist agent.
@@ -1012,7 +1012,7 @@ The following decisions form the initial technical direction of the project.
 | Backend              | Python                                            |
 | API framework        | FastAPI                                           |
 | Orchestration engine | LangGraph                                         |
-| Routable unit        | Workflow; agents auto-lift to `agent:<id>` (D-10) |
+| Routable unit        | Workflow; enabled `routable: true` agents auto-lift to `agent:<id>` (D-10, D-46) |
 | Agent architecture   | Logical agents inside one runtime                 |
 | Agent definitions    | YAML initially                                    |
 | Agent creation       | Configuration-driven (`generic`), plus `python`/`container` extensions |

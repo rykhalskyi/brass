@@ -86,3 +86,4 @@
 ## [2026-12-22] release | Bump Brass to 0.5.0 for reusable script registry entities
 ## [2026-12-22] fix | Script registry consistency fixes: shared slug validation in ScriptDefinition, audit/status events for missing compiled scripts, and brassctl docs list scripts
 ## [2026-12-22] implementation | Added AgentCard.routable opt-in (default false): only routable agents auto-lift/index/appear in /v1/models or explicit selection; workflow refs still accept any enabled agent; config agents marked routable, bugfix sample agents workflow-only
+## [2026-12-22] fix | Tightened routable checks with AgentCard.is_routable (enabled + routable) across chat/router/graph; documented routable field and updated stale auto-lift docs

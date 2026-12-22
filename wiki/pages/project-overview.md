@@ -36,7 +36,7 @@ Serverless agents: [`research/serverless-agents.md`](research/serverless-agents.
 | Knowledge | MCP retrieval servers (RAG via MCP) |
 | Persistence | PostgreSQL (Redis optional) |
 | Chat integration | OpenAI-compatible API + SSE, consumed by Open WebUI |
-| Vector routing | pgvector over workflow specs (agents auto-lifted) |
+| Vector routing | pgvector over workflow specs (routable agents auto-lifted) |
 
 ## Architecture at a glance
 

@@ -9,6 +9,15 @@ from app.registries.skill_registry import SkillRegistry
 def test_agent_routable_defaults_false():
     card = AgentCard(id="workflow_only", name="Workflow Only")
     assert card.routable is False
+    assert card.is_routable is False
+
+
+def test_agent_is_routable_requires_enabled_and_flag():
+    assert AgentCard(id="a", name="A", routable=True).is_routable is True
+    assert AgentCard(id="a", name="A", routable=False).is_routable is False
+    assert (
+        AgentCard(id="a", name="A", enabled=False, routable=True).is_routable is False
+    )
 
 
 def test_registry_exposes_only_routable_agents():

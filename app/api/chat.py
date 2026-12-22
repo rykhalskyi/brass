@@ -119,7 +119,7 @@ class _Conflict(Exception):
 def _explicit_agent_id(model: str | None, registry: Any) -> str | None:
     """Only routable agents may be pinned directly by model id."""
     card = registry.get(model) if model else None
-    return model if card is not None and card.routable else None
+    return model if card is not None and card.is_routable else None
 
 
 def _thread_id(user: UserContext, conversation_id: str) -> str:
