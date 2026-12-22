@@ -1,6 +1,6 @@
 [project]
 name = "brass-section"
-version = "0.4.6"
+version = "0.5.0"
 description = "Brass Section — self-hosted modular multi-agent orchestration platform"
 requires-python = ">=3.11"
 dependencies = [

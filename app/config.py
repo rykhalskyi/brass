@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     agents_dir: Path = BASE_DIR / "config" / "agents"
     workflows_dir: Path = BASE_DIR / "config" / "workflows"
     prompts_dir: Path = BASE_DIR / "config" / "prompts"
+    scripts_dir: Path = BASE_DIR / "config" / "scripts"
     registries_dir: Path = BASE_DIR / "config" / "registries"
     sandbox_config_file: Path = BASE_DIR / "config" / "sandbox.yaml"
 

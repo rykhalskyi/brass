@@ -99,11 +99,8 @@ def test_brass_git_publish_commits_pushes_and_opens_pr(tmp_path):
     assert _git(repo, "status", "--porcelain").stdout == ""
 
 def _local_git_prep_script() -> str:
-    data = yaml.safe_load(
-        (ROOT / "samples" / "bug_fix_local" / "bug_fix_local.yaml").read_text()
-    )
-    node = next(node for node in data["nodes"] if node["id"] == "git_prep")
-    return node["script"]
+    data = yaml.safe_load((ROOT / "config" / "scripts" / "git_prep.yaml").read_text())
+    return data["body"]
 
 
 def test_bug_fix_local_git_prep_clones_and_enforces_branch_prefix(tmp_path):

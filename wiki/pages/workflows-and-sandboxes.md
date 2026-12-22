@@ -53,7 +53,7 @@ the complexity gate and confidence floor (`ROUTING_ABS_MIN`).
 | `parallel` | Runs several agents concurrently. In a sandboxed workflow mutating parallel nodes are rejected; set `read_only: true` to expose read-only sandbox tools. |
 | `approval` | Calls the `Approver` seam; denied/unavailable fails closed and stops downstream nodes. |
 | `transform` | Deterministic state/template mapping, e.g. `template: "risk=$state.develop.risk"`. |
-| `script` | Deterministic command in the workflow sandbox — no LLM. Uses either a static `command` plus rendered/shell-quoted `args`, or an inline POSIX `script` body receiving positional `args`. Requires a sandbox profile; ungated `sandbox:exec` policy/approval applies. |
+| `script` | Deterministic command in the workflow sandbox — no LLM. Uses a reusable registry script (`ref: <script-id>`), a static `command` plus rendered/shell-quoted `args`, or an inline POSIX `script` body receiving positional `args`. Requires a sandbox profile; ungated `sandbox:exec` policy/approval applies. |
 
 Edges can be unconditional or carry a `when` expression.
 Expressions safely read `$state.<node>.<field>` and support comparisons, boolean
@@ -69,12 +69,29 @@ edges:
 
 `script` nodes run one bounded command in the workflow's shared sandbox and
 return its stdout as `output` (so edges and agent handoffs work like agent
-results). `script`/`command` are static workflow config; only `args` and `cwd`
-are rendered from `$state` and positional `args` are shell-quoted, so model
+results). `script`/`command`/`ref` are static workflow config; only `args` and
+`cwd` are rendered from `$state` and positional `args` are shell-quoted, so model
 output cannot inject shell syntax. Non-zero exits or timeouts mark the node
 failed and stop downstream nodes; secret redaction and output caps come from the
 sandbox profile. Script nodes follow the same `sandbox:exec` authorization and
 approval policy as agents.
+
+Reusable scripts live in `config/scripts/<id>.yaml` and can be referenced from
+any workflow node via `ref`, avoiding duplicated inline script bodies:
+
+```yaml
+# config/scripts/git_publish.yaml
+id: git_publish
+name: Git Publish
+description: Commit, push, and open/reuse a pull request.
+enabled: true
+version: 1
+shell: /bin/sh        # /bin/sh, /bin/bash, sh, or bash
+timeout_seconds: 180
+body: |
+  set -eu
+  exec brass-git-publish "$1" "$2"
+```
 
 ```yaml
 nodes:
@@ -83,25 +100,23 @@ nodes:
     ref: intake_local
   - id: git_prep
     kind: script
-    script: |
-      set -eu
-      raw="$1"
-      repo_url="$(printf '%s\n' "$raw" | sed -n 's/^REPO_URL:[[:space:]]*//p' | head -n 1)"
-      branch="$(printf '%s\n' "$raw" | sed -n 's/^BRANCH_NAME:[[:space:]]*//p' | head -n 1)"
-      git check-ref-format --branch "$branch"
-      git clone -- "$repo_url" /workspace/repo
-      git -C /workspace/repo checkout -B "$branch"
-      echo "BRANCH_NAME: $branch"
+    ref: git_prep        # resolves config/scripts/git_prep.yaml
     args:
       - "$state.intake.output"
     cwd: /workspace
-    timeout_seconds: 180
   - id: git_publish
     kind: script
-    command: brass-git-publish
+    ref: git_publish
     args: ["Fix: automated fix", "Automated fix from Brass workflow"]
     cwd: /workspace
 ```
+
+Script references are validated fail-closed: workflows referencing an unknown
+or disabled script are rejected, and disabling/deleting a referenced script is
+blocked. Node `timeout_seconds` overrides the script's timeout; omitted timeout
+falls back to the script, then the sandbox profile. Scripts are managed through
+the Admin API (`/api/scripts`) and `brassctl scripts validate|apply|list|get|
+enable|disable|delete`.
 
 Workflow state tracks `agent_results`, structured handoffs, citations and
 `sandbox_id`; large code/log payloads stay in the sandbox or are returned as

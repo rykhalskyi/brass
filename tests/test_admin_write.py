@@ -819,6 +819,75 @@ def test_persist_then_reload_raises_without_snapshot(monkeypatch):
         assert (RegistryKind.AGENT, "agent-raised") in store.records
 
 
+def test_script_registry_endpoints_and_workflow_references(monkeypatch):
+    store = _seed_store()
+    _configure_postgres_app(monkeypatch, store)
+
+    with TestClient(brass_app) as client:
+        admin = _auth("admin-token")
+        operator = _auth("operator-token")
+        viewer = _auth("viewer-token")
+
+        created = client.post(
+            "/api/scripts",
+            json={
+                "id": "script-new",
+                "name": "New Script",
+                "body": "echo hello\n",
+                "timeout_seconds": 30,
+            },
+            headers=admin,
+        )
+        assert created.status_code == 201, created.text
+        script_record = brass_app.state.registry_manager.script_registry.get("script-new")
+        assert script_record is not None
+        assert script_record.body == "echo hello\n"
+        listed = client.get("/api/scripts", headers=viewer)
+        assert listed.status_code == 200
+        assert {item["id"] for item in listed.json()["items"]} >= {"script-new"}
+
+        workflow = client.post(
+            "/api/workflows",
+            json={
+                "id": "wf-script",
+                "kind": "workflow",
+                "name": "Script Workflow",
+                "sandbox": "default",
+                "nodes": [
+                    {"id": "run", "kind": "script", "ref": "script-new", "args": ["x"]}
+                ],
+            },
+            headers=admin,
+        )
+        assert workflow.status_code == 201, workflow.text
+        assert brass_app.state.workflow_registry.current.get("wf-script") is not None
+
+        updated = client.put(
+            "/api/scripts/script-new",
+            json={"body": "echo updated\n"},
+            headers=admin,
+        )
+        assert updated.status_code == 200, updated.text
+        assert (
+            brass_app.state.registry_manager.script_registry.get("script-new").body
+            == "echo updated\n"
+        )
+        blocked = client.post("/api/scripts/script-new/disable", headers=operator)
+        assert blocked.status_code == 422
+        assert blocked.json()["error"] == "validation_failed"
+        assert brass_app.state.registry_manager.script_registry.get("script-new") is not None
+
+        deleted_wf = client.delete("/api/workflows/wf-script", headers=admin)
+        assert deleted_wf.status_code == 200
+        disabled = client.post("/api/scripts/script-new/disable", headers=operator)
+        assert disabled.status_code == 200, disabled.text
+        assert brass_app.state.registry_manager.script_registry.get("script-new") is None
+        enabled = client.post("/api/scripts/script-new/enable", headers=operator)
+        assert enabled.status_code == 200
+        deleted = client.delete("/api/scripts/script-new", headers=admin)
+        assert deleted.status_code == 200
+
+
 def test_extended_config_endpoints_and_live_reload(monkeypatch):
     store = _seed_store()
     _configure_postgres_app(monkeypatch, store)

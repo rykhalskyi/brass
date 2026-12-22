@@ -26,6 +26,7 @@ from .persistence.approvals import make_approval_store
 from .persistence.checkpoints import make_checkpointer
 from .persistence.registry import make_registry_store
 from .registries.mcp_registry import McpRegistry
+from .registries.script_registry import ScriptRegistry
 from .registries.skill_registry import SkillRegistry
 from .security.admin import AdminAuthorizationError, build_admin_authenticator
 from .security.approval import DurableApprover, build_approver
@@ -123,6 +124,7 @@ async def lifespan(app: FastAPI):
     registry: AgentRegistry
     mcp_registry: McpRegistry
     skill_registry: SkillRegistry
+    script_registry: ScriptRegistry
     if settings.registry_backend == "postgres":
         if not settings.database_url:
             raise ValueError("REGISTRY_BACKEND=postgres requires DATABASE_URL")
@@ -156,6 +158,7 @@ async def lifespan(app: FastAPI):
         registry = registry_manager.agents
         mcp_registry = registry_manager.mcp_registry
         skill_registry = registry_manager.skill_registry
+        script_registry = registry_manager.script_registry
         routing_settings = registry_manager.routing_settings
         prompt_registry = registry_manager.prompts
         app.state.registry_store = registry_store
@@ -165,6 +168,7 @@ async def lifespan(app: FastAPI):
         skill_registry = SkillRegistry.load(
             settings.registries_dir / "skills.yaml", settings.config_dir
         )
+        script_registry = ScriptRegistry.load_directory(settings.scripts_dir)
         registry = AgentRegistry.load(
             settings.agents_dir,
             mcp_registry=mcp_registry,
@@ -180,12 +184,14 @@ async def lifespan(app: FastAPI):
             authorizer=authorizer,
             approver=approver,
             sandbox_config=sandbox_manager.config,
+            script_registry=script_registry,
         )
         workflow_manager.load()
 
     app.state.registry = registry
     app.state.mcp_registry = mcp_registry
     app.state.skill_registry = skill_registry
+    app.state.script_registry = script_registry
     app.state.factory = factory
     app.state.sandbox_manager = sandbox_manager
     app.state.workflow_registry = workflow_manager

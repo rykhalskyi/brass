@@ -324,6 +324,67 @@ resources:
     assert requests[-1].method == "DELETE"
 
 
+def test_offline_script_validation_and_workflow_reference(tmp_path, monkeypatch, capsys):
+    _set_clean_env(monkeypatch, tmp_path)
+    script_good = _write(
+        tmp_path / "script.yaml",
+        """
+id: cli-test-script
+name: CLI Test Script
+body: |
+  echo hello "$1"
+""",
+    )
+    assert (
+        main(
+            [
+                "scripts",
+                "validate",
+                "-f",
+                str(script_good),
+                "--config-dir",
+                str(REPO_CONFIG_DIR),
+            ]
+        )
+        == 0
+    )
+    assert "valid: script cli-test-script" in capsys.readouterr().out
+
+    script_bad = _write(
+        tmp_path / "script-bad.yaml",
+        "id: cli-test-bad\nname: Bad\nbody: '   '\n",
+    )
+    assert main(["scripts", "validate", "-f", str(script_bad)]) == 1
+    assert "validation_failed" in capsys.readouterr().err
+
+    workflow_bad_ref = _write(
+        tmp_path / "wf-script-bad.yaml",
+        """
+id: cli-wf-script-bad
+kind: workflow
+sandbox: default
+nodes:
+  - id: run
+    kind: script
+    ref: missing-script
+""",
+    )
+    assert (
+        main(
+            [
+                "workflows",
+                "validate",
+                "-f",
+                str(workflow_bad_ref),
+                "--config-dir",
+                str(REPO_CONFIG_DIR),
+            ]
+        )
+        == 1
+    )
+    assert "validation_failed" in capsys.readouterr().err
+
+
 def test_client_extended_operational_commands(tmp_path, monkeypatch, capsys):
     _set_clean_env(monkeypatch, tmp_path)
     status_payload = {

@@ -82,3 +82,5 @@
 ## [2026-12-22] implementation | Added deterministic workflow `script` node (command/args or inline POSIX script in the shared sandbox, safe positional arg quoting, authz/approval/audit via sandbox:exec, failure/timeout stop) and migrated bug_fix_local git prep/publish to deterministic scripts with an intake agent
 ## [2026-12-22] release | Bump Brass to 0.4.6 for workflow script nodes
 ## [2026-12-22] fix | Script node review fixes: explicit approval denial preserves approval_required/approval_denied and audits denied, script stdout/stderr propagate into workflow results/final, blank script fields rejected, script failure scan restricted to script nodes, sample git_prep enforces fix/brass-* and clone --, wiki state example corrected
+## [2026-12-22] implementation | Added reusable script registry entity (config/scripts/*.yaml, RegistryKind.SCRIPT, /api/scripts, brassctl scripts, snapshot/seed v3, workflow node `ref`) and migrated bug_fix_local git steps to registered scripts
+## [2026-12-22] release | Bump Brass to 0.5.0 for reusable script registry entities

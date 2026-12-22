@@ -32,6 +32,7 @@ from ..agents.resolver import resolve_dependencies
 from ..agents.runtime import emit_event, run_agent
 from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
+from ..registries.script_registry import ScriptRegistry
 from ..registries.skill_registry import SkillRegistry
 from ..security.approval import (
     ApprovalDecision,
@@ -159,6 +160,14 @@ def workflow_agent_ids(card: WorkflowCard) -> set[str]:
     return ids
 
 
+def workflow_script_ids(card: WorkflowCard) -> set[str]:
+    return {
+        node.ref
+        for node in card.nodes
+        if node.kind == "script" and node.ref
+    }
+
+
 def workflow_sandbox_profile(card: WorkflowCard, agents: AgentRegistry) -> str | None:
     if card.sandbox:
         return card.sandbox
@@ -255,12 +264,19 @@ def _validate_graph(card: WorkflowCard) -> None:
                 raise ValueError(
                     f"workflow {card.id!r} script node {node.id!r} has a blank command"
                 )
-            has_script = node.script is not None
-            has_command = node.command is not None
-            if has_script == has_command:
+            if node.ref is not None and not node.ref.strip():
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} has a blank ref"
+                )
+            sources = [
+                node.script is not None,
+                node.command is not None,
+                node.ref is not None,
+            ]
+            if sum(sources) != 1:
                 raise ValueError(
                     f"workflow {card.id!r} script node {node.id!r} needs exactly one "
-                    "of script or command"
+                    "of script, command, or ref"
                 )
             if node.timeout_seconds is not None and not (
                 1 <= node.timeout_seconds <= 600
@@ -393,6 +409,7 @@ def _validate_refs(
     card: WorkflowCard,
     agents: AgentRegistry,
     sandbox_config: SandboxConfig | None = None,
+    script_registry: ScriptRegistry | None = None,
 ) -> None:
     missing: list[str] = []
     for node in card.nodes:
@@ -404,6 +421,16 @@ def _validate_refs(
         raise ValueError(
             f"workflow {card.id!r} references unknown/disabled agents: "
             f"{', '.join(sorted(set(missing)))}"
+        )
+    missing_scripts = [
+        ref
+        for ref in sorted(workflow_script_ids(card))
+        if script_registry is None or script_registry.get(ref) is None
+    ]
+    if missing_scripts:
+        raise ValueError(
+            f"workflow {card.id!r} references unknown/disabled scripts: "
+            f"{', '.join(missing_scripts)}"
         )
     profile = workflow_sandbox_profile(card, agents)
     if profile is None:
@@ -764,23 +791,51 @@ def _script_stringify(value: Any) -> str:
     return str(value)
 
 
-def _script_command(node: WorkflowNode, root: dict[str, Any]) -> tuple[str, list[str], str | None]:
+def _script_shell_command(
+    shell: str, body: str, args: list[str]
+) -> str:
+    quoted_args = " ".join(shlex.quote(arg) for arg in args)
+    command = f"{shell} -lc {shlex.quote(body)} sh"
+    if quoted_args:
+        command = f"{command} {quoted_args}"
+    return command
+
+
+def _script_command(
+    node: WorkflowNode,
+    root: dict[str, Any],
+    scripts: ScriptRegistry | None = None,
+) -> tuple[str, list[str], str | None, int | None]:
     rendered_args = render_value(node.args, root) if node.args else []
     raw_args = rendered_args if isinstance(rendered_args, list) else [rendered_args]
     args = [_script_stringify(value) for value in raw_args]
     cwd: str | None = None
     if node.cwd is not None:
         cwd = _script_stringify(render_template(node.cwd, root))
+    timeout_seconds = node.timeout_seconds
+    if node.ref is not None:
+        script = scripts.get(node.ref) if scripts is not None else None
+        if script is None:
+            raise SandboxError(f"script {node.ref!r} is not available")
+        if timeout_seconds is None:
+            timeout_seconds = script.timeout_seconds
+        return (
+            _script_shell_command(script.shell, script.body, args),
+            args,
+            cwd,
+            timeout_seconds,
+        )
     if node.script is not None and node.script.strip():
-        quoted_args = " ".join(shlex.quote(arg) for arg in args)
-        command = f"/bin/sh -lc {shlex.quote(node.script)} sh"
-        if quoted_args:
-            command = f"{command} {quoted_args}"
-        return command, args, cwd
+        return (
+            _script_shell_command("/bin/sh", node.script, args),
+            args,
+            cwd,
+            timeout_seconds,
+        )
     command = (node.command or "").strip()
     if args:
         command = f"{command} {' '.join(shlex.quote(arg) for arg in args)}"
-    return command, args, cwd
+    return command, args, cwd, timeout_seconds
 
 
 def _script_approval_resume(
@@ -833,6 +888,7 @@ async def _execute_script_node(
     root: dict[str, Any],
     runner: _AgentRunner,
     approver: Approver | None,
+    scripts: ScriptRegistry | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     user = _user_from_config(config)
@@ -841,7 +897,18 @@ async def _execute_script_node(
     sandbox_id = getattr(sandbox, "id", None)
     request_id = state.get("request_id")
     conversation_id = state.get("conversation_id")
-    command, args, cwd = _script_command(node, root)
+    try:
+        command, args, cwd, timeout_seconds = _script_command(node, root, scripts)
+    except SandboxError as exc:
+        entry = {
+            "status": "failed",
+            "output": "",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": str(exc),
+            "structured": {"error": str(exc)},
+        }
+        return _script_node_result(node, entry)
     arguments = {
         "workflow_id": card.id,
         "node_id": node.id,
@@ -1015,7 +1082,7 @@ async def _execute_script_node(
         result = await sandbox.exec(
             command,
             cwd=cwd,
-            timeout_seconds=node.timeout_seconds,
+            timeout_seconds=timeout_seconds,
         )
     except SandboxError as exc:
         audit("error", error_type=type(exc).__name__, reason=str(exc))
@@ -1104,6 +1171,7 @@ def _compile_workflow(
     card: WorkflowCard,
     runner: _AgentRunner,
     approver: Approver | None,
+    script_registry: ScriptRegistry | None = None,
 ) -> CompiledWorkflow:
     builder = StateGraph(WorkflowState)
 
@@ -1330,6 +1398,7 @@ def _compile_workflow(
                     root,
                     runner,
                     approver,
+                    script_registry,
                 )
 
             if node.kind == "branch":
@@ -1450,6 +1519,7 @@ class WorkflowRegistry:
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
     ) -> WorkflowRegistry:
         files = sorted(directory.glob("*.yaml")) if directory.exists() else []
         snapshots = [(path, path.read_bytes()) for path in files]
@@ -1480,6 +1550,7 @@ class WorkflowRegistry:
             approver=approver,
             sandbox_config=sandbox_config,
             prompt_registry=prompt_registry,
+            script_registry=script_registry,
             config_version=config_version,
         )
 
@@ -1496,6 +1567,7 @@ class WorkflowRegistry:
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
         config_version: str | None = None,
     ) -> WorkflowRegistry:
         ids = [card.id for card in cards if card.enabled]
@@ -1530,12 +1602,14 @@ class WorkflowRegistry:
                     f"workflow {card.id!r} has invalid timeout_seconds="
                     f"{card.execution.timeout_seconds}"
                 )
-            _validate_refs(card, agents, sandbox_config)
+            _validate_refs(card, agents, sandbox_config, script_registry)
             try:
                 _validate_graph(card)
             except (ValueError, ExpressionError) as exc:
                 raise ValueError(str(exc)) from exc
-            compiled[card.id] = _compile_workflow(card, runner, approver)
+            compiled[card.id] = _compile_workflow(
+                card, runner, approver, script_registry
+            )
             enabled_cards.append(card)
         version = config_version if config_version is not None else _hash_cards(enabled_cards)
         return cls(cards=enabled_cards, compiled=compiled, config_version=version)
@@ -1572,6 +1646,7 @@ class WorkflowRegistryManager:
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
     ) -> None:
         self._directory = directory
         self._agents = agents
@@ -1582,6 +1657,7 @@ class WorkflowRegistryManager:
         self._approver = approver
         self._sandbox_config = sandbox_config
         self._prompt_registry = prompt_registry
+        self._script_registry = script_registry
         self._registry: WorkflowRegistry | None = None
         self.last_error: Exception | None = None
         self.on_reload: Callable[[WorkflowRegistry], None] | None = None
@@ -1597,6 +1673,7 @@ class WorkflowRegistryManager:
             approver=self._approver,
             sandbox_config=self._sandbox_config,
             prompt_registry=self._prompt_registry,
+            script_registry=self._script_registry,
         )
 
     def load(self) -> WorkflowRegistry:
@@ -1614,6 +1691,7 @@ class WorkflowRegistryManager:
         skill_registry: SkillRegistry | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
         notify: bool = True,
     ) -> WorkflowRegistry:
         self._agents = agents
@@ -1621,6 +1699,7 @@ class WorkflowRegistryManager:
         self._skill_registry = skill_registry
         self._sandbox_config = sandbox_config
         self._prompt_registry = prompt_registry
+        self._script_registry = script_registry
         self._registry = registry
         self.last_error = None
         if notify and self.on_reload is not None:

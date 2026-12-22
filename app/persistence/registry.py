@@ -89,6 +89,7 @@ class RegistryKind(StrEnum):
     WORKFLOW = "workflow"
     MCP = "mcp"
     SKILL = "skill"
+    SCRIPT = "script"
     SANDBOX_PROFILE = "sandbox_profile"
     SECURITY_POLICY = "security_policy"
     PROMPT = "prompt"

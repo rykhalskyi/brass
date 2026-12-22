@@ -62,8 +62,8 @@ brassctl reload
 brassctl agents delete my-agent --yes
 ```
 
-Entity groups: `agents`, `workflows`, `mcp`, `skills`, `sandbox-profiles`,
-`prompts`, `model-aliases`. Fixed config groups: `config security-policy`,
+Entity groups: `agents`, `workflows`, `mcp`, `skills`, `scripts`,
+`sandbox-profiles`, `prompts`, `model-aliases`. Fixed config groups: `config security-policy`,
 `config routing-settings`, `config sandbox-settings` (`get`, `validate`,
 `apply` only).
 
