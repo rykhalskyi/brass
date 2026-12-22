@@ -79,3 +79,5 @@
 ## [2026-12-18] docs | Added OpenCode brassctl skill (.opencode/skills/brassctl/SKILL.md) and wiki summary page
 ## [2026-12-18] plan | Added workflow run cancellation (A5.5) plan before Web UI: active-run registry, operator cancel/cancel-all API, sandbox/approval cleanup, brassctl runs commands, audit and streaming-safe termination
 ## [2026-12-18] implementation | Added text_json tool-call protocol for agents (execution.tool_protocol): prompt tool catalog, fenced/tagged JSON parsing, same authz/approval/audit path, streaming support, tests and workflow docs
+## [2026-12-22] implementation | Added deterministic workflow `script` node (command/args or inline POSIX script in the shared sandbox, safe positional arg quoting, authz/approval/audit via sandbox:exec, failure/timeout stop) and migrated bug_fix_local git prep/publish to deterministic scripts with an intake agent
+## [2026-12-22] release | Bump Brass to 0.4.6 for workflow script nodes

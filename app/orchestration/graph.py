@@ -1038,6 +1038,12 @@ def build_graph(
                     for item in results
                     if item.get("status") != "ok"
                 ]
+                for entry in (result.get("nodes_state") or {}).values():
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_status = entry.get("status")
+                    if entry_status in ("failed", "forbidden", "timeout", "error"):
+                        bad.append(entry_status)
                 if not bad:
                     status = "ok"
                 elif "forbidden" in bad:

@@ -526,6 +526,210 @@ async def test_workflow_stream_reports_stopped_status_after_denial():
     assert statuses[-1]["done"] is True
 
 
+def test_script_node_validation_fails_closed():
+    agents = _agents("developer")
+    factory = ScriptedFactory({})
+    base = {
+        "id": "script_wf",
+        "sandbox": "default",
+        "nodes": [{"id": "run", "kind": "script", "command": "echo hi"}],
+    }
+    # Script nodes require a resolved sandbox profile.
+    no_sandbox = {**base, "sandbox": None}
+    with pytest.raises(ValueError, match="sandbox"):
+        _workflow_registry(no_sandbox, agents, factory)
+    for bad_node in (
+        {"id": "run", "kind": "script"},
+        {"id": "run", "kind": "script", "script": "echo hi", "command": "echo hi"},
+        {"id": "run", "kind": "script", "read_only": True, "script": "echo hi"},
+        {"id": "run", "kind": "script", "command": "echo hi", "timeout_seconds": 0},
+        {"id": "run", "kind": "script", "command": "echo hi", "timeout_seconds": 601},
+    ):
+        workflow = {**base, "nodes": [bad_node]}
+        with pytest.raises(ValueError):
+            _workflow_registry(workflow, agents, factory)
+    with pytest.raises(ValueError):
+        _workflow_registry(
+            {
+                "id": "bad_fields",
+                "nodes": [
+                    {
+                        "id": "develop",
+                        "kind": "agent",
+                        "ref": "developer",
+                        "command": "echo hi",
+                    }
+                ],
+            },
+            agents,
+            factory,
+        )
+
+
+async def test_workflow_script_node_quotes_args_and_handoffs_output():
+    from app.services.sandbox import SandboxConfig, SandboxManager
+
+    agents = _agents("developer")
+    factory = ScriptedFactory({"developer": "done"})
+    workflow = {
+        "id": "script_wf",
+        "sandbox": "default",
+        "nodes": [
+            {
+                "id": "value",
+                "kind": "transform",
+                "set": {"arg": "fix; touch pwned; #"},
+            },
+            {
+                "id": "prep",
+                "kind": "script",
+                "script": (
+                    "set -eu\n"
+                    'printf "arg=%s\\n" "$1"\n'
+                    "if [ -e pwned ]; then echo INJECTED; exit 9; fi\n"
+                    'echo "BRANCH_NAME: safe"\n'
+                ),
+                "args": ["$state.value.arg"],
+                "cwd": "/workspace",
+            },
+            {"id": "develop", "kind": "agent", "ref": "developer"},
+        ],
+        "edges": [
+            {"from": "value", "to": "prep"},
+            {"from": "prep", "to": "develop"},
+        ],
+        "execution": {"max_steps": 4, "timeout_seconds": 60},
+    }
+    workflows = _workflow_registry(workflow, agents, factory)
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-script",
+            "conversation_id": "conv-script",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": "script_wf",
+        },
+        config={"configurable": {"thread_id": "conv-script"}},
+    )
+    assert result["status"] == "ok"
+    context = factory.agents[0].calls[-1][-1]["content"]
+    assert "arg=fix; touch pwned; #" in context
+    assert "BRANCH_NAME: safe" in context
+    assert "INJECTED" not in context
+    assert manager.get(result.get("sandbox_id")) is None
+
+
+async def test_workflow_script_command_mode_and_failure_stops_downstream():
+    from app.services.sandbox import SandboxConfig, SandboxManager
+
+    agents = _agents("developer", "reviewer")
+    factory = ScriptedFactory({"developer": "dev", "reviewer": "should not run"})
+    workflow = {
+        "id": "script_wf",
+        "sandbox": "default",
+        "nodes": [
+            {"id": "prep", "kind": "script", "command": "echo", "args": ["hello world"]},
+            {
+                "id": "fail",
+                "kind": "script",
+                "script": "echo 'BLOCKED: nope' >&2; exit 3",
+            },
+            {"id": "develop", "kind": "agent", "ref": "developer"},
+        ],
+        "edges": [
+            {"from": "prep", "to": "fail"},
+            {"from": "fail", "to": "develop"},
+        ],
+        "execution": {"max_steps": 4, "timeout_seconds": 60},
+    }
+    workflows = _workflow_registry(workflow, agents, factory)
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-script-fail",
+            "conversation_id": "conv-script-fail",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": "script_wf",
+        },
+        config={"configurable": {"thread_id": "conv-script-fail"}},
+    )
+    assert result["status"] == "failed"
+    assert factory.agents == []
+
+
+async def test_workflow_script_node_authz_denial_is_audited(caplog):
+    from app.services.sandbox import SandboxConfig, SandboxManager
+
+    agents = _agents("developer")
+    factory = ScriptedFactory({"developer": "done"})
+    authorizer = Authorizer(
+        SecurityPolicy(
+            default="deny",
+            authenticated=AccessRule(agents=["*"], tools=["sandbox:read_file"]),
+        )
+    )
+    workflow = {
+        "id": "script_wf",
+        "sandbox": "default",
+        "nodes": [
+            {"id": "prep", "kind": "script", "script": "echo nope"},
+            {"id": "develop", "kind": "agent", "ref": "developer"},
+        ],
+        "edges": [{"from": "prep", "to": "develop"}],
+        "execution": {"max_steps": 3, "timeout_seconds": 60},
+    }
+    workflows = _workflow_registry(
+        workflow, agents, factory, authorizer=authorizer
+    )
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        result = await graph.ainvoke(
+            {
+                "request_id": "req-script-denied",
+                "conversation_id": "conv-script-denied",
+                "messages": [{"role": "user", "content": "do it"}],
+                "explicit_workflow_id": "script_wf",
+            },
+            config={
+                "configurable": {
+                    "thread_id": "conv-script-denied",
+                    "user": {"user_id": "alice", "auth_method": "forwarded"},
+                }
+            },
+        )
+    assert result["status"] == "forbidden"
+    assert factory.agents == []
+    records = [
+        json.loads(record.getMessage().removeprefix("audit "))
+        for record in caplog.records
+        if record.name == "brass.audit"
+    ]
+    assert any(
+        record.get("event") == "authorization_denial"
+        and record.get("workflow_id") == "script_wf"
+        and record.get("node_id") == "prep"
+        for record in records
+    )
+
+
 async def test_workflow_conditional_edges_transform_and_branch():
     agents = _agents("developer", "reviewer", "summarizer")
     factory = ScriptedFactory(

@@ -53,6 +53,7 @@ the complexity gate and confidence floor (`ROUTING_ABS_MIN`).
 | `parallel` | Runs several agents concurrently. In a sandboxed workflow mutating parallel nodes are rejected; set `read_only: true` to expose read-only sandbox tools. |
 | `approval` | Calls the `Approver` seam; denied/unavailable fails closed and stops downstream nodes. |
 | `transform` | Deterministic state/template mapping, e.g. `template: "risk=$state.develop.risk"`. |
+| `script` | Deterministic command in the workflow sandbox — no LLM. Uses either a static `command` plus rendered/shell-quoted `args`, or an inline POSIX `script` body receiving positional `args`. Requires a sandbox profile; ungated `sandbox:exec` policy/approval applies. |
 
 Edges can be unconditional or carry a `when` expression.
 Expressions safely read `$state.<node>.<field>` and support comparisons, boolean
@@ -62,6 +63,44 @@ operators and `in`:
 edges:
   - { from: develop, to: review }
   - { from: review, to: summarize, when: "'APPROVED' in $state.review.output" }
+```
+
+### Deterministic script nodes
+
+`script` nodes run one bounded command in the workflow's shared sandbox and
+return its stdout as `output` (so edges and agent handoffs work like agent
+results). `script`/`command` are static workflow config; only `args` and `cwd`
+are rendered from `$state` and positional `args` are shell-quoted, so model
+output cannot inject shell syntax. Non-zero exits or timeouts mark the node
+failed and stop downstream nodes; secret redaction and output caps come from the
+sandbox profile. Script nodes follow the same `sandbox:exec` authorization and
+approval policy as agents.
+
+```yaml
+nodes:
+  - id: intake
+    kind: agent
+    ref: intake_local
+  - id: git_prep
+    kind: script
+    script: |
+      set -eu
+      repo_url="$1"
+      branch="$2"
+      git check-ref-format --branch "$branch"
+      git clone "$repo_url" /workspace/repo
+      git -C /workspace/repo checkout -B "$branch"
+      echo "BRANCH_NAME: $branch"
+    args:
+      - "$state.intake.repo_url"
+      - "$state.intake.branch_name"
+    cwd: /workspace
+    timeout_seconds: 180
+  - id: git_publish
+    kind: script
+    command: brass-git-publish
+    args: ["Fix: automated fix", "Automated fix from Brass workflow"]
+    cwd: /workspace
 ```
 
 Workflow state tracks `agent_results`, structured handoffs, citations and

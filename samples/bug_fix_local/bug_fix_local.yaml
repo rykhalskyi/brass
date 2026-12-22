@@ -2,16 +2,18 @@
 id: bug_fix_local
 kind: workflow
 name: Bug Fix (Local)
-description: Plan, implement, publish, and review a repository fix with a local llama3.2 model.
+description: Plan, implement, publish, and review a repository fix with a local llama3.2 model and deterministic git script nodes.
 enabled: true
 
 activation:
   description: >-
     Fix a bug in a repository using a local llama3.2-3b model with the
-    text_json tool protocol: git_prep clones the repo and creates a fix branch;
+    text_json tool protocol: intake extracts the repository URL and branch
+    name; a deterministic git_prep script clones and creates the branch;
     planner produces a concrete change plan; developer applies the planned
-    patch; git_publish commits, pushes and opens a pull request; reviewer posts
-    remarks on the pull request. The user checks and merges manually.
+    patch; deterministic git_publish commits, pushes and opens a pull request;
+    reviewer posts remarks on the pull request. The user checks and merges
+    manually.
   keywords:
     - bug
     - bugfix
@@ -31,9 +33,38 @@ activation:
 
 sandbox: github-dev
 nodes:
-  - id: git_prep
+  - id: intake
     kind: agent
-    ref: git_prep_local
+    ref: intake_local
+  - id: git_prep
+    kind: script
+    script: |
+      set -eu
+      raw="$1"
+      repo_url="$(printf '%s\n' "$raw" | sed -n 's/^REPO_URL:[[:space:]]*//p' | tr -d '\r' | head -n 1)"
+      branch="$(printf '%s\n' "$raw" | sed -n 's/^BRANCH_NAME:[[:space:]]*//p' | tr -d '\r' | head -n 1)"
+      [ -n "$repo_url" ] || { echo "BLOCKED: missing REPO_URL" >&2; exit 1; }
+      [ -n "$branch" ] || { echo "BLOCKED: missing BRANCH_NAME" >&2; exit 1; }
+      git check-ref-format --branch "$branch" >/dev/null 2>&1 || {
+        echo "BLOCKED: invalid branch name" >&2; exit 1;
+      }
+      case "$branch" in
+        main|master) echo "BLOCKED: refusing default branch" >&2; exit 1 ;;
+      esac
+      repo=/workspace/repo
+      mkdir -p /workspace
+      if [ -d "$repo/.git" ]; then
+        git -C "$repo" fetch --all --prune
+      else
+        git clone "$repo_url" "$repo"
+      fi
+      git -C "$repo" checkout -B "$branch"
+      printf '%s\n' "$branch" > /workspace/.brass-branch
+      echo "BRANCH_NAME: $branch"
+    args:
+      - "$state.intake.output"
+    cwd: /workspace
+    timeout_seconds: 180
   - id: plan
     kind: agent
     ref: planner_local
@@ -41,13 +72,20 @@ nodes:
     kind: agent
     ref: developer_local
   - id: git_publish
-    kind: agent
-    ref: git_publish_local
+    kind: script
+    command: brass-git-publish
+    args:
+      - "Fix: local automated fix"
+      - "Automated fix from Brass workflow"
+    cwd: /workspace
+    timeout_seconds: 180
   - id: review
     kind: agent
     ref: reviewer_local
 
 edges:
+  - from: intake
+    to: git_prep
   - from: git_prep
     to: plan
     when: "'BRANCH_NAME:' in $state.git_prep.output"
@@ -62,5 +100,5 @@ edges:
     when: "'PR_URL:' in $state.git_publish.output"
 
 execution:
-  max_steps: 5
+  max_steps: 6
   timeout_seconds: 3000
