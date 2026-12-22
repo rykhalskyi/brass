@@ -92,6 +92,7 @@ def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKin
         request: Request,
         principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
         enabled: Annotated[bool | None, Query()] = None,
+        label: Annotated[list[str] | None, Query()] = None,
     ) -> RegistryListResponse | JSONResponse:
         return await _handle_read(
             list_registry_records(
@@ -99,6 +100,7 @@ def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKin
                 kind,
                 principal=principal,
                 enabled=enabled,
+                labels=label,
             )
         )
 
@@ -170,6 +172,7 @@ def register_read_routes(router: AdminRouter) -> None:
         request: Request,
         principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
         enabled: Annotated[bool | None, Query()] = None,
+        label: Annotated[list[str] | None, Query()] = None,
     ) -> Any:
         async def _run() -> RegistryListResponse:
             registry_kind = parse_registry_kind(kind)
@@ -178,6 +181,7 @@ def register_read_routes(router: AdminRouter) -> None:
                 registry_kind,
                 principal=principal,
                 enabled=enabled,
+                labels=label,
             )
 
         return await _handle_read(_run())

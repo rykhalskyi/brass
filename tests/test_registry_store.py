@@ -14,6 +14,7 @@ from app.config import Settings, get_settings
 from app.main import app as brass_app
 from app.orchestration.workflows import WorkflowRegistryManager
 from app.persistence.registry import (
+    RegistryBatchChange,
     RegistryConflict,
     RegistryKind,
     RegistryNotFound,
@@ -71,6 +72,7 @@ class FakeRegistryStore:
             id=record.id,
             spec=copy.deepcopy(record.spec),
             enabled=record.enabled,
+            labels=copy.deepcopy(record.labels),
             version=next_version,
             source=record.source,
             updated_by=record.updated_by,
@@ -88,6 +90,7 @@ class FakeRegistryStore:
         *,
         spec: dict[str, Any] | None = None,
         enabled: bool | None = None,
+        labels: dict[str, str] | None = None,
         source: str = "api",
         updated_by: str = "system",
     ) -> RegistryRecord:
@@ -100,6 +103,7 @@ class FakeRegistryStore:
             id=record_id,
             spec=copy.deepcopy(spec if spec is not None else current.spec),
             enabled=enabled if enabled is not None else current.enabled,
+            labels=copy.deepcopy(labels if labels is not None else current.labels),
             version=current.version + 1,
             source=source,
             updated_by=updated_by,
@@ -144,6 +148,7 @@ class FakeRegistryStore:
             id=current.id,
             spec=copy.deepcopy(current.spec),
             enabled=current.enabled,
+            labels=copy.deepcopy(current.labels),
             version=current.version + 1,
             source=source,
             updated_by=updated_by,
@@ -153,6 +158,73 @@ class FakeRegistryStore:
         )
         self._history[key].append(tombstone)
         return True
+
+    async def apply_changes(
+        self,
+        changes: list[RegistryBatchChange],
+        *,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> list[RegistryRecord]:
+        records_backup = copy.deepcopy(self.records)
+        history_backup = copy.deepcopy(self._history)
+        results: list[RegistryRecord] = []
+        try:
+            for change in changes:
+                key = (change.kind, change.id)
+                current = self.records.get(key)
+                if current is None:
+                    raise RegistryNotFound(
+                        f"{change.kind.value} {change.id!r} not found"
+                    )
+                if change.action == "delete":
+                    tombstone = RegistryRecord(
+                        kind=current.kind,
+                        id=current.id,
+                        spec=copy.deepcopy(current.spec),
+                        enabled=current.enabled,
+                        labels=copy.deepcopy(current.labels),
+                        version=current.version + 1,
+                        source=source,
+                        updated_by=updated_by,
+                        created_at=current.created_at,
+                        updated_at=utcnow(),
+                        deleted=True,
+                    )
+                    self._history[key].append(tombstone)
+                    self.records.pop(key, None)
+                    results.append(tombstone)
+                else:
+                    updated = RegistryRecord(
+                        kind=change.kind,
+                        id=change.id,
+                        spec=copy.deepcopy(
+                            change.spec if change.spec is not None else current.spec
+                        ),
+                        enabled=(
+                            change.enabled
+                            if change.enabled is not None
+                            else current.enabled
+                        ),
+                        labels=copy.deepcopy(
+                            change.labels
+                            if change.labels is not None
+                            else current.labels
+                        ),
+                        version=current.version + 1,
+                        source=source,
+                        updated_by=updated_by,
+                        created_at=current.created_at,
+                        updated_at=utcnow(),
+                    )
+                    self.records[key] = updated
+                    self._history[key].append(updated)
+                    results.append(updated)
+        except Exception:
+            self.records = records_backup
+            self._history = history_backup
+            raise
+        return results
 
     @asynccontextmanager
     async def write_lock(self):

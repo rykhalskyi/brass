@@ -203,6 +203,20 @@ This is the *scope* of operations (the content behind the auth gate):
 - **A6 — Web UI.** Forms over the API. *Acceptance:* no code upload path; all
   writes go through the authorized API.
 
+Proposed lifecycle-management follow-ups (after the A5 control-plane slices):
+
+- **Step 1 — workflow dependency teardown.**
+  [`../plans/workflow-dependency-teardown.md`](../plans/workflow-dependency-teardown.md):
+  derive a workflow's exclusive/shared/protected components from existing
+  references, preview a cascade disable/delete plan, and apply it atomically
+  through the Admin API and `brassctl` before any label-based bulk operations.
+- **Step 2 — registry labels, selectors and bulk operations.**
+  [`../plans/registry-labels-selectors.md`](../plans/registry-labels-selectors.md):
+  add optional key/value labels to named records, label selector filtering and
+  editing, and per-kind bulk enable/disable/delete/label actions with dry-run,
+  plan digest, RBAC, atomic persistence and audit. Labels are metadata/selection
+  only; ownership/safety remains reference-derived from step 1.
+
 ## 9. Non-goals / timing
 
 - **Roadmap phase: Phase 5 — Production readiness & admin control plane**

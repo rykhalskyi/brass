@@ -84,7 +84,7 @@ class BrassClient:
         path: str,
         *,
         json: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
+        params: Any = None,
     ) -> Any:
         try:
             response = self._client.request(method, path, json=json, params=params)
@@ -132,11 +132,14 @@ class BrassClient:
         resource_path: str,
         *,
         enabled: bool | None = None,
+        labels: list[str] | None = None,
     ) -> dict[str, Any]:
-        params = None
+        params: list[tuple[str, str]] = []
         if enabled is not None:
-            params = {"enabled": "true" if enabled else "false"}
-        result = self._request("GET", resource_path, params=params)
+            params.append(("enabled", "true" if enabled else "false"))
+        for label in labels or []:
+            params.append(("label", label))
+        result = self._request("GET", resource_path, params=params or None)
         if not isinstance(result, dict):
             raise TransportError("server returned an unexpected list response")
         return result
@@ -197,6 +200,89 @@ class BrassClient:
         result = self._request("GET", f"/api/registries/{kind}")
         if not isinstance(result, dict):
             raise TransportError("server returned an unexpected registry response")
+        return result
+
+    def get_workflow_dependencies(self, workflow_id: str) -> dict[str, Any]:
+        result = self._request(
+            "GET", f"/api/workflows/{_path_id(workflow_id)}/dependencies"
+        )
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected dependency response")
+        return result
+
+    def get_teardown_plan(self, workflow_id: str, mode: str = "disable") -> dict[str, Any]:
+        result = self._request(
+            "GET",
+            f"/api/workflows/{_path_id(workflow_id)}/teardown-plan",
+            params={"mode": mode},
+        )
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected teardown plan response")
+        return result
+
+    def execute_teardown(
+        self,
+        workflow_id: str,
+        mode: str,
+        plan_digest: str,
+    ) -> dict[str, Any]:
+        result = self._request(
+            "POST",
+            f"/api/workflows/{_path_id(workflow_id)}/{mode}-cascade",
+            json={"plan_digest": plan_digest},
+        )
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected teardown response")
+        return result
+
+    def patch_labels(
+        self,
+        resource_path: str,
+        record_id: str,
+        *,
+        set_labels: dict[str, str] | None = None,
+        remove_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"remove": list(remove_labels or [])}
+        if set_labels is not None:
+            payload["set"] = set_labels
+        result = self._request(
+            "PATCH",
+            f"{resource_path}/{_path_id(record_id)}/labels",
+            json=payload,
+        )
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected label response")
+        return result
+
+    def bulk_action(
+        self,
+        resource_path: str,
+        action: str,
+        *,
+        selector: list[str],
+        dry_run: bool,
+        plan_digest: str | None = None,
+        set_labels: dict[str, str] | None = None,
+        remove_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "selector": selector,
+            "dry_run": dry_run,
+        }
+        if plan_digest is not None:
+            payload["plan_digest"] = plan_digest
+        if action == "labels":
+            if set_labels is not None:
+                payload["set"] = set_labels
+            payload["remove"] = list(remove_labels or [])
+        result = self._request(
+            "POST",
+            f"{resource_path}/bulk/{action}",
+            json=payload,
+        )
+        if not isinstance(result, dict):
+            raise TransportError("server returned an unexpected bulk action response")
         return result
 
     def get_status(self) -> dict[str, Any]:

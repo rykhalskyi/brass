@@ -93,6 +93,8 @@ def _emit_record(record: dict[str, Any], output: str) -> None:
     ):
         if key in record:
             print(f"{key}: {record[key]}")
+            if key == "enabled" and record.get("labels"):
+                print(f"labels: {_format_labels(record.get('labels'))}")
 
 
 def _client(args: Any) -> BrassClient:
@@ -115,6 +117,168 @@ def _enabled_filter(value: str | None) -> bool | None:
     if value is None:
         return None
     return value == "true"
+
+
+def _format_labels(labels: Any) -> str:
+    if not isinstance(labels, dict) or not labels:
+        return ""
+    return ",".join(f"{key}={value}" for key, value in sorted(labels.items()))
+
+
+def _parse_set_labels(items: list[str] | None) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for raw in items or []:
+        if "=" not in raw:
+            raise CommandError("--set must be key=value")
+        key, value = raw.split("=", 1)
+        result[key] = value
+    return result
+
+
+def _emit_plan(plan: dict[str, Any], output: str) -> None:
+    if output == "json":
+        _emit_json(plan)
+        return
+    if "matched" in plan:
+        print(
+            f"bulk {plan.get('action')} {plan.get('kind')}: "
+            f"{plan.get('count', 0)} matched, applied={plan.get('applied')}"
+        )
+        print(f"selector: {', '.join(plan.get('selector', []))}")
+        print(f"plan digest: {plan.get('plan_digest')}")
+        rows = [
+            [
+                str(item.get("id", "")),
+                str(item.get("enabled", "")),
+                str(item.get("version", "")),
+                _format_labels(item.get("labels")),
+            ]
+            for item in plan.get("matched", [])
+            if isinstance(item, dict)
+        ]
+        if rows:
+            _emit_table(["id", "enabled", "version", "labels"], rows)
+        for warning in plan.get("warnings", []):
+            if not isinstance(warning, dict):
+                continue
+            refs = ", ".join(
+                f"{ref.get('kind')}:{ref.get('id')}"
+                for ref in warning.get("referenced_by", [])
+                if isinstance(ref, dict)
+            )
+            print(
+                f"warning: {warning.get('kind')}:{warning.get('id')} "
+                f"referenced by {refs}"
+            )
+        items = plan.get("items")
+        if items:
+            print("applied items:")
+            for item in items:
+                if isinstance(item, dict):
+                    print(f"  {item.get('action')} {item.get('kind')}:{item.get('id')}")
+        return
+    print(f"workflow: {plan.get('workflow_id')} mode: {plan.get('mode')}")
+    print(f"plan digest: {plan.get('plan_digest')} applied={plan.get('applied')}")
+    for section in ("exclusive", "shared", "protected"):
+        entries = plan.get(section, [])
+        if entries:
+            print(f"{section}:")
+            for item in entries:
+                if isinstance(item, dict):
+                    action = item.get("action")
+                    suffix = f" action={action}" if action else ""
+                    print(f"  {item.get('kind')}:{item.get('id')}{suffix}")
+    for section in ("missing", "external"):
+        entries = plan.get(section, [])
+        if entries:
+            print(f"{section}:")
+            for item in entries:
+                if isinstance(item, dict):
+                    print(f"  {item.get('kind')}:{item.get('id')}")
+    actions = plan.get("actions", [])
+    if actions:
+        print("actions:")
+        for item in actions:
+            if isinstance(item, dict):
+                print(f"  {item.get('action')} {item.get('kind')}:{item.get('id')}")
+
+
+def _confirm_action(
+    args: Any,
+    prompt: str,
+    *,
+    cancelled_message: str,
+) -> None:
+    if getattr(args, "yes", False):
+        return
+    if not sys.stdin.isatty():
+        raise CommandError(
+            "refusing to apply action without --yes in non-interactive mode"
+        )
+    answer = input(f"{prompt} [y/N] ").strip().lower()
+    if answer not in {"y", "yes"}:
+        raise CommandError(cancelled_message)
+
+
+def _run_bulk(
+    args: Any,
+    kind: RegistryKind,
+    action: str,
+    *,
+    selector: list[str],
+    set_labels: dict[str, str] | None = None,
+    remove_labels: list[str] | None = None,
+) -> None:
+    output = args.output
+    with _client(args) as client:
+        resource_path = RESOURCE_PATHS[kind]
+        plan = client.bulk_action(
+            resource_path,
+            action,
+            selector=selector,
+            dry_run=True,
+            set_labels=set_labels,
+            remove_labels=remove_labels,
+        )
+        if getattr(args, "dry_run", False):
+            _emit_plan(plan, output)
+            return
+        _confirm_action(
+            args,
+            f"Apply {action} to {plan.get('count', 0)} {kind.value} record(s)?",
+            cancelled_message="bulk action cancelled",
+        )
+        result = client.bulk_action(
+            resource_path,
+            action,
+            selector=selector,
+            dry_run=False,
+            plan_digest=plan.get("plan_digest"),
+            set_labels=set_labels,
+            remove_labels=remove_labels,
+        )
+        _emit_plan(result, output)
+
+
+def _run_cascade(args: Any, kind: RegistryKind, action: str, record_id: str) -> None:
+    if kind is not RegistryKind.WORKFLOW:
+        raise CommandError("--cascade is only supported for workflows")
+    if action not in {"disable", "delete"}:
+        raise CommandError("--cascade is only supported for disable and delete")
+    mode = "disable" if action == "disable" else "delete"
+    output = args.output
+    with _client(args) as client:
+        plan = client.get_teardown_plan(record_id, mode)
+        if getattr(args, "dry_run", False):
+            _emit_plan(plan, output)
+            return
+        _confirm_action(
+            args,
+            f"Apply cascade {mode} to workflow {record_id}?",
+            cancelled_message="cascade action cancelled",
+        )
+        result = client.execute_teardown(record_id, mode, str(plan.get("plan_digest", "")))
+        _emit_plan(result, output)
 
 
 def _validate_docs(
@@ -177,68 +341,164 @@ def cmd_entity(args: Any, kind: RegistryKind) -> None:
             output=output,
         )
         return
-    if action in {"get", "enable", "disable", "delete"} and not valid_id(args.id):
-        raise CommandError("id must be a valid slug")
-    documents: list[ValidatedDocument] = []
+    if action == "deps":
+        if kind is not RegistryKind.WORKFLOW:
+            raise CommandError("deps is only supported for workflows")
+        if not valid_id(getattr(args, "id", None)):
+            raise CommandError("id must be a valid slug")
+        with _client(args) as client:
+            response = client.get_workflow_dependencies(args.id)
+        if output == "json":
+            _emit_json(response)
+        else:
+            print(f"workflow: {response.get('workflow_id')}")
+            for node in response.get("nodes", []):
+                if not isinstance(node, dict):
+                    continue
+                refs = ",".join(
+                    f"{ref.get('kind')}:{ref.get('id')}"
+                    for ref in node.get("references", [])
+                    if isinstance(ref, dict)
+                )
+                used_by = ",".join(
+                    f"{ref.get('kind')}:{ref.get('id')}"
+                    for ref in node.get("referenced_by", [])
+                    if isinstance(ref, dict)
+                )
+                print(
+                    f"{node.get('kind')}:{node.get('id')} "
+                    f"enabled={node.get('enabled')} refs=[{refs}] used_by=[{used_by}]"
+                )
+            for item in response.get("missing", []):
+                if isinstance(item, dict):
+                    print(f"missing: {item.get('kind')}:{item.get('id')}")
+            for item in response.get("external", []):
+                if isinstance(item, dict):
+                    print(f"external: {item.get('kind')}:{item.get('id')}")
+        return
     if action == "apply":
         documents = validate_files(
             kind,
             [Path(args.file)],
             config_dir=getattr(args, "config_dir", None),
         )
-    with _client(args) as client:
-        resource_path = RESOURCE_PATHS[kind]
-        if action == "apply":
+        with _client(args) as client:
             _apply_document(client, kind, documents[0], output)
-        elif action == "list":
+        return
+    if action == "list":
+        with _client(args) as client:
             response = client.list_records(
-                resource_path,
+                RESOURCE_PATHS[kind],
                 enabled=_enabled_filter(getattr(args, "enabled", None)),
+                labels=getattr(args, "labels", None),
             )
-            if output == "json":
-                _emit_json(response)
-            else:
-                items = response.get("items", [])
-                rows = [
-                    [
-                        str(item.get("id", "")),
-                        str(item.get("enabled", "")),
-                        str(item.get("version", "")),
-                        str(item.get("updated_by", "")),
-                        str(item.get("updated_at", "")),
-                    ]
-                    for item in items
-                    if isinstance(item, dict)
-                ]
-                _emit_table(
-                    ["id", "enabled", "version", "updated_by", "updated_at"],
-                    rows,
-                )
-        elif action == "get":
-            _emit_record(client.get_record(resource_path, args.id), output)
-        elif action in {"enable", "disable"}:
-            _emit_record(
-                client.set_enabled(
-                    resource_path,
-                    args.id,
-                    enabled=action == "enable",
-                ),
-                output,
-            )
-        elif action == "delete":
-            if not args.yes:
-                if not sys.stdin.isatty():
-                    raise CommandError("refusing to delete without --yes in non-interactive mode")
-                answer = input(f"Delete {kind.value} {args.id}? [y/N] ").strip().lower()
-                if answer not in {"y", "yes"}:
-                    raise CommandError("delete cancelled")
-            response = client.delete_record(resource_path, args.id)
-            if output == "json":
-                _emit_json(response)
-            else:
-                print(f"deleted: {kind.value} {args.id}")
+        if output == "json":
+            _emit_json(response)
         else:
-            raise CommandError(f"unknown action {action!r}")
+            items = response.get("items", [])
+            rows = [
+                [
+                    str(item.get("id", "")),
+                    str(item.get("enabled", "")),
+                    str(item.get("version", "")),
+                    _format_labels(item.get("labels")),
+                    str(item.get("updated_by", "")),
+                    str(item.get("updated_at", "")),
+                ]
+                for item in items
+                if isinstance(item, dict)
+            ]
+            _emit_table(
+                ["id", "enabled", "version", "labels", "updated_by", "updated_at"],
+                rows,
+            )
+        return
+    if action == "get":
+        if not valid_id(getattr(args, "id", None)):
+            raise CommandError("id must be a valid slug")
+        with _client(args) as client:
+            _emit_record(client.get_record(RESOURCE_PATHS[kind], args.id), output)
+        return
+    if action == "label":
+        record_id = getattr(args, "id", None)
+        label_selector: list[str] | None = getattr(args, "labels", None)
+        if record_id and label_selector:
+            raise CommandError("provide either an id or --label selector, not both")
+        if not record_id and not label_selector:
+            raise CommandError("id or --label selector is required")
+        set_labels = _parse_set_labels(getattr(args, "set_labels", None))
+        remove_labels = list(getattr(args, "remove_labels", None) or [])
+        if not set_labels and not remove_labels:
+            raise CommandError("at least one --set or --remove is required")
+        if record_id:
+            if not valid_id(record_id):
+                raise CommandError("id must be a valid slug")
+            with _client(args) as client:
+                record = client.patch_labels(
+                    RESOURCE_PATHS[kind],
+                    record_id,
+                    set_labels=set_labels or None,
+                    remove_labels=remove_labels,
+                )
+            _emit_record(record, output)
+            return
+        _run_bulk(
+            args,
+            kind,
+            "labels",
+            selector=label_selector or [],
+            set_labels=set_labels or None,
+            remove_labels=remove_labels,
+        )
+        return
+    if action in {"enable", "disable", "delete"}:
+        record_id = getattr(args, "id", None)
+        action_selector: list[str] | None = getattr(args, "labels", None)
+        if getattr(args, "cascade", False):
+            if action_selector:
+                raise CommandError("--cascade cannot be combined with --label")
+            if not valid_id(record_id):
+                raise CommandError("id must be a valid slug")
+            _run_cascade(args, kind, action, str(record_id))
+            return
+        if action_selector:
+            if record_id:
+                raise CommandError("provide either an id or --label selector, not both")
+            _run_bulk(args, kind, action, selector=action_selector)
+            return
+        if not record_id:
+            raise CommandError("id or --label selector is required")
+        if not valid_id(record_id):
+            raise CommandError("id must be a valid slug")
+        with _client(args) as client:
+            resource_path = RESOURCE_PATHS[kind]
+            if action in {"enable", "disable"}:
+                _emit_record(
+                    client.set_enabled(
+                        resource_path,
+                        record_id,
+                        enabled=action == "enable",
+                    ),
+                    output,
+                )
+            else:
+                if not getattr(args, "yes", False):
+                    if not sys.stdin.isatty():
+                        raise CommandError(
+                            "refusing to delete without --yes in non-interactive mode"
+                        )
+                    answer = input(
+                        f"Delete {kind.value} {record_id}? [y/N] "
+                    ).strip().lower()
+                    if answer not in {"y", "yes"}:
+                        raise CommandError("delete cancelled")
+                response = client.delete_record(resource_path, record_id)
+                if output == "json":
+                    _emit_json(response)
+                else:
+                    print(f"deleted: {kind.value} {record_id}")
+        return
+    raise CommandError(f"unknown action {action!r}")
 
 
 def cmd_fixed_config(args: Any, kind: RegistryKind) -> None:

@@ -30,6 +30,7 @@ from ..registries.skill_registry import Skill, SkillWrite
 from ..security.policy import SecurityPolicy
 from .model_aliases import ModelAlias
 from .prompts import PromptDefinition
+from .registry_labels import validate_labels
 from .sandbox import (
     SandboxConfig,
     SandboxProfile,
@@ -97,10 +98,20 @@ def parse_write_payload(
     *,
     record_id: str,
     creating: bool,
-) -> tuple[dict[str, Any], bool | None]:
+) -> tuple[dict[str, Any], bool | None, dict[str, str] | None]:
     if not isinstance(payload, dict):
         raise AdminValidationError("invalid request body")
     data = copy.deepcopy(payload)
+    labels_provided = "labels" in data
+    raw_labels = data.pop("labels", None)
+    labels: dict[str, str] | None = None
+    if labels_provided:
+        if kind in FIXED_CONFIG_KINDS:
+            raise AdminValidationError("labels are not supported for configuration records")
+        try:
+            labels = validate_labels(raw_labels)
+        except ValueError as exc:
+            raise AdminValidationError(str(exc)) from exc
     if kind in ID_SPEC_KINDS and not creating and "id" not in data:
         data["id"] = record_id
     enabled_provided = "enabled" in payload
@@ -172,7 +183,7 @@ def parse_write_payload(
             raise AdminValidationError("unsupported registry kind")
     except ValidationError as exc:
         raise AdminValidationError(validation_detail(exc)) from exc
-    return spec, enabled
+    return spec, enabled, labels
 
 
 def validate_payload_local(
@@ -180,12 +191,12 @@ def validate_payload_local(
     payload: dict[str, Any],
     *,
     record_id: str,
-) -> tuple[dict[str, Any], bool | None]:
+) -> tuple[dict[str, Any], bool | None, dict[str, str] | None]:
     if not isinstance(payload, dict):
         raise AdminValidationError("invalid request body")
     if not valid_id(record_id):
         raise AdminValidationError("id must be a valid slug")
-    spec, enabled = parse_write_payload(
+    spec, enabled, labels = parse_write_payload(
         kind,
         payload,
         record_id=record_id,
@@ -211,7 +222,7 @@ def validate_payload_local(
             _validate_graph(workflow_card)
         except ValueError as exc:
             raise AdminValidationError("workflow validation failed") from exc
-    return spec, enabled
+    return spec, enabled, labels
 
 
 def validate_candidate_records(
@@ -227,6 +238,10 @@ def validate_candidate_records(
         bucket = by_kind[record.kind]
         if record.id in bucket:
             raise AdminValidationError("duplicate record id")
+        try:
+            validate_labels(record.labels)
+        except ValueError as exc:
+            raise AdminValidationError("invalid labels") from exc
         bucket[record.id] = record
 
     try:

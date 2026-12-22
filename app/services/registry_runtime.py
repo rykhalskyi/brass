@@ -31,6 +31,7 @@ from ..security.approval import Approver
 from ..security.policy import Authorizer, SecurityPolicy
 from .model_aliases import ModelAlias, ModelAliasRegistry
 from .prompts import PromptDefinition, PromptRegistry
+from .registry_labels import validate_labels
 from .sandbox import SandboxConfig, SandboxManager, SandboxProfile
 
 logger = logging.getLogger(__name__)
@@ -202,9 +203,36 @@ def _derive_model_aliases(
     return list(aliases.values())
 
 
+def _document_labels(data: Any) -> dict[str, str]:
+    if not isinstance(data, dict) or "labels" not in data:
+        return {}
+    try:
+        return validate_labels(data.get("labels"))
+    except ValueError as exc:
+        raise ValueError("invalid labels in YAML config") from exc
+
+
+def _section_entry_labels(path: Path, section: str) -> dict[str, dict[str, str]]:
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text()) or {}
+    entries = data.get(section) if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    result: dict[str, dict[str, str]] = {}
+    for entry_id, fields in entries.items():
+        if isinstance(fields, dict) and "labels" in fields:
+            try:
+                result[str(entry_id)] = validate_labels(fields.get("labels"))
+            except ValueError as exc:
+                raise ValueError("invalid labels in YAML config") from exc
+    return result
+
+
 def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
     records: list[RegistryRecord] = []
 
+    mcp_labels = _section_entry_labels(settings.registries_dir / "mcp.yaml", "servers")
     mcp_registry = McpRegistry.load(
         settings.registries_dir / "mcp.yaml", include_disabled=True
     )
@@ -215,11 +243,15 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
                 id=server.id,
                 spec=server.model_dump(mode="json"),
                 enabled=server.enabled,
+                labels=mcp_labels.get(server.id, {}),
                 source="yaml_seed",
                 updated_by="system:seed",
             )
         )
 
+    skill_labels = _section_entry_labels(
+        settings.registries_dir / "skills.yaml", "skills"
+    )
     skill_registry = SkillRegistry.load(
         settings.registries_dir / "skills.yaml",
         settings.config_dir,
@@ -232,11 +264,18 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
                 id=skill.id,
                 spec=skill.model_dump(mode="json"),
                 enabled=skill.enabled,
+                labels=skill_labels.get(skill.id, {}),
                 source="yaml_seed",
                 updated_by="system:seed",
             )
         )
 
+    script_labels: dict[str, dict[str, str]] = {}
+    if Path(settings.scripts_dir).exists():
+        for path in sorted(Path(settings.scripts_dir).glob("*.yaml")):
+            data = yaml.safe_load(path.read_text()) or {}
+            if isinstance(data, dict) and isinstance(data.get("id"), str):
+                script_labels[data["id"]] = _document_labels(data)
     script_registry = ScriptRegistry.load_directory(
         settings.scripts_dir, include_disabled=True
     )
@@ -247,11 +286,18 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
                 id=script.id,
                 spec=script.model_dump(mode="json"),
                 enabled=script.enabled,
+                labels=script_labels.get(script.id, {}),
                 source="yaml_seed",
                 updated_by="system:seed",
             )
         )
 
+    agent_labels: dict[str, dict[str, str]] = {}
+    if Path(settings.agents_dir).exists():
+        for path in sorted(Path(settings.agents_dir).glob("*.yaml")):
+            data = yaml.safe_load(path.read_text()) or {}
+            if isinstance(data, dict) and isinstance(data.get("id"), str):
+                agent_labels[data["id"]] = _document_labels(data)
     agent_registry = AgentRegistry.load(settings.agents_dir, include_disabled=True)
     agent_cards = agent_registry.all()
     for agent_card in agent_cards:
@@ -261,6 +307,7 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
                 id=agent_card.id,
                 spec=agent_card.model_dump(mode="json"),
                 enabled=agent_card.enabled,
+                labels=agent_labels.get(agent_card.id, {}),
                 source="yaml_seed",
                 updated_by="system:seed",
             )
@@ -270,6 +317,9 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
     workflow_cards: list[WorkflowCard] = []
     for path in workflow_paths:
         data = yaml.safe_load(path.read_text()) or {}
+        labels = _document_labels(data)
+        if isinstance(data, dict) and "labels" in data:
+            data = {key: value for key, value in data.items() if key != "labels"}
         workflow_card = WorkflowCard.model_validate(data)
         workflow_cards.append(workflow_card)
         records.append(
@@ -278,6 +328,7 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
                 id=workflow_card.id,
                 spec=workflow_card.model_dump(mode="json"),
                 enabled=workflow_card.enabled,
+                labels=labels,
                 source="yaml_seed",
                 updated_by="system:seed",
             )

@@ -1570,6 +1570,8 @@ class WorkflowRegistry:
                 data = yaml.safe_load(raw.decode("utf-8")) or {}
             except (UnicodeDecodeError, yaml.YAMLError) as exc:
                 raise ValueError(f"invalid workflow card {path.name}: {exc}") from exc
+            if isinstance(data, dict) and "labels" in data:
+                data = {key: value for key, value in data.items() if key != "labels"}
             try:
                 card = WorkflowCard.model_validate(data)
             except Exception as exc:

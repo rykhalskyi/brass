@@ -76,6 +76,13 @@ def _add_entity_commands(
         "list", parents=[global_parent], help="List records"
     )
     list_parser.add_argument("--enabled", choices=["true", "false"])
+    list_parser.add_argument(
+        "-l",
+        "--label",
+        dest="labels",
+        action="append",
+        help="Filter by label selector (repeatable, ANDed)",
+    )
 
     get_parser = actions.add_parser(
         "get", parents=[global_parent], help="Get a record by id"
@@ -83,20 +90,47 @@ def _add_entity_commands(
     get_parser.add_argument("id")
 
     enable_parser = actions.add_parser(
-        "enable", parents=[global_parent], help="Enable a record"
+        "enable", parents=[global_parent], help="Enable a record or label selection"
     )
-    enable_parser.add_argument("id")
+    enable_parser.add_argument("id", nargs="?")
+    enable_parser.add_argument("-l", "--label", dest="labels", action="append")
+    enable_parser.add_argument("--dry-run", action="store_true")
+    enable_parser.add_argument("--yes", "-y", action="store_true")
+    enable_parser.add_argument("--cascade", action="store_true")
 
     disable_parser = actions.add_parser(
-        "disable", parents=[global_parent], help="Disable a record"
+        "disable", parents=[global_parent], help="Disable a record or label selection"
     )
-    disable_parser.add_argument("id")
+    disable_parser.add_argument("id", nargs="?")
+    disable_parser.add_argument("-l", "--label", dest="labels", action="append")
+    disable_parser.add_argument("--dry-run", action="store_true")
+    disable_parser.add_argument("--yes", "-y", action="store_true")
+    disable_parser.add_argument("--cascade", action="store_true")
 
     delete_parser = actions.add_parser(
-        "delete", parents=[global_parent], help="Delete a record"
+        "delete", parents=[global_parent], help="Delete a record or label selection"
     )
-    delete_parser.add_argument("id")
+    delete_parser.add_argument("id", nargs="?")
+    delete_parser.add_argument("-l", "--label", dest="labels", action="append")
+    delete_parser.add_argument("--dry-run", action="store_true")
+    delete_parser.add_argument("--cascade", action="store_true")
     delete_parser.add_argument("--yes", "-y", action="store_true")
+
+    label_parser = actions.add_parser(
+        "label", parents=[global_parent], help="Set or remove labels"
+    )
+    label_parser.add_argument("id", nargs="?")
+    label_parser.add_argument("-l", "--label", dest="labels", action="append")
+    label_parser.add_argument("--set", dest="set_labels", action="append", default=[])
+    label_parser.add_argument("--remove", dest="remove_labels", action="append", default=[])
+    label_parser.add_argument("--dry-run", action="store_true")
+    label_parser.add_argument("--yes", "-y", action="store_true")
+
+    if group_name == "workflows":
+        deps_parser = actions.add_parser(
+            "deps", parents=[global_parent], help="Show workflow dependencies"
+        )
+        deps_parser.add_argument("id")
 
 
 def _add_fixed_config_commands(
