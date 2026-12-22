@@ -38,6 +38,7 @@ from app.security.policy import AccessRule, Authorizer, SecurityPolicy
 from app.services.mcp import McpTool, McpToolResult
 from app.services.redaction import sanitize_arguments
 from app.services.runs import RunManager
+from app.services.sandbox import SandboxConfig, SandboxManager
 
 
 class FakeApprovalStore:
@@ -638,6 +639,187 @@ async def test_workflow_approval_node_pauses_and_resumes():
     assert resumed["status"] == "ok"
     assert "developer ok" in resumed["final"]
     assert "reviewer ok" in resumed["final"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_script_node_pauses_for_approval_and_resumes():
+    store = FakeApprovalStore()
+    approver = DurableApprover(store)
+
+    class Agent:
+        def __init__(self, card):
+            self.card = card
+
+        async def run(self, messages):
+            return {
+                "agent_id": self.card.id,
+                "output": f"{self.card.id} ok",
+                "status": "ok",
+                "usage": {},
+                "citations": [],
+            }
+
+    class Factory:
+        def build(self, card, bundle=None, **kwargs):
+            return Agent(card)
+
+    registry = AgentRegistry([AgentCard(id="reviewer", name="Reviewer")])
+    authorizer = Authorizer(
+        SecurityPolicy(
+            default="deny",
+            authenticated=AccessRule(agents=["*"], tools=["sandbox:exec"]),
+            approval_required=["sandbox:exec"],
+        )
+    )
+    card = WorkflowCard.model_validate(
+        {
+            "id": "script_wf",
+            "sandbox": "default",
+            "nodes": [
+                {
+                    "id": "prep",
+                    "kind": "script",
+                    "script": "echo SCRIPT_OK",
+                },
+                {"id": "review", "kind": "agent", "ref": "reviewer"},
+            ],
+            "edges": [{"from": "prep", "to": "review"}],
+            "execution": {"max_steps": 3, "timeout_seconds": 60},
+        }
+    )
+    workflows = WorkflowRegistry.from_cards(
+        [card],
+        agents=registry,
+        factory=Factory(),
+        approver=approver,
+        authorizer=authorizer,
+    )
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        registry,
+        Factory(),
+        approver=approver,
+        authorizer=authorizer,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    state = {
+        "request_id": "req-script-approval",
+        "conversation_id": "wf-script-approval",
+        "messages": [{"role": "user", "content": "do it"}],
+        "explicit_workflow_id": "script_wf",
+    }
+    config = {
+        "configurable": {
+            "thread_id": "wf-script-approval",
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+        }
+    }
+
+    paused = await graph.ainvoke(state, config=config)
+    assert paused["status"] == "approval_required"
+    approval_id = paused["approval_id"]
+    record = store.records[approval_id]
+    assert record.workflow_id == "script_wf"
+    assert record.node_id == "prep"
+    assert record.server == "sandbox"
+    assert record.tool == "exec"
+    paused_session = manager.get(record.sandbox_id)
+    assert paused_session is not None
+
+    await store.decide(approval_id, status="approved", decided_by="user:alice")
+    record = await store.get(approval_id)
+    assert record is not None
+    resumed = await resume_record(graph, record)
+
+    assert resumed is not None
+    assert resumed["status"] == "ok"
+    assert "reviewer ok" in resumed["final"]
+    assert manager.get(paused_session.id) is None
+
+
+@pytest.mark.asyncio
+async def test_workflow_script_node_denied_approval_is_not_forbidden(caplog):
+    store = FakeApprovalStore()
+    approver = DurableApprover(store)
+
+    class Factory:
+        def build(self, card, bundle=None, **kwargs):
+            raise AssertionError("no agent should run")
+
+    registry = AgentRegistry([AgentCard(id="general_assistant", name="General")])
+    authorizer = Authorizer(
+        SecurityPolicy(
+            default="deny",
+            authenticated=AccessRule(agents=["*"], tools=["sandbox:exec"]),
+            approval_required=["sandbox:exec"],
+        )
+    )
+    card = WorkflowCard.model_validate(
+        {
+            "id": "script_only",
+            "sandbox": "default",
+            "nodes": [{"id": "prep", "kind": "script", "script": "echo SCRIPT_OK"}],
+            "execution": {"max_steps": 2, "timeout_seconds": 60},
+        }
+    )
+    workflows = WorkflowRegistry.from_cards(
+        [card],
+        agents=registry,
+        factory=Factory(),
+        approver=approver,
+        authorizer=authorizer,
+    )
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        registry,
+        Factory(),
+        approver=approver,
+        authorizer=authorizer,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    config = {
+        "configurable": {
+            "thread_id": "wf-script-denied",
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+        }
+    }
+    paused = await graph.ainvoke(
+        {
+            "request_id": "req-script-denied-approval",
+            "conversation_id": "wf-script-denied",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": "script_only",
+        },
+        config=config,
+    )
+    assert paused["status"] == "approval_required"
+    approval_id = paused["approval_id"]
+    paused_session_id = store.records[approval_id].sandbox_id
+    await store.decide(approval_id, status="denied", decided_by="user:alice")
+    record = await store.get(approval_id)
+    assert record is not None
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        resumed = await resume_record(graph, record)
+
+    assert resumed is not None
+    assert resumed["status"] == "approval_required"
+    assert "Approval required" in resumed["final"]
+    assert "not authorized" not in resumed["final"].lower()
+    records = [
+        json.loads(record.getMessage().removeprefix("audit "))
+        for record in caplog.records
+        if record.name == "brass.audit"
+    ]
+    assert any(
+        record.get("event") == "tool_call"
+        and record.get("outcome") == "denied"
+        and record.get("workflow_id") == "script_only"
+        and record.get("node_id") == "prep"
+        for record in records
+    )
+    assert manager.get(paused_session_id) is None
 
 
 @pytest.mark.asyncio

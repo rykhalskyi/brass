@@ -1,0 +1,34 @@
+id: intake_local
+kind: generic
+name: Intake (Local)
+description: Extract the repository URL and a fix branch name for the local bug-fix workflow.
+enabled: true
+activation:
+  description: Extract the repository URL and branch name before a local bug-fix workflow clones the repo.
+  keywords:
+  - intake
+  - repository url
+  - branch name
+  intent_categories:
+  - development
+  - workflow
+  priority: 15
+prompt:
+  provider: local
+  name: intake_local
+  label: production
+model:
+  provider: litellm
+  name: llama3.2-3b-cpp
+  context_tokens: 4096
+  max_output_tokens: 200
+resources:
+  mcp: []
+  skills: []
+  tools: []
+execution:
+  max_iterations: 1
+  timeout_seconds: 120
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json

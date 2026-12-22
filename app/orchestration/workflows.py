@@ -1,7 +1,7 @@
 """Multi-agent workflow cards, validation, compilation and execution (Phase 4.5 / 3-C).
 
 Workflow cards live in `config/workflows/*.yaml` and use a closed node
-vocabulary (`agent | branch | parallel | approval | transform`). Cards are
+vocabulary (`agent | branch | parallel | approval | transform | script`). Cards are
 validated fail-closed and compiled to LangGraph subgraphs; a manager keeps the
 last-good registry when a reload fails.
 """
@@ -13,6 +13,8 @@ import copy
 import hashlib
 import json
 import logging
+import shlex
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from operator import add
@@ -30,6 +32,7 @@ from ..agents.resolver import resolve_dependencies
 from ..agents.runtime import emit_event, run_agent
 from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
+from ..registries.script_registry import ScriptRegistry
 from ..registries.skill_registry import SkillRegistry
 from ..security.approval import (
     ApprovalDecision,
@@ -40,10 +43,10 @@ from ..security.approval import (
 )
 from ..security.context import UserContext
 from ..security.policy import Authorizer
-from ..services.audit import audit_security_event
+from ..services.audit import audit_security_event, audit_tool_call
 from ..services.progress import summarize_agent_output
 from ..services.prompts import PromptRegistry
-from ..services.sandbox import SandboxConfig, SandboxSession
+from ..services.sandbox import SandboxConfig, SandboxError, SandboxSession
 from ..services.tracing import span
 from .expressions import (
     ExpressionError,
@@ -85,7 +88,7 @@ class WorkflowNode(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    kind: Literal["agent", "branch", "parallel", "approval", "transform"]
+    kind: Literal["agent", "branch", "parallel", "approval", "transform", "script"]
     ref: str | None = None
     refs: list[str] = Field(default_factory=list)
     when: str | None = None
@@ -95,6 +98,11 @@ class WorkflowNode(BaseModel):
     default: str | None = None
     reason: str | None = None
     read_only: bool = False
+    script: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    cwd: str | None = None
+    timeout_seconds: int | None = None
 
 
 class WorkflowCard(BaseModel):
@@ -124,6 +132,7 @@ class WorkflowState(TypedDict, total=False):
     workflow_id: str
     nodes_state: Annotated[dict[str, Any], _merge_dicts]
     agent_results: Annotated[list[dict[str, Any]], add]
+    script_results: Annotated[list[dict[str, Any]], add]
     citations: Annotated[list[dict[str, Any]], add]
     status: str
     final: str | None
@@ -149,6 +158,14 @@ def workflow_agent_ids(card: WorkflowCard) -> set[str]:
         elif node.kind == "parallel":
             ids.update(node.refs)
     return ids
+
+
+def workflow_script_ids(card: WorkflowCard) -> set[str]:
+    return {
+        node.ref
+        for node in card.nodes
+        if node.kind == "script" and node.ref
+    }
 
 
 def workflow_sandbox_profile(card: WorkflowCard, agents: AgentRegistry) -> str | None:
@@ -233,6 +250,53 @@ def _validate_graph(card: WorkflowCard) -> None:
         if node.kind == "branch" and not node.cases and not node.default:
             raise ValueError(
                 f"workflow {card.id!r} branch node {node.id!r} needs cases or default"
+            )
+        if node.kind == "script":
+            if node.read_only:
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} cannot be read_only"
+                )
+            if node.script is not None and not node.script.strip():
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} has a blank script"
+                )
+            if node.command is not None and not node.command.strip():
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} has a blank command"
+                )
+            if node.ref is not None and not node.ref.strip():
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} has a blank ref"
+                )
+            sources = [
+                node.script is not None,
+                node.command is not None,
+                node.ref is not None,
+            ]
+            if sum(sources) != 1:
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} needs exactly one "
+                    "of script, command, or ref"
+                )
+            if node.timeout_seconds is not None and not (
+                1 <= node.timeout_seconds <= 600
+            ):
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} timeout_seconds "
+                    "must be between 1 and 600"
+                )
+        elif any(
+            (
+                node.script is not None,
+                node.command is not None,
+                bool(node.args),
+                node.cwd is not None,
+                node.timeout_seconds is not None,
+            )
+        ):
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r} uses script fields on "
+                f"kind {node.kind!r}"
             )
         if node.when is not None:
             try:
@@ -345,6 +409,7 @@ def _validate_refs(
     card: WorkflowCard,
     agents: AgentRegistry,
     sandbox_config: SandboxConfig | None = None,
+    script_registry: ScriptRegistry | None = None,
 ) -> None:
     missing: list[str] = []
     for node in card.nodes:
@@ -357,7 +422,24 @@ def _validate_refs(
             f"workflow {card.id!r} references unknown/disabled agents: "
             f"{', '.join(sorted(set(missing)))}"
         )
+    missing_scripts = [
+        ref
+        for ref in sorted(workflow_script_ids(card))
+        if script_registry is None or script_registry.get(ref) is None
+    ]
+    if missing_scripts:
+        raise ValueError(
+            f"workflow {card.id!r} references unknown/disabled scripts: "
+            f"{', '.join(missing_scripts)}"
+        )
     profile = workflow_sandbox_profile(card, agents)
+    if profile is None:
+        script_nodes = [node.id for node in card.nodes if node.kind == "script"]
+        if script_nodes:
+            raise ValueError(
+                f"workflow {card.id!r} script node(s) {', '.join(script_nodes)} "
+                "require a sandbox profile"
+            )
     if sandbox_config is not None and profile and profile not in sandbox_config.profiles:
         raise ValueError(
             f"workflow {card.id!r} references unknown sandbox profile {profile!r}"
@@ -515,6 +597,10 @@ class _AgentRunner:
         self._authorizer = authorizer
         self._approver = approver
         self._prompt_registry = prompt_registry
+
+    @property
+    def authorizer(self) -> Authorizer | None:
+        return self._authorizer
 
     async def run(
         self,
@@ -693,10 +779,435 @@ def _conditional_path(edges: list[WorkflowEdge], node_id: str | None = None):
     return path
 
 
+def _script_stringify(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, dict | list):
+        return json.dumps(value, default=str)
+    return str(value)
+
+
+def _script_shell_command(
+    shell: str, body: str, args: list[str]
+) -> str:
+    quoted_args = " ".join(shlex.quote(arg) for arg in args)
+    command = f"{shell} -lc {shlex.quote(body)} sh"
+    if quoted_args:
+        command = f"{command} {quoted_args}"
+    return command
+
+
+def _script_command(
+    node: WorkflowNode,
+    root: dict[str, Any],
+    scripts: ScriptRegistry | None = None,
+) -> tuple[str, list[str], str | None, int | None]:
+    rendered_args = render_value(node.args, root) if node.args else []
+    raw_args = rendered_args if isinstance(rendered_args, list) else [rendered_args]
+    args = [_script_stringify(value) for value in raw_args]
+    cwd: str | None = None
+    if node.cwd is not None:
+        cwd = _script_stringify(render_template(node.cwd, root))
+    timeout_seconds = node.timeout_seconds
+    if node.ref is not None:
+        script = scripts.get(node.ref) if scripts is not None else None
+        if script is None:
+            raise SandboxError(f"script {node.ref!r} is not available")
+        if timeout_seconds is None:
+            timeout_seconds = script.timeout_seconds
+        return (
+            _script_shell_command(script.shell, script.body, args),
+            args,
+            cwd,
+            timeout_seconds,
+        )
+    if node.script is not None and node.script.strip():
+        return (
+            _script_shell_command("/bin/sh", node.script, args),
+            args,
+            cwd,
+            timeout_seconds,
+        )
+    command = (node.command or "").strip()
+    if args:
+        command = f"{command} {' '.join(shlex.quote(arg) for arg in args)}"
+    return command, args, cwd, timeout_seconds
+
+
+def _script_approval_resume(
+    *,
+    card: WorkflowCard,
+    node: WorkflowNode,
+    state: WorkflowState,
+    config: RunnableConfig,
+    user: UserContext,
+    sandbox: Any,
+) -> dict[str, Any]:
+    configurable = (config or {}).get("configurable") or {}
+    progress = configurable.get("workflow_progress")
+    prior = configurable.get("approval_prior")
+    if not isinstance(prior, dict):
+        prior = {}
+    resume: dict[str, Any] = {
+        "request_id": state.get("request_id"),
+        "conversation_id": state.get("conversation_id"),
+        "messages": state.get("messages") or [],
+        "user": user.to_dict(),
+        "explicit_workflow_id": card.id,
+        "workflow_id": card.id,
+        "node_id": node.id,
+        "stream": False,
+        "workflow": {
+            "workflow_id": card.id,
+            "nodes": copy.deepcopy(progress) if isinstance(progress, dict) else {},
+        },
+    }
+    if isinstance(prior.get("agent"), dict):
+        resume["agent"] = prior["agent"]
+    resume["sandbox_id"] = getattr(sandbox, "id", None) or prior.get("sandbox_id")
+    return resume
+
+
+def _script_node_result(node: WorkflowNode, entry: dict[str, Any]) -> dict[str, Any]:
+    record = {"node_id": node.id, **entry}
+    return {
+        "nodes_state": {node.id: entry},
+        "script_results": [record],
+    }
+
+
+async def _execute_script_node(
+    card: WorkflowCard,
+    node: WorkflowNode,
+    state: WorkflowState,
+    config: RunnableConfig,
+    root: dict[str, Any],
+    runner: _AgentRunner,
+    approver: Approver | None,
+    scripts: ScriptRegistry | None = None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    user = _user_from_config(config)
+    configurable = (config or {}).get("configurable") or {}
+    sandbox = configurable.get("sandbox_session")
+    sandbox_id = getattr(sandbox, "id", None)
+    request_id = state.get("request_id")
+    conversation_id = state.get("conversation_id")
+    try:
+        command, args, cwd, timeout_seconds = _script_command(node, root, scripts)
+    except SandboxError as exc:
+        audit_tool_call(
+            request_id=request_id,
+            conversation_id=conversation_id,
+            agent_id=card.id,
+            user=user,
+            server="sandbox",
+            tool="exec",
+            arguments={
+                "workflow_id": card.id,
+                "node_id": node.id,
+                "ref": node.ref,
+            },
+            outcome="error",
+            latency_ms=(time.perf_counter() - started) * 1000,
+            error_type=type(exc).__name__,
+            reason=str(exc),
+            sandbox_id=sandbox_id,
+            workflow_id=card.id,
+            node_id=node.id,
+        )
+        emit_event(
+            "tool_execution_failed",
+            agent_id=card.id,
+            server="sandbox",
+            tool="exec",
+            workflow_id=card.id,
+            node_id=node.id,
+            reason="script_unavailable",
+            error_type=type(exc).__name__,
+        )
+        _emit_agent_status(
+            _status_emitter(config),
+            f"Script {node.id} failed",
+            True,
+            f"**Script {node.id}** failed",
+        )
+        entry = {
+            "status": "failed",
+            "output": "",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": str(exc),
+            "structured": {"error": str(exc)},
+        }
+        return _script_node_result(node, entry)
+    arguments = {
+        "workflow_id": card.id,
+        "node_id": node.id,
+        "command": command,
+        "args": args,
+        "cwd": cwd,
+    }
+
+    def audit(
+        outcome: str,
+        *,
+        error_type: str | None = None,
+        reason: str | None = None,
+        sandbox_identifier: str | None = None,
+    ) -> None:
+        audit_tool_call(
+            request_id=request_id,
+            conversation_id=conversation_id,
+            agent_id=card.id,
+            user=user,
+            server="sandbox",
+            tool="exec",
+            arguments=arguments,
+            outcome=outcome,
+            latency_ms=(time.perf_counter() - started) * 1000,
+            error_type=error_type,
+            reason=reason,
+            sandbox_id=sandbox_identifier or sandbox_id,
+            workflow_id=card.id,
+            node_id=node.id,
+        )
+
+    authorizer = runner.authorizer
+    if authorizer is not None and not authorizer.can_use_tool(
+        user, "sandbox", "exec"
+    ):
+        audit_security_event(
+            event="authorization_denial",
+            outcome="denied",
+            user=user,
+            agent_id=card.id,
+            resource="tool",
+            reason="tool_not_authorized",
+            request_id=request_id,
+            conversation_id=conversation_id,
+            sandbox_id=sandbox_id,
+            workflow_id=card.id,
+            node_id=node.id,
+        )
+        audit("denied", reason="not_authorized")
+        return {
+            "nodes_state": {
+                node.id: {
+                    "status": "forbidden",
+                    "output": "Not authorized to run sandbox:exec for script nodes.",
+                    "exit_code": None,
+                    "stdout": "",
+                    "stderr": "",
+                    "structured": {"reason": "not_authorized"},
+                }
+            }
+        }
+
+    if authorizer is not None and authorizer.requires_approval("sandbox", "exec"):
+        decision = ApprovalDecision(allowed=False, reason="approval required")
+        if approver is not None:
+            resume = _script_approval_resume(
+                card=card,
+                node=node,
+                state=state,
+                config=config,
+                user=user,
+                sandbox=sandbox,
+            )
+            request = ApprovalRequest(
+                actor=user.actor,
+                agent_id=card.id,
+                server="sandbox",
+                tool="exec",
+                arguments=arguments,
+                request_id=request_id,
+                conversation_id=conversation_id,
+                sandbox_id=sandbox_id,
+                workflow_id=card.id,
+                node_id=node.id,
+                resume=resume,
+            )
+            try:
+                decision = await approver.approve(request)
+            except ApprovalPending as pending:
+                audit("approval_required", reason="requires_approval")
+                emit_event(
+                    "tool_execution_failed",
+                    agent_id=card.id,
+                    server="sandbox",
+                    tool="exec",
+                    workflow_id=card.id,
+                    node_id=node.id,
+                    reason="approval_required",
+                    approval_id=pending.record.id,
+                )
+                raise
+            except ApprovalConflict as conflict:
+                audit("approval_conflict", reason="approval_already_consumed")
+                emit_event(
+                    "tool_execution_failed",
+                    agent_id=card.id,
+                    server="sandbox",
+                    tool="exec",
+                    workflow_id=card.id,
+                    node_id=node.id,
+                    reason="approval_conflict",
+                    approval_id=str(conflict),
+                )
+                raise
+            except Exception as exc:  # noqa: BLE001 - fail closed on approver errors
+                decision = ApprovalDecision(
+                    allowed=False, reason=f"approver error: {type(exc).__name__}"
+                )
+        if not decision.allowed:
+            reason = decision.reason or "approval required"
+            if approver is None:
+                audit("approval_required", reason=reason)
+            else:
+                audit("denied", reason=reason)
+                emit_event(
+                    "tool_execution_failed",
+                    agent_id=card.id,
+                    server="sandbox",
+                    tool="exec",
+                    workflow_id=card.id,
+                    node_id=node.id,
+                    reason="approval_denied",
+                )
+            return {
+                "nodes_state": {
+                    node.id: {
+                        "status": "denied",
+                        "reason": reason,
+                        "output": f"Script node {node.id!r} was not approved: {reason}",
+                        "exit_code": None,
+                        "stdout": "",
+                        "stderr": "",
+                        "structured": {"reason": reason},
+                    }
+                },
+                "status": "approval_required",
+                "approval_denied": True,
+            }
+
+    if sandbox is None or not callable(getattr(sandbox, "exec", None)):
+        audit("error", error_type="SandboxError", reason="sandbox_unavailable")
+        entry = {
+            "status": "failed",
+            "output": "Script node requires an active sandbox.",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": "Sandbox is not available.",
+            "structured": {"error": "sandbox_unavailable"},
+        }
+        return _script_node_result(node, entry)
+
+    emitter = _status_emitter(config)
+    _emit_agent_status(
+        emitter,
+        f"Script {node.id} is running…",
+        False,
+        f"**Script {node.id}** started",
+    )
+    try:
+        result = await sandbox.exec(
+            command,
+            cwd=cwd,
+            timeout_seconds=timeout_seconds,
+        )
+    except SandboxError as exc:
+        audit("error", error_type=type(exc).__name__, reason=str(exc))
+        _emit_agent_status(
+            emitter,
+            f"Script {node.id} failed",
+            True,
+            f"**Script {node.id}** failed",
+        )
+        entry = {
+            "status": "failed",
+            "output": "",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": str(exc),
+            "structured": {"error": str(exc)},
+        }
+        return _script_node_result(node, entry)
+    except Exception as exc:  # noqa: BLE001 - fail closed on unexpected sandbox errors
+        logger.exception("script node %s failed", node.id)
+        audit("error", error_type=type(exc).__name__, reason=str(exc))
+        _emit_agent_status(
+            emitter,
+            f"Script {node.id} failed",
+            True,
+            f"**Script {node.id}** failed",
+        )
+        entry = {
+            "status": "failed",
+            "output": "",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": str(exc),
+            "structured": {"error": type(exc).__name__},
+        }
+        return _script_node_result(node, entry)
+
+    if result.timed_out:
+        status = "timeout"
+    elif result.exit_code != 0:
+        status = "failed"
+    else:
+        status = "ok"
+    structured: dict[str, Any] = {
+        "exit_code": result.exit_code,
+        "stderr": result.stderr,
+        "duration_ms": result.duration_ms,
+        "truncated": result.truncated,
+    }
+    if result.timed_out:
+        structured["timed_out"] = True
+    entry = {
+        "status": status,
+        "output": result.stdout,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "exit_code": result.exit_code,
+        "timed_out": result.timed_out,
+        "truncated": result.truncated,
+        "duration_ms": result.duration_ms,
+        "structured": structured,
+    }
+    audit(
+        "ok" if status == "ok" else "error",
+        error_type="TimeoutError" if status == "timeout" else None,
+        reason=None if status == "ok" else f"exit_code={result.exit_code}",
+    )
+    if status == "ok":
+        _emit_agent_status(
+            emitter,
+            f"Script {node.id} finished",
+            True,
+            f"**Script {node.id}** finished",
+        )
+    else:
+        _emit_agent_status(
+            emitter,
+            f"Script {node.id} failed",
+            True,
+            f"**Script {node.id}** failed",
+        )
+    return _script_node_result(node, entry)
+
+
 def _compile_workflow(
     card: WorkflowCard,
     runner: _AgentRunner,
     approver: Approver | None,
+    script_registry: ScriptRegistry | None = None,
 ) -> CompiledWorkflow:
     builder = StateGraph(WorkflowState)
 
@@ -914,6 +1425,18 @@ def _compile_workflow(
                     output = {"output": ""}
                 return {"nodes_state": {node.id: output}}
 
+            if node.kind == "script":
+                return await _execute_script_node(
+                    card,
+                    node,
+                    state,
+                    config,
+                    root,
+                    runner,
+                    approver,
+                    script_registry,
+                )
+
             if node.kind == "branch":
                 selected = next(
                     (case.to for case in node.cases if evaluate_condition(case.when, root)),
@@ -1032,6 +1555,7 @@ class WorkflowRegistry:
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
     ) -> WorkflowRegistry:
         files = sorted(directory.glob("*.yaml")) if directory.exists() else []
         snapshots = [(path, path.read_bytes()) for path in files]
@@ -1062,6 +1586,7 @@ class WorkflowRegistry:
             approver=approver,
             sandbox_config=sandbox_config,
             prompt_registry=prompt_registry,
+            script_registry=script_registry,
             config_version=config_version,
         )
 
@@ -1078,6 +1603,7 @@ class WorkflowRegistry:
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
         config_version: str | None = None,
     ) -> WorkflowRegistry:
         ids = [card.id for card in cards if card.enabled]
@@ -1112,12 +1638,14 @@ class WorkflowRegistry:
                     f"workflow {card.id!r} has invalid timeout_seconds="
                     f"{card.execution.timeout_seconds}"
                 )
-            _validate_refs(card, agents, sandbox_config)
+            _validate_refs(card, agents, sandbox_config, script_registry)
             try:
                 _validate_graph(card)
             except (ValueError, ExpressionError) as exc:
                 raise ValueError(str(exc)) from exc
-            compiled[card.id] = _compile_workflow(card, runner, approver)
+            compiled[card.id] = _compile_workflow(
+                card, runner, approver, script_registry
+            )
             enabled_cards.append(card)
         version = config_version if config_version is not None else _hash_cards(enabled_cards)
         return cls(cards=enabled_cards, compiled=compiled, config_version=version)
@@ -1154,6 +1682,7 @@ class WorkflowRegistryManager:
         approver: Approver | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
     ) -> None:
         self._directory = directory
         self._agents = agents
@@ -1164,6 +1693,7 @@ class WorkflowRegistryManager:
         self._approver = approver
         self._sandbox_config = sandbox_config
         self._prompt_registry = prompt_registry
+        self._script_registry = script_registry
         self._registry: WorkflowRegistry | None = None
         self.last_error: Exception | None = None
         self.on_reload: Callable[[WorkflowRegistry], None] | None = None
@@ -1179,6 +1709,7 @@ class WorkflowRegistryManager:
             approver=self._approver,
             sandbox_config=self._sandbox_config,
             prompt_registry=self._prompt_registry,
+            script_registry=self._script_registry,
         )
 
     def load(self) -> WorkflowRegistry:
@@ -1196,6 +1727,7 @@ class WorkflowRegistryManager:
         skill_registry: SkillRegistry | None = None,
         sandbox_config: SandboxConfig | None = None,
         prompt_registry: PromptRegistry | None = None,
+        script_registry: ScriptRegistry | None = None,
         notify: bool = True,
     ) -> WorkflowRegistry:
         self._agents = agents
@@ -1203,6 +1735,7 @@ class WorkflowRegistryManager:
         self._skill_registry = skill_registry
         self._sandbox_config = sandbox_config
         self._prompt_registry = prompt_registry
+        self._script_registry = script_registry
         self._registry = registry
         self.last_error = None
         if notify and self.on_reload is not None:

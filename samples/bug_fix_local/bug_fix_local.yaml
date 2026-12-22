@@ -2,16 +2,18 @@
 id: bug_fix_local
 kind: workflow
 name: Bug Fix (Local)
-description: Plan, implement, publish, and review a repository fix with a local llama3.2 model.
+description: Plan, implement, publish, and review a repository fix with a local llama3.2 model and deterministic git script nodes.
 enabled: true
 
 activation:
   description: >-
     Fix a bug in a repository using a local llama3.2-3b model with the
-    text_json tool protocol: git_prep clones the repo and creates a fix branch;
+    text_json tool protocol: intake extracts the repository URL and branch
+    name; a deterministic git_prep script clones and creates the branch;
     planner produces a concrete change plan; developer applies the planned
-    patch; git_publish commits, pushes and opens a pull request; reviewer posts
-    remarks on the pull request. The user checks and merges manually.
+    patch; deterministic git_publish commits, pushes and opens a pull request;
+    reviewer posts remarks on the pull request. The user checks and merges
+    manually.
   keywords:
     - bug
     - bugfix
@@ -31,9 +33,15 @@ activation:
 
 sandbox: github-dev
 nodes:
-  - id: git_prep
+  - id: intake
     kind: agent
-    ref: git_prep_local
+    ref: intake_local
+  - id: git_prep
+    kind: script
+    ref: git_prep
+    args:
+      - "$state.intake.output"
+    cwd: /workspace
   - id: plan
     kind: agent
     ref: planner_local
@@ -41,13 +49,19 @@ nodes:
     kind: agent
     ref: developer_local
   - id: git_publish
-    kind: agent
-    ref: git_publish_local
+    kind: script
+    ref: git_publish
+    args:
+      - "Fix: local automated fix"
+      - "Automated fix from Brass workflow"
+    cwd: /workspace
   - id: review
     kind: agent
     ref: reviewer_local
 
 edges:
+  - from: intake
+    to: git_prep
   - from: git_prep
     to: plan
     when: "'BRANCH_NAME:' in $state.git_prep.output"
@@ -62,5 +76,5 @@ edges:
     when: "'PR_URL:' in $state.git_publish.output"
 
 execution:
-  max_steps: 5
+  max_steps: 6
   timeout_seconds: 3000

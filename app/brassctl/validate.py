@@ -132,6 +132,7 @@ def _validate_with_config_dir(
         agents_dir=directory / "agents",
         workflows_dir=directory / "workflows",
         prompts_dir=directory / "prompts",
+        scripts_dir=directory / "scripts",
         registries_dir=directory / "registries",
         sandbox_config_file=directory / "sandbox.yaml",
     )

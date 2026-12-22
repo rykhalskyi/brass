@@ -146,13 +146,14 @@ brassctl agents delete my_new_agent --yes
 
 ## Other entities and operations
 
-The same command groups exist for workflows, MCP servers, skills, sandbox
-profiles, prompts and model aliases:
+The same command groups exist for workflows, MCP servers, skills, scripts,
+sandbox profiles, prompts and model aliases:
 
 ```bash
 brassctl workflows list
 brassctl mcp get ragatool
 brassctl skills apply -f skill.yaml
+brassctl scripts apply -f git_prep.yaml
 brassctl sandbox-profiles disable python-dev
 
 brassctl prompts list

@@ -7,7 +7,6 @@ same Pydantic schema and cross-reference rules.
 from __future__ import annotations
 
 import copy
-import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -22,9 +21,11 @@ from ..orchestration.workflows import (
     _validate_refs,
     workflow_agent_ids,
     workflow_sandbox_profile,
+    workflow_script_ids,
 )
-from ..persistence.registry import RegistryKind, RegistryRecord
+from ..persistence.registry import RegistryKind, RegistryRecord, valid_id
 from ..registries.mcp_registry import McpRegistry, McpServer
+from ..registries.script_registry import ScriptDefinition, ScriptRegistry
 from ..registries.skill_registry import Skill, SkillWrite
 from ..security.policy import SecurityPolicy
 from .model_aliases import ModelAlias
@@ -36,13 +37,13 @@ from .sandbox import (
     sandbox_global_spec,
 )
 
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ENABLED_KINDS = frozenset(
     {
         RegistryKind.AGENT,
         RegistryKind.WORKFLOW,
         RegistryKind.MCP,
         RegistryKind.SKILL,
+        RegistryKind.SCRIPT,
         RegistryKind.PROMPT,
         RegistryKind.MODEL_ALIAS,
     }
@@ -61,14 +62,11 @@ ID_SPEC_KINDS = frozenset(
         RegistryKind.WORKFLOW,
         RegistryKind.MCP,
         RegistryKind.SKILL,
+        RegistryKind.SCRIPT,
         RegistryKind.PROMPT,
         RegistryKind.MODEL_ALIAS,
     }
 )
-
-
-def valid_id(value: Any) -> bool:
-    return isinstance(value, str) and _ID_RE.fullmatch(value) is not None
 
 
 def validation_detail(exc: ValidationError) -> str:
@@ -135,6 +133,12 @@ def parse_write_payload(
             if model.id != record_id:
                 raise AdminValidationError("body id does not match path id")
             spec = model.to_record_spec()
+            enabled = model.enabled if enabled_provided or creating else None
+        elif kind is RegistryKind.SCRIPT:
+            model = ScriptDefinition.model_validate(data)
+            if model.id != record_id:
+                raise AdminValidationError("body id does not match path id")
+            spec = model.model_dump(mode="json")
             enabled = model.enabled if enabled_provided or creating else None
         elif kind is RegistryKind.SANDBOX_PROFILE:
             model = SandboxProfile.model_validate(data)
@@ -229,6 +233,7 @@ def validate_candidate_records(
         agent_cards = _parse_agents(by_kind[RegistryKind.AGENT])
         mcp_servers = _parse_mcp(by_kind[RegistryKind.MCP])
         skills = _parse_skills(by_kind[RegistryKind.SKILL])
+        scripts = _parse_scripts(by_kind[RegistryKind.SCRIPT])
         profiles = _parse_profiles(by_kind[RegistryKind.SANDBOX_PROFILE])
         _parse_prompts(by_kind[RegistryKind.PROMPT])
         _parse_aliases(by_kind[RegistryKind.MODEL_ALIAS])
@@ -245,6 +250,7 @@ def validate_candidate_records(
         )
         _validate_sandbox(by_kind, profiles, base_sandbox_config)
         _validate_skills(skills)
+        _validate_scripts(scripts)
     except AdminApiError:
         raise
     except ValidationError as exc:
@@ -288,6 +294,16 @@ def _parse_skills(records: dict[str, RegistryRecord]) -> dict[str, Skill]:
             raise AdminValidationError("record id mismatch")
         skills[record_id] = skill
     return skills
+
+
+def _parse_scripts(records: dict[str, RegistryRecord]) -> dict[str, ScriptDefinition]:
+    scripts: dict[str, ScriptDefinition] = {}
+    for record_id, record in records.items():
+        script = ScriptDefinition.model_validate(record_spec_payload(record))
+        if script.id != record_id:
+            raise AdminValidationError("record id mismatch")
+        scripts[record_id] = script
+    return scripts
 
 
 def _parse_profiles(
@@ -346,6 +362,12 @@ def _validate_skills(skills: dict[str, Skill]) -> None:
     for skill in skills.values():
         if not skill.body.strip():
             raise AdminValidationError("skill body must not be empty")
+
+
+def _validate_scripts(scripts: dict[str, ScriptDefinition]) -> None:
+    for script in scripts.values():
+        if not script.body.strip():
+            raise AdminValidationError("script body must not be empty")
 
 
 def _validate_agents(
@@ -410,6 +432,17 @@ def _validate_workflows(
         record_id: record.enabled
         for record_id, record in by_kind[RegistryKind.AGENT].items()
     }
+    script_records = by_kind[RegistryKind.SCRIPT]
+    script_enabled = {
+        record_id: record.enabled for record_id, record in script_records.items()
+    }
+    all_scripts = ScriptRegistry.from_definitions(
+        [
+            ScriptDefinition.model_validate(record_spec_payload(record))
+            for record in script_records.values()
+        ],
+        include_disabled=True,
+    )
     profile_enabled = {
         record_id: record.enabled
         for record_id, record in by_kind[RegistryKind.SANDBOX_PROFILE].items()
@@ -428,7 +461,7 @@ def _validate_workflows(
             raise AdminValidationError("workflow execution limits are invalid")
         try:
             _validate_graph(card)
-            _validate_refs(card, all_agents, None)
+            _validate_refs(card, all_agents, None, all_scripts)
         except ValueError as exc:
             raise AdminValidationError("workflow validation failed") from exc
         profile_id = workflow_sandbox_profile(card, all_agents)
@@ -439,6 +472,13 @@ def _validate_workflows(
                 if agent_id not in agent_ids or not agent_enabled.get(agent_id, False):
                     raise AdminValidationError(
                         "enabled workflow references disabled agent"
+                    )
+            for script_id in workflow_script_ids(card):
+                if script_id not in script_records or not script_enabled.get(
+                    script_id, False
+                ):
+                    raise AdminValidationError(
+                        "enabled workflow references disabled script"
                     )
             if profile_id and not profile_enabled.get(profile_id, False):
                 raise AdminValidationError(

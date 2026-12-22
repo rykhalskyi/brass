@@ -1,0 +1,14 @@
+id: git_publish
+name: Git Publish
+description: >-
+  Commit working-tree changes, push the fix branch, and create or reuse a pull
+  request using brass-git-publish (reads /workspace/.brass-branch).
+enabled: true
+version: 1
+shell: /bin/sh
+timeout_seconds: 180
+body: |
+  set -eu
+  title="${1:-Fix: local automated fix}"
+  summary="${2:-Automated fix from Brass workflow}"
+  exec brass-git-publish "$title" "$summary"

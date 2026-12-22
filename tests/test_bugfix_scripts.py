@@ -2,6 +2,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 PREP = ROOT / "samples" / "bug_fix" / "scripts" / "brass-git-prep"
 PUBLISH = ROOT / "samples" / "bug_fix" / "scripts" / "brass-git-publish"
@@ -95,3 +97,47 @@ def test_brass_git_publish_commits_pushes_and_opens_pr(tmp_path):
     assert "pr list --state open --head fix/test-branch" in log_text
     assert "Changed files: readme.txt" in log_text
     assert _git(repo, "status", "--porcelain").stdout == ""
+
+def _local_git_prep_script() -> str:
+    data = yaml.safe_load((ROOT / "config" / "scripts" / "git_prep.yaml").read_text())
+    return data["body"]
+
+
+def test_bug_fix_local_git_prep_clones_and_enforces_branch_prefix(tmp_path):
+    source = tmp_path / "source"
+    _make_repo(source)
+    workspace = tmp_path / "workspace"
+    raw = f"REPO_URL: {source}\nBRANCH_NAME: fix/brass-test-topic\n"
+
+    result = subprocess.run(
+        ["sh", "-c", _local_git_prep_script(), "sh", raw],
+        capture_output=True,
+        text=True,
+        env=_script_env(workspace),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "BRANCH_NAME: fix/brass-test-topic" in result.stdout
+    assert (workspace / ".brass-branch").read_text().strip() == "fix/brass-test-topic"
+    assert (
+        _git(workspace / "repo", "branch", "--show-current").stdout.strip()
+        == "fix/brass-test-topic"
+    )
+
+
+def test_bug_fix_local_git_prep_rejects_branch_outside_prefix(tmp_path):
+    source = tmp_path / "source"
+    _make_repo(source)
+    workspace = tmp_path / "workspace"
+    raw = f"REPO_URL: {source}\nBRANCH_NAME: feature/not-allowed\n"
+
+    result = subprocess.run(
+        ["sh", "-c", _local_git_prep_script(), "sh", raw],
+        capture_output=True,
+        text=True,
+        env=_script_env(workspace),
+    )
+
+    assert result.returncode != 0
+    assert "must start with fix/brass-" in result.stderr
+    assert not (workspace / "repo").exists()

@@ -25,6 +25,7 @@ from ..persistence.registry import (
     SeedResult,
 )
 from ..registries.mcp_registry import McpRegistry, McpServer
+from ..registries.script_registry import ScriptDefinition, ScriptRegistry
 from ..registries.skill_registry import Skill, SkillRegistry
 from ..security.approval import Approver
 from ..security.policy import Authorizer, SecurityPolicy
@@ -34,7 +35,7 @@ from .sandbox import SandboxConfig, SandboxManager, SandboxProfile
 
 logger = logging.getLogger(__name__)
 
-YAML_INITIAL_SEED_KEY = "yaml_initial_v2"
+YAML_INITIAL_SEED_KEY = "yaml_initial_v3"
 
 _SANDBOX_GLOBAL_FIELDS = (
     "backend",
@@ -53,6 +54,7 @@ class CoreRegistrySnapshot:
     agents: AgentRegistry
     mcp_registry: McpRegistry
     skill_registry: SkillRegistry
+    scripts: ScriptRegistry
     sandbox_config: SandboxConfig
     workflows: WorkflowRegistry
     security_policy: SecurityPolicy
@@ -97,6 +99,20 @@ class LiveSkillRegistry(SkillRegistry):
         return self._provider().get(skill_id)
 
     def all(self) -> list[Skill]:
+        return self._provider().all()
+
+    def __len__(self) -> int:
+        return len(self._provider())
+
+
+class LiveScriptRegistry(ScriptRegistry):
+    def __init__(self, provider: Callable[[], ScriptRegistry]) -> None:
+        self._provider = provider
+
+    def get(self, script_id: str) -> ScriptDefinition | None:
+        return self._provider().get(script_id)
+
+    def all(self) -> list[ScriptDefinition]:
         return self._provider().all()
 
     def __len__(self) -> int:
@@ -213,6 +229,21 @@ def collect_yaml_records(settings: Settings) -> list[RegistryRecord]:
                 id=skill.id,
                 spec=skill.model_dump(mode="json"),
                 enabled=skill.enabled,
+                source="yaml_seed",
+                updated_by="system:seed",
+            )
+        )
+
+    script_registry = ScriptRegistry.load_directory(
+        settings.scripts_dir, include_disabled=True
+    )
+    for script in script_registry.all():
+        records.append(
+            RegistryRecord(
+                kind=RegistryKind.SCRIPT,
+                id=script.id,
+                spec=script.model_dump(mode="json"),
+                enabled=script.enabled,
                 source="yaml_seed",
                 updated_by="system:seed",
             )
@@ -361,6 +392,12 @@ def build_core_snapshot(
     ]
     skill_registry = SkillRegistry.from_skills(skills)
 
+    script_definitions = [
+        ScriptDefinition.model_validate(_with_enabled(record.spec, record.enabled))
+        for record in by_kind[RegistryKind.SCRIPT]
+    ]
+    scripts = ScriptRegistry.from_definitions(script_definitions)
+
     profile_records = by_kind[RegistryKind.SANDBOX_PROFILE]
     if profile_records:
         profiles = {
@@ -469,6 +506,7 @@ def build_core_snapshot(
         approver=approver,
         sandbox_config=sandbox_config,
         prompt_registry=prompts,
+        script_registry=scripts,
     )
 
     alias_records = by_kind[RegistryKind.MODEL_ALIAS]
@@ -487,6 +525,7 @@ def build_core_snapshot(
         agents=agent_registry,
         mcp_registry=mcp_registry,
         skill_registry=skill_registry,
+        scripts=scripts,
         sandbox_config=sandbox_config,
         workflows=workflow_registry,
         security_policy=security_policy,
@@ -568,6 +607,7 @@ class RegistryManager:
         self.agents = LiveAgentRegistry(lambda: self.current.agents)
         self.mcp_registry = LiveMcpRegistry(lambda: self.current.mcp_registry)
         self.skill_registry = LiveSkillRegistry(lambda: self.current.skill_registry)
+        self.script_registry = LiveScriptRegistry(lambda: self.current.scripts)
         self.prompts = LivePromptRegistry(lambda: self.current.prompts)
 
     @property
@@ -623,6 +663,7 @@ class RegistryManager:
                     skill_registry=snapshot.skill_registry,
                     sandbox_config=snapshot.sandbox_config,
                     prompt_registry=self.prompts,
+                    script_registry=snapshot.scripts,
                     notify=False,
                 )
         except Exception:

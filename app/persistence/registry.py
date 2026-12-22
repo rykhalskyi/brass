@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
@@ -84,11 +85,20 @@ _SCHEMA_STATEMENTS = (
 )
 
 
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def valid_id(value: Any) -> bool:
+    """Shared slug validation for registry record IDs across YAML/API/CLI."""
+    return isinstance(value, str) and _ID_RE.fullmatch(value) is not None
+
+
 class RegistryKind(StrEnum):
     AGENT = "agent"
     WORKFLOW = "workflow"
     MCP = "mcp"
     SKILL = "skill"
+    SCRIPT = "script"
     SANDBOX_PROFILE = "sandbox_profile"
     SECURITY_POLICY = "security_policy"
     PROMPT = "prompt"

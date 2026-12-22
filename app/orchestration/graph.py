@@ -168,6 +168,7 @@ def _reset_run_fields() -> dict[str, Any]:
     return {
         "workflow_results": [],
         "agent_results": [],
+        "script_results": [],
         "citations": [],
         "final": None,
         "sandbox_id": None,
@@ -243,6 +244,25 @@ def _write_stream_progress(content: str | None, *, final: bool = False) -> None:
 
 def _display_name(card: Any) -> str:
     return getattr(card, "name", "") or getattr(card, "id", "")
+
+
+def _format_script_result(script: dict[str, Any]) -> str:
+    node_id = str(script.get("node_id") or "script")
+    status = str(script.get("status") or "ok")
+    output = str(script.get("output") or "").rstrip()
+    stderr = str(script.get("stderr") or "").rstrip()
+    if status == "ok":
+        return output
+    exit_code = script.get("exit_code")
+    header = f"Script {node_id} {status}"
+    if exit_code is not None:
+        header = f"{header} (exit_code {exit_code})"
+    parts = [f"{header}:"]
+    if output:
+        parts.append(output)
+    if stderr and stderr not in output:
+        parts.append(stderr if "\n" not in stderr else f"stderr:\n{stderr}")
+    return "\n".join(parts)
 
 
 def _emit_workflow_final(
@@ -871,6 +891,7 @@ def build_graph(
                 nodes_progress = {}
             initial_nodes_state: dict[str, Any] = {}
             initial_agent_results: list[dict[str, Any]] = []
+            initial_script_results: list[dict[str, Any]] = []
             initial_citations: list[dict[str, Any]] = []
             for entry in nodes_progress.values():
                 if not isinstance(entry, dict):
@@ -881,6 +902,9 @@ def build_graph(
                 node_results = entry.get("agent_results")
                 if isinstance(node_results, list):
                     initial_agent_results.extend(node_results)
+                node_scripts = entry.get("script_results")
+                if isinstance(node_scripts, list):
+                    initial_script_results.extend(node_scripts)
                 node_citations = entry.get("citations")
                 if isinstance(node_citations, list):
                     initial_citations.extend(node_citations)
@@ -914,6 +938,7 @@ def build_graph(
                     "workflow_id": card.id,
                     "nodes_state": initial_nodes_state,
                     "agent_results": initial_agent_results,
+                    "script_results": initial_script_results,
                     "citations": initial_citations,
                     "approval_resume": prior,
                 }
@@ -1029,6 +1054,7 @@ def build_graph(
                     await sandbox_manager.close(sandbox)
 
             results = list(result.get("agent_results") or [])
+            script_results = list(result.get("script_results") or [])
             citations = list(result.get("citations") or [])
             if result.get("approval_denied"):
                 status = "approval_required"
@@ -1038,6 +1064,15 @@ def build_graph(
                     for item in results
                     if item.get("status") != "ok"
                 ]
+                script_node_ids = {
+                    node.id for node in card.nodes if node.kind == "script"
+                }
+                for node_id, entry in (result.get("nodes_state") or {}).items():
+                    if node_id not in script_node_ids or not isinstance(entry, dict):
+                        continue
+                    entry_status = entry.get("status")
+                    if entry_status in ("failed", "forbidden", "timeout", "error"):
+                        bad.append(entry_status)
                 if not bad:
                     status = "ok"
                 elif "forbidden" in bad:
@@ -1065,6 +1100,7 @@ def build_graph(
             update: dict[str, Any] = {
                 "workflow_results": results,
                 "agent_results": results,
+                "script_results": script_results,
                 "citations": citations,
                 "status": status,
                 "workflow_id": card.id,
@@ -1091,6 +1127,7 @@ def build_graph(
                 "citations": [],
             }
         results = list(state.get("workflow_results") or [])
+        script_results = list(state.get("script_results") or [])
         current_citations = list(state.get("citations") or [])
         citations = _merge_citations(results, current_citations)
         rewritten_results = _rewrite_result_outputs(results, citations)
@@ -1110,6 +1147,13 @@ def build_graph(
                 for result in rewritten_results
                 if result.get("output")
             ]
+            for script_result in script_results:
+                if not isinstance(script_result, dict):
+                    continue
+                script_output = _format_script_result(script_result)
+                if script_output:
+                    node_id = script_result.get("node_id") or "script"
+                    outputs.append((f"script:{node_id}", script_output))
             if len(outputs) == 1:
                 final = outputs[0][1]
             elif outputs:
@@ -1146,6 +1190,7 @@ def build_graph(
             "citations": citations,
             "workflow_results": rewritten_results,
             "agent_results": rewritten_results,
+            "script_results": script_results,
             "approval": state.get("approval"),
             "approval_id": state.get("approval_id"),
         }

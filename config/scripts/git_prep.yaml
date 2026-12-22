@@ -1,0 +1,40 @@
+id: git_prep
+name: Git Prep
+description: >-
+  Clone a repository into the sandbox workspace and create/checkout a validated
+  fix/brass-* branch. Accepts either an intake output blob (REPO_URL/BRANCH_NAME
+  lines) as one argument, or explicit repo_url and branch_name arguments.
+enabled: true
+version: 1
+shell: /bin/sh
+timeout_seconds: 180
+body: |
+  set -eu
+  if [ "$#" -ge 2 ]; then
+    repo_url="$1"
+    branch="$2"
+  else
+    raw="${1:-}"
+    repo_url="$(printf '%s\n' "$raw" | sed -n 's/^REPO_URL:[[:space:]]*//p' | tr -d '\r' | head -n 1)"
+    branch="$(printf '%s\n' "$raw" | sed -n 's/^BRANCH_NAME:[[:space:]]*//p' | tr -d '\r' | head -n 1)"
+  fi
+  [ -n "$repo_url" ] || { echo "BLOCKED: missing REPO_URL" >&2; exit 1; }
+  [ -n "$branch" ] || { echo "BLOCKED: missing BRANCH_NAME" >&2; exit 1; }
+  git check-ref-format --branch "$branch" >/dev/null 2>&1 || {
+    echo "BLOCKED: invalid branch name" >&2; exit 1;
+  }
+  case "$branch" in
+    fix/brass-?*) ;;
+    *) echo "BLOCKED: branch name must start with fix/brass-" >&2; exit 1 ;;
+  esac
+  workspace="${SANDBOX_WORKDIR:-/workspace}"
+  repo="$workspace/repo"
+  mkdir -p "$workspace"
+  if [ -d "$repo/.git" ]; then
+    git -C "$repo" fetch --all --prune
+  else
+    git clone -- "$repo_url" "$repo"
+  fi
+  git -C "$repo" checkout -B "$branch"
+  printf '%s\n' "$branch" > "$workspace/.brass-branch"
+  echo "BRANCH_NAME: $branch"

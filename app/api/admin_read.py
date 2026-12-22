@@ -50,6 +50,7 @@ CORE_KIND_ROUTES: tuple[tuple[str, RegistryKind], ...] = (
     ("/workflows", RegistryKind.WORKFLOW),
     ("/mcp", RegistryKind.MCP),
     ("/skills", RegistryKind.SKILL),
+    ("/scripts", RegistryKind.SCRIPT),
     ("/sandbox-profiles", RegistryKind.SANDBOX_PROFILE),
 )
 EXTENDED_ENTITY_ROUTES: tuple[tuple[str, RegistryKind], ...] = (
