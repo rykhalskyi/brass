@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
@@ -82,6 +83,14 @@ _SCHEMA_STATEMENTS = (
         ON brass_registry_records (kind, enabled, id)
     """,
 )
+
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def valid_id(value: Any) -> bool:
+    """Shared slug validation for registry record IDs across YAML/API/CLI."""
+    return isinstance(value, str) and _ID_RE.fullmatch(value) is not None
 
 
 class RegistryKind(StrEnum):

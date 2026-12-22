@@ -7,7 +7,6 @@ same Pydantic schema and cross-reference rules.
 from __future__ import annotations
 
 import copy
-import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -24,7 +23,7 @@ from ..orchestration.workflows import (
     workflow_sandbox_profile,
     workflow_script_ids,
 )
-from ..persistence.registry import RegistryKind, RegistryRecord
+from ..persistence.registry import RegistryKind, RegistryRecord, valid_id
 from ..registries.mcp_registry import McpRegistry, McpServer
 from ..registries.script_registry import ScriptDefinition, ScriptRegistry
 from ..registries.skill_registry import Skill, SkillWrite
@@ -38,7 +37,6 @@ from .sandbox import (
     sandbox_global_spec,
 )
 
-_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ENABLED_KINDS = frozenset(
     {
         RegistryKind.AGENT,
@@ -69,10 +67,6 @@ ID_SPEC_KINDS = frozenset(
         RegistryKind.MODEL_ALIAS,
     }
 )
-
-
-def valid_id(value: Any) -> bool:
-    return isinstance(value, str) and _ID_RE.fullmatch(value) is not None
 
 
 def validation_detail(exc: ValidationError) -> str:

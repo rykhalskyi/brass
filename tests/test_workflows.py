@@ -734,6 +734,58 @@ async def test_workflow_transform_status_data_does_not_fail_workflow():
     assert result["status"] == "ok"
 
 
+async def test_workflow_missing_compiled_script_is_audited(caplog):
+    from app.services.sandbox import SandboxConfig, SandboxManager
+
+    agents = _agents("developer")
+    factory = ScriptedFactory({})
+    scripts = ScriptRegistry.from_definitions(
+        [ScriptDefinition(id="gone", body="echo hi")]
+    )
+    workflow = {
+        "id": "script_gone",
+        "sandbox": "default",
+        "nodes": [{"id": "run", "kind": "script", "ref": "gone"}],
+        "execution": {"max_steps": 2, "timeout_seconds": 60},
+    }
+    workflows = _workflow_registry(
+        workflow, agents, factory, script_registry=scripts
+    )
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    scripts._scripts.pop("gone")
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        result = await graph.ainvoke(
+            {
+                "request_id": "req-script-gone",
+                "conversation_id": "conv-script-gone",
+                "messages": [{"role": "user", "content": "do it"}],
+                "explicit_workflow_id": "script_gone",
+            },
+            config={"configurable": {"thread_id": "conv-script-gone"}},
+        )
+    assert result["status"] == "failed"
+    assert "not available" in result["final"]
+    records = [
+        json.loads(record.getMessage().removeprefix("audit "))
+        for record in caplog.records
+        if record.name == "brass.audit"
+    ]
+    assert any(
+        record.get("event") == "tool_call"
+        and record.get("outcome") == "error"
+        and record.get("workflow_id") == "script_gone"
+        and record.get("node_id") == "run"
+        and record.get("reason") == "script 'gone' is not available"
+        for record in records
+    )
+
+
 async def test_workflow_script_node_authz_denial_is_audited(caplog):
     from app.services.sandbox import SandboxConfig, SandboxManager
 
@@ -845,6 +897,8 @@ async def test_workflow_script_ref_executes_registered_script_and_defaults():
 
 
 def test_workflow_script_ref_validation_fails_closed():
+    with pytest.raises(ValueError, match="script id must match"):
+        ScriptDefinition(id="../bad", body="echo hi")
     agents = _agents("developer")
     factory = ScriptedFactory({})
     workflow = {

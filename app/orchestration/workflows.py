@@ -900,6 +900,42 @@ async def _execute_script_node(
     try:
         command, args, cwd, timeout_seconds = _script_command(node, root, scripts)
     except SandboxError as exc:
+        audit_tool_call(
+            request_id=request_id,
+            conversation_id=conversation_id,
+            agent_id=card.id,
+            user=user,
+            server="sandbox",
+            tool="exec",
+            arguments={
+                "workflow_id": card.id,
+                "node_id": node.id,
+                "ref": node.ref,
+            },
+            outcome="error",
+            latency_ms=(time.perf_counter() - started) * 1000,
+            error_type=type(exc).__name__,
+            reason=str(exc),
+            sandbox_id=sandbox_id,
+            workflow_id=card.id,
+            node_id=node.id,
+        )
+        emit_event(
+            "tool_execution_failed",
+            agent_id=card.id,
+            server="sandbox",
+            tool="exec",
+            workflow_id=card.id,
+            node_id=node.id,
+            reason="script_unavailable",
+            error_type=type(exc).__name__,
+        )
+        _emit_agent_status(
+            _status_emitter(config),
+            f"Script {node.id} failed",
+            True,
+            f"**Script {node.id}** failed",
+        )
         entry = {
             "status": "failed",
             "output": "",

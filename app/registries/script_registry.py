@@ -8,6 +8,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from ..persistence.registry import valid_id
+
 
 class ScriptDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -24,8 +26,10 @@ class ScriptDefinition(BaseModel):
     @field_validator("id")
     @classmethod
     def _validate_id(cls, value: str) -> str:
-        if not value or not value.strip():
-            raise ValueError("script id must not be empty")
+        if not valid_id(value):
+            raise ValueError(
+                "script id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            )
         return value
 
     @field_validator("body")
