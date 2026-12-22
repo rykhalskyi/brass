@@ -145,6 +145,51 @@ brassctl agents delete my_new_agent
 brassctl agents delete my_new_agent --yes
 ```
 
+## Labels and selectors
+
+Records support optional top-level `labels: {key: value}` metadata. Labels are
+for grouping/filtering only — not ownership, routing, authorization or garbage
+collection.
+
+```bash
+# filter lists (repeat -l for ANDed selectors; key=value, key!=value, bare key)
+brassctl agents list -l brass.io/flow=bug_fix
+brassctl agents list -l brass.io/flow=bug_fix -l env=dev --output json
+
+# edit labels on one record (admin)
+brassctl agents label planner --set brass.io/flow=bug_fix --set env=dev
+brassctl agents label planner --remove env
+
+# bulk label or enable/disable/delete by selector (preview with --dry-run first)
+brassctl agents label -l brass.io/flow=bug_fix --set owner=platform --dry-run
+brassctl agents disable -l env=dev --dry-run
+brassctl agents disable -l env=dev --yes
+brassctl agents delete -l env=dev --dry-run --yes
+```
+
+Bulk enable/disable requires `operator`; bulk delete and bulk label edits require
+`admin`. Execution requires the digest from the preview; if matched records
+change in between, the API returns `409 plan_changed`. Bulk deletion or
+disabling still fails closed with `422` when it would break workflow/resource
+references — use workflow cascade teardown for flow-wide changes.
+
+## Safe workflow teardown
+
+Workflow teardown derives exclusive, shared and protected components from the
+registry reference graph. Shared agents and protected MCP/skills/sandbox
+profiles are reported but never modified.
+
+```bash
+brassctl workflows deps bug_fix_local
+brassctl workflows disable bug_fix_local --cascade --dry-run
+brassctl workflows disable bug_fix_local --cascade --yes
+brassctl workflows delete bug_fix_local --cascade --dry-run --yes
+```
+
+Cascade disable requires `operator`; cascade delete requires `admin`. Always
+review `--dry-run` first; JSON output includes the plan digest, exclusive and
+shared/protected items, and actions.
+
 ## Other entities and operations
 
 The same command groups exist for workflows, MCP servers, skills, scripts,

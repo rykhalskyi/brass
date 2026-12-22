@@ -60,6 +60,19 @@ brassctl reload
 
 # delete (admin; confirm first, use --yes only when intended)
 brassctl agents delete my-agent --yes
+
+# labels and selectors (metadata only; not ownership/GC)
+brassctl agents list -l brass.io/flow=bug_fix
+brassctl agents label my-agent --set brass.io/flow=bug_fix --set env=dev
+brassctl agents label -l brass.io/flow=bug_fix --set owner=platform --dry-run
+brassctl agents disable -l env=dev --dry-run
+brassctl agents disable -l env=dev --yes
+
+# safe workflow teardown (dependency-aware; skips shared/protected records)
+brassctl workflows deps bug_fix_local
+brassctl workflows disable bug_fix_local --cascade --dry-run
+brassctl workflows disable bug_fix_local --cascade --yes
+brassctl workflows delete bug_fix_local --cascade --dry-run
 ```
 
 Entity groups: `agents`, `workflows`, `mcp`, `skills`, `scripts`,
@@ -95,6 +108,14 @@ Notes:
 - Full reference/default-profile validation runs server-side and with
   `--config-dir`; invalid refs, missing/disabled targets, deleting referenced
   records, or disabling the default/last sandbox profile fail with `422`.
+- Labels are optional top-level metadata (`labels: {key: value}`) and selectors
+  support `key=value`, `key!=value` and bare `key`; repeated `-l` terms are
+  ANDed. Bulk mutations and `--cascade` require `--dry-run` review and either
+  interactive confirmation or `--yes`; stale plan digests fail with
+  `409 plan_changed`.
+- `workflows disable|delete --cascade` derives an exclusive/shared/protected
+  dependency plan from registry references; use it instead of deleting all
+  agents by label. Labels do not control routing, authorization or ownership.
 
 ## Output, errors, exit codes
 

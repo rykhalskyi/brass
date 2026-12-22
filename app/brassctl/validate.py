@@ -35,6 +35,7 @@ class ValidatedDocument:
     spec: dict[str, Any]
     enabled: bool | None
     raw_payload: dict[str, Any]
+    labels: dict[str, str] | None = None
 
 
 def load_document(path: Path) -> dict[str, Any]:
@@ -64,6 +65,8 @@ def _unwrap_record_document(kind: RegistryKind, raw: dict[str, Any]) -> dict[str
         spec = copy.deepcopy(raw["spec"])
         if kind not in FIXED_CONFIG_KINDS and "id" not in spec:
             spec["id"] = raw["id"]
+        if "labels" in raw:
+            spec["labels"] = copy.deepcopy(raw["labels"])
         return spec
     return raw
 
@@ -82,13 +85,14 @@ def extract_record_id(kind: RegistryKind, payload: dict[str, Any]) -> str:
 def validate_document(kind: RegistryKind, raw_payload: dict[str, Any]) -> ValidatedDocument:
     payload = _unwrap_record_document(kind, raw_payload)
     record_id = extract_record_id(kind, payload)
-    spec, enabled = validate_payload_local(kind, payload, record_id=record_id)
+    spec, enabled, labels = validate_payload_local(kind, payload, record_id=record_id)
     return ValidatedDocument(
         kind=kind,
         id=record_id,
         spec=spec,
         enabled=enabled,
         raw_payload=copy.deepcopy(payload),
+        labels=labels,
     )
 
 
@@ -156,11 +160,17 @@ def _validate_with_config_dir(
         spec = copy.deepcopy(document.spec)
         if document.kind in ENABLED_KINDS:
             spec["enabled"] = effective_enabled
+        effective_labels = (
+            existing.labels
+            if existing is not None and document.labels is None
+            else (document.labels or {})
+        )
         candidate[key] = RegistryRecord(
             kind=document.kind,
             id=document.id,
             spec=spec,
             enabled=effective_enabled,
+            labels=effective_labels,
             version=(existing.version + 1) if existing is not None else 1,
             source="cli_validate",
             updated_by="cli:validate",

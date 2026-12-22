@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, TypeVar
 
 import psycopg
@@ -17,6 +17,7 @@ from ..api.admin_models import (
     AdminNotFoundError,
     AdminStatusResponse,
     AdminStoreUnavailableError,
+    AdminValidationError,
     RegistryKindCount,
     RegistryKindSummary,
     RegistryListResponse,
@@ -27,6 +28,7 @@ from ..persistence.registry import RegistryKind, RegistryRecord, RegistryStore
 from ..security.admin import AdminPrincipal, AdminRole
 from .audit import sanitize_text
 from .redaction import _SECRET_VALUE_RE
+from .registry_labels import parse_label_selector, selector_matches
 from .registry_runtime import RegistryManager
 
 logger = logging.getLogger(__name__)
@@ -84,6 +86,7 @@ def to_record_view(
         id=record.id,
         spec=redact_spec(record.kind, record.spec, role=role),
         enabled=record.enabled,
+        labels=dict(record.labels),
         version=record.version,
         source=record.source,
         updated_by=record.updated_by,
@@ -136,8 +139,13 @@ async def list_registry_records(
     *,
     principal: AdminPrincipal,
     enabled: bool | None = None,
+    labels: Sequence[str] | None = None,
 ) -> RegistryListResponse:
     """List stored records for ``kind`` with deterministic id ordering."""
+    try:
+        selector = parse_label_selector(labels)
+    except ValueError as exc:
+        raise AdminValidationError(str(exc)) from exc
     active_store = _require_store(store)
     include_disabled = enabled is not True
     records = await _call_store(
@@ -147,6 +155,8 @@ async def list_registry_records(
         records = [record for record in records if not record.enabled]
     elif enabled is True:
         records = [record for record in records if record.enabled]
+    if selector:
+        records = [record for record in records if selector_matches(record.labels, selector)]
     ordered = sorted(records, key=lambda record: record.id)
     items = [to_record_view(record, role=principal.role) for record in ordered]
     return RegistryListResponse(kind=kind, items=items, total=len(items))

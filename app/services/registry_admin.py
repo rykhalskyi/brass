@@ -93,18 +93,20 @@ class RegistryAdminService:
                 candidate = self._index_records(await self._load_records(store))
                 if (kind, record_id) in candidate:
                     raise AdminConflictError(f"{kind.value} {record_id!r} already exists")
-                spec, enabled_value = parse_write_payload(
+                spec, enabled_value, labels_value = parse_write_payload(
                     kind,
                     payload,
                     record_id=record_id,
                     creating=True,
                 )
                 enabled = True if enabled_value is None else bool(enabled_value)
+                labels = {} if labels_value is None else labels_value
                 candidate[(kind, record_id)] = RegistryRecord(
                     kind=kind,
                     id=record_id,
                     spec=spec,
                     enabled=enabled,
+                    labels=labels,
                     version=1,
                     source="api",
                     updated_by=principal.actor,
@@ -121,6 +123,7 @@ class RegistryAdminService:
                             id=record_id,
                             spec=spec,
                             enabled=enabled,
+                            labels=labels,
                             source="api",
                             updated_by=principal.actor,
                         )
@@ -164,7 +167,7 @@ class RegistryAdminService:
                 existing = candidate.get(key)
                 if existing is None:
                     raise AdminNotFoundError("record not found")
-                spec, enabled_override = parse_write_payload(
+                spec, enabled_override, labels_override = parse_write_payload(
                     kind,
                     payload,
                     record_id=record_id,
@@ -173,6 +176,9 @@ class RegistryAdminService:
                 effective_enabled = (
                     existing.enabled if enabled_override is None else bool(enabled_override)
                 )
+                effective_labels = (
+                    existing.labels if labels_override is None else labels_override
+                )
                 if kind in ENABLED_KINDS:
                     spec["enabled"] = effective_enabled
                 candidate[key] = RegistryRecord(
@@ -180,6 +186,7 @@ class RegistryAdminService:
                     id=record_id,
                     spec=spec,
                     enabled=effective_enabled,
+                    labels=effective_labels,
                     version=existing.version + 1,
                     source="api",
                     updated_by=principal.actor,
@@ -197,6 +204,7 @@ class RegistryAdminService:
                         record_id,
                         spec=spec,
                         enabled=enabled_override,
+                        labels=effective_labels,
                         source="api",
                         updated_by=principal.actor,
                     )
@@ -244,6 +252,7 @@ class RegistryAdminService:
                     id=record_id,
                     spec=candidate_spec,
                     enabled=enabled,
+                    labels=existing.labels,
                     version=existing.version + 1,
                     source="api",
                     updated_by=principal.actor,

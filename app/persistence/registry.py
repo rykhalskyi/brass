@@ -8,12 +8,12 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _SCHEMA_LOCK_KEY = 734632199
 _SEED_LOCK_KEY = 734632200
 _WRITE_LOCK_KEY = 734632201
@@ -23,6 +23,7 @@ _COLUMNS = (
     "id",
     "spec",
     "enabled",
+    "labels",
     "version",
     "source",
     "updated_by",
@@ -39,6 +40,7 @@ _SCHEMA_STATEMENTS = (
         id text NOT NULL,
         spec jsonb NOT NULL,
         enabled boolean NOT NULL DEFAULT true,
+        labels jsonb NOT NULL DEFAULT '{}'::jsonb,
         version integer NOT NULL DEFAULT 1,
         source text NOT NULL DEFAULT 'yaml_seed',
         updated_by text NOT NULL DEFAULT 'system',
@@ -54,6 +56,7 @@ _SCHEMA_STATEMENTS = (
         version integer NOT NULL,
         spec jsonb NOT NULL,
         enabled boolean NOT NULL,
+        labels jsonb NOT NULL DEFAULT '{}'::jsonb,
         source text NOT NULL,
         updated_by text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now(),
@@ -62,8 +65,16 @@ _SCHEMA_STATEMENTS = (
     )
     """,
     """
+    ALTER TABLE brass_registry_records
+        ADD COLUMN IF NOT EXISTS labels jsonb NOT NULL DEFAULT '{}'::jsonb
+    """,
+    """
     ALTER TABLE brass_registry_record_versions
         ADD COLUMN IF NOT EXISTS deleted boolean NOT NULL DEFAULT false
+    """,
+    """
+    ALTER TABLE brass_registry_record_versions
+        ADD COLUMN IF NOT EXISTS labels jsonb NOT NULL DEFAULT '{}'::jsonb
     """,
     """
     CREATE TABLE IF NOT EXISTS brass_registry_seed_state (
@@ -129,12 +140,23 @@ class RegistryRecord:
     id: str
     spec: dict[str, Any]
     enabled: bool = True
+    labels: dict[str, str] = field(default_factory=dict)
     version: int = 1
     source: str = "api"
     updated_by: str = "system"
     created_at: datetime = field(default_factory=utcnow)
     updated_at: datetime = field(default_factory=utcnow)
     deleted: bool = False
+
+
+@dataclass(frozen=True)
+class RegistryBatchChange:
+    kind: RegistryKind
+    id: str
+    action: Literal["update", "delete"] = "update"
+    spec: dict[str, Any] | None = None
+    enabled: bool | None = None
+    labels: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +186,7 @@ class RegistryStore(Protocol):
         *,
         spec: dict[str, Any] | None = None,
         enabled: bool | None = None,
+        labels: dict[str, str] | None = None,
         source: str = "api",
         updated_by: str = "system",
     ) -> RegistryRecord: ...
@@ -187,6 +210,14 @@ class RegistryStore(Protocol):
         updated_by: str = "system",
     ) -> bool: ...
 
+    async def apply_changes(
+        self,
+        changes: Sequence[RegistryBatchChange],
+        *,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> list[RegistryRecord]: ...
+
     def write_lock(self) -> AbstractAsyncContextManager[None]: ...
 
     async def history(self, kind: RegistryKind, record_id: str) -> list[RegistryRecord]: ...
@@ -201,11 +232,18 @@ class RegistryStore(Protocol):
 def _row_to_record(row: Any, *, columns: tuple[str, ...] = _COLUMNS) -> RegistryRecord:
     if not isinstance(row, dict):
         row = dict(zip(columns, row, strict=True))
+    raw_labels = row.get("labels")
+    labels = (
+        {str(key): str(value) for key, value in raw_labels.items()}
+        if isinstance(raw_labels, dict)
+        else {}
+    )
     return RegistryRecord(
         kind=RegistryKind(row["kind"]),
         id=str(row["id"]),
         spec=row["spec"] if isinstance(row["spec"], dict) else {},
         enabled=bool(row["enabled"]),
+        labels=labels,
         version=int(row["version"]),
         source=str(row["source"]),
         updated_by=str(row["updated_by"]),
@@ -221,6 +259,7 @@ def _insert_record(record: RegistryRecord, now: datetime, *, version: int = 1) -
         id=record.id,
         spec=record.spec,
         enabled=record.enabled,
+        labels=dict(record.labels),
         version=version,
         source=record.source,
         updated_by=record.updated_by,
@@ -323,6 +362,7 @@ class PostgresRegistryStore:
                             created.id,
                             Jsonb(created.spec),
                             created.enabled,
+                            Jsonb(created.labels),
                             created.version,
                             created.source,
                             created.updated_by,
@@ -345,6 +385,7 @@ class PostgresRegistryStore:
         *,
         spec: dict[str, Any] | None = None,
         enabled: bool | None = None,
+        labels: dict[str, str] | None = None,
         source: str = "api",
         updated_by: str = "system",
     ) -> RegistryRecord:
@@ -365,6 +406,7 @@ class PostgresRegistryStore:
                     id=record_id,
                     spec=spec if spec is not None else current.spec,
                     enabled=enabled if enabled is not None else current.enabled,
+                    labels=dict(labels) if labels is not None else current.labels,
                     version=current.version + 1,
                     source=source,
                     updated_by=updated_by,
@@ -374,13 +416,14 @@ class PostgresRegistryStore:
                 await cur.execute(
                     """
                     UPDATE brass_registry_records
-                    SET spec = %s, enabled = %s, version = %s, source = %s,
-                        updated_by = %s, updated_at = %s
+                    SET spec = %s, enabled = %s, labels = %s, version = %s,
+                        source = %s, updated_by = %s, updated_at = %s
                     WHERE kind = %s AND id = %s
                     """,
                     (
                         Jsonb(updated.spec),
                         updated.enabled,
+                        Jsonb(updated.labels),
                         updated.version,
                         updated.source,
                         updated.updated_by,
@@ -436,6 +479,7 @@ class PostgresRegistryStore:
                     id=record_id,
                     spec=current.spec,
                     enabled=current.enabled,
+                    labels=dict(current.labels),
                     version=current.version + 1,
                     source=source,
                     updated_by=updated_by,
@@ -451,13 +495,112 @@ class PostgresRegistryStore:
             await conn.commit()
         return True
 
+    async def apply_changes(
+        self,
+        changes: Sequence[RegistryBatchChange],
+        *,
+        source: str = "api",
+        updated_by: str = "system",
+    ) -> list[RegistryRecord]:
+        if not changes:
+            return []
+        now = utcnow()
+        results: list[RegistryRecord] = []
+        async with await self._connect() as conn:
+            try:
+                async with conn.cursor() as cur:
+                    for change in changes:
+                        await cur.execute(
+                            f"SELECT {_SELECT_COLUMNS} FROM brass_registry_records "
+                            "WHERE kind = %s AND id = %s FOR UPDATE",
+                            (change.kind.value, change.id),
+                        )
+                        row = await cur.fetchone()
+                        if row is None:
+                            raise RegistryNotFound(
+                                f"{change.kind.value} {change.id!r} not found"
+                            )
+                        current = _row_to_record(row)
+                        if change.action == "delete":
+                            result = RegistryRecord(
+                                kind=change.kind,
+                                id=change.id,
+                                spec=current.spec,
+                                enabled=current.enabled,
+                                labels=dict(current.labels),
+                                version=current.version + 1,
+                                source=source,
+                                updated_by=updated_by,
+                                created_at=current.created_at,
+                                updated_at=now,
+                                deleted=True,
+                            )
+                            await self._insert_version(cur, result, result.version)
+                            await cur.execute(
+                                "DELETE FROM brass_registry_records "
+                                "WHERE kind = %s AND id = %s",
+                                (change.kind.value, change.id),
+                            )
+                        else:
+                            result = RegistryRecord(
+                                kind=change.kind,
+                                id=change.id,
+                                spec=(
+                                    change.spec
+                                    if change.spec is not None
+                                    else current.spec
+                                ),
+                                enabled=(
+                                    change.enabled
+                                    if change.enabled is not None
+                                    else current.enabled
+                                ),
+                                labels=(
+                                    dict(change.labels)
+                                    if change.labels is not None
+                                    else current.labels
+                                ),
+                                version=current.version + 1,
+                                source=source,
+                                updated_by=updated_by,
+                                created_at=current.created_at,
+                                updated_at=now,
+                            )
+                            await cur.execute(
+                                """
+                                UPDATE brass_registry_records
+                                SET spec = %s, enabled = %s, labels = %s,
+                                    version = %s, source = %s, updated_by = %s,
+                                    updated_at = %s
+                                WHERE kind = %s AND id = %s
+                                """,
+                                (
+                                    Jsonb(result.spec),
+                                    result.enabled,
+                                    Jsonb(result.labels),
+                                    result.version,
+                                    result.source,
+                                    result.updated_by,
+                                    result.updated_at,
+                                    change.kind.value,
+                                    change.id,
+                                ),
+                            )
+                            await self._insert_version(cur, result, result.version)
+                        results.append(result)
+                await conn.commit()
+            except Exception:
+                await conn.rollback()
+                raise
+        return results
+
     async def history(self, kind: RegistryKind, record_id: str) -> list[RegistryRecord]:
         async with await self._connect() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
                     """
-                    SELECT kind, id, spec, enabled, version, source, updated_by,
-                           created_at, created_at, deleted
+                    SELECT kind, id, spec, enabled, labels, version, source,
+                           updated_by, created_at, created_at, deleted
                     FROM brass_registry_record_versions
                     WHERE kind = %s AND id = %s
                     ORDER BY version ASC
@@ -487,9 +630,9 @@ class PostgresRegistryStore:
         await cur.execute(
             """
             INSERT INTO brass_registry_record_versions
-                (kind, id, version, spec, enabled, source, updated_by,
+                (kind, id, version, spec, enabled, labels, source, updated_by,
                  created_at, deleted)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 record.kind.value,
@@ -497,6 +640,7 @@ class PostgresRegistryStore:
                 version,
                 Jsonb(record.spec),
                 record.enabled,
+                Jsonb(record.labels),
                 record.source,
                 record.updated_by,
                 record.updated_at,
@@ -531,6 +675,7 @@ class PostgresRegistryStore:
                     candidate.id,
                     Jsonb(candidate.spec),
                     candidate.enabled,
+                    Jsonb(candidate.labels),
                     candidate.version,
                     candidate.source,
                     candidate.updated_by,

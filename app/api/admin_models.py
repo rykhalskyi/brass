@@ -27,6 +27,7 @@ class RegistryRecordView(BaseModel):
     id: str
     spec: dict[str, Any]
     enabled: bool
+    labels: dict[str, str] = {}
     version: int
     source: str
     updated_by: str
@@ -116,6 +117,15 @@ class AdminConflictError(AdminApiError):
         super().__init__(
             status_code=409,
             error="conflict",
+            detail=detail,
+        )
+
+
+class AdminPlanChangedError(AdminApiError):
+    def __init__(self, detail: str = "plan changed; preview again") -> None:
+        super().__init__(
+            status_code=409,
+            error="plan_changed",
             detail=detail,
         )
 

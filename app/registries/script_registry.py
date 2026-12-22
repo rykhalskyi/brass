@@ -76,6 +76,8 @@ class ScriptRegistry:
         scripts: list[ScriptDefinition] = []
         for file in sorted(path.glob("*.yaml")):
             data = yaml.safe_load(file.read_text()) or {}
+            if isinstance(data, dict):
+                data = {key: value for key, value in data.items() if key != "labels"}
             try:
                 scripts.append(ScriptDefinition.model_validate(data))
             except ValueError as exc:
