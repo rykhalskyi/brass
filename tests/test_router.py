@@ -1,7 +1,7 @@
-from app.agents.registry import AgentRegistry
+from app.agents.registry import AgentCard, AgentRegistry
 from app.config import RoutingSettings, get_settings
-from app.orchestration.index import VectorHit
-from app.orchestration.router import Router, select_agent
+from app.orchestration.index import InMemoryIndex, VectorHit, index_registry
+from app.orchestration.router import Router, is_complex_request, select_agent
 
 
 def _registry() -> AgentRegistry:
@@ -180,3 +180,101 @@ async def test_nested_keywords_are_not_double_counted():
 
     assert decision.agent_id == "infrastructure_expert"
     assert decision.reason == "keyword"
+
+
+def _mixed_registry() -> AgentRegistry:
+    return AgentRegistry(
+        [
+            AgentCard(id="general", name="General", routable=True, activation={"priority": 1}),
+            AgentCard(
+                id="worker",
+                name="Worker",
+                activation={"keywords": ["deploy", "worker"], "priority": 99},
+            ),
+        ]
+    )
+
+
+def test_routable_false_agent_ignored_by_explicit_and_keyword_selection():
+    registry = _mixed_registry()
+    card, decision = select_agent(
+        _messages(("user", "deploy worker")),
+        registry,
+        explicit_agent_id="worker",
+    )
+    assert card is not None
+    assert card.id == "general"
+    assert decision["reason"] == "priority_fallback"
+
+
+async def test_routable_false_agent_ignored_by_router_and_sticky():
+    registry = _mixed_registry()
+    router = Router(registry, None, None, _settings())
+
+    decision, _ = await router.route(
+        _messages(("user", "deploy worker")),
+        explicit="worker",
+        sticky="worker",
+    )
+
+    assert decision.agent_id == "general"
+    assert decision.reason == "priority_fallback"
+
+
+async def test_routable_false_agent_ignored_by_vector_choice():
+    registry = _mixed_registry()
+    router = Router(
+        registry,
+        _StubEmbeddings(),
+        _StubIndex([VectorHit("agent:worker", 0.99)]),
+        _settings(),
+    )
+
+    decision, _ = await router.route(
+        _messages(("user", "hello")), explicit=None, sticky=None
+    )
+
+    assert decision.agent_id == "general"
+    assert decision.reason == "priority_fallback"
+
+
+async def test_index_registry_embeds_only_routable_agents():
+    class _RecordingEmbeddings:
+        def __init__(self) -> None:
+            self.documents: list[str] = []
+
+        async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            self.documents = list(texts)
+            return [[1.0] for _ in texts]
+
+    embeddings = _RecordingEmbeddings()
+    index = InMemoryIndex(embeddings)
+    await index_registry(_mixed_registry(), embeddings, index)
+
+    assert len(index) == 1
+    assert len(embeddings.documents) == 1
+    assert "General" in embeddings.documents[0]
+
+
+def test_routable_false_agents_do_not_trigger_complexity_gate():
+    registry = AgentRegistry(
+        [
+            AgentCard(
+                id="worker_a",
+                name="Worker A",
+                activation={"keywords": ["deploy"]},
+            ),
+            AgentCard(
+                id="worker_b",
+                name="Worker B",
+                activation={"keywords": ["worker"]},
+            ),
+        ]
+    )
+    assert (
+        is_complex_request(
+            _messages(("user", "deploy and worker")),
+            registry,
+        )
+        is False
+    )

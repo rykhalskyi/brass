@@ -3,6 +3,7 @@ kind: generic
 name: Reviewer (Local)
 description: Review a pull request and post review remarks to GitHub with a local model.
 enabled: true
+routable: false
 activation:
   description: Review a pull request branch and post review remarks with a local model.
   keywords:

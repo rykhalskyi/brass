@@ -3,6 +3,7 @@ kind: generic
 name: GitHub Sandbox Smoke
 description: Minimal smoke agent that verifies the sandbox tool loop and GitHub CLI auth.
 enabled: true
+routable: true
 
 activation:
   description: Run a GitHub sandbox credential smoke test.

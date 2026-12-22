@@ -16,10 +16,12 @@ this page is the honest "today" view used for the external presentation
 ## What is actually wired
 
 - **Entry:** FastAPI `app.main`, OpenAI-compatible `POST /v1/chat/completions`
-  (SSE or JSON) and `GET /v1/models` (`brass` gateway + authorized agent and
-  workflow ids).
+  (SSE or JSON) and `GET /v1/models` (`brass` gateway + authorized routable agent
+  and workflow ids).
 - **Router (Phase A):** explicit model id → keyword (latest user turn) →
-  in-memory embedding nearest-card → sticky → priority fallback. The LLM
+  in-memory embedding nearest-card → sticky → priority fallback. Only agents with
+  `routable: true` are auto-lifted, indexed, or selectable; `routable: false`
+  (default) agents remain usable as workflow node refs (D-46). The LLM
   classifier and pgvector are **not** built (D-20).
 - **Graph:** LangGraph `route → (run_agent | run_workflow → aggregate) → END`;
   workflow cards in `config/workflows/*.yaml` compile to subgraphs with closed nodes

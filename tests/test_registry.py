@@ -6,6 +6,35 @@ from app.orchestration.router import select_agent
 from app.registries.skill_registry import SkillRegistry
 
 
+def test_agent_routable_defaults_false():
+    card = AgentCard(id="workflow_only", name="Workflow Only")
+    assert card.routable is False
+    assert card.is_routable is False
+
+
+def test_agent_is_routable_requires_enabled_and_flag():
+    assert AgentCard(id="a", name="A", routable=True).is_routable is True
+    assert AgentCard(id="a", name="A", routable=False).is_routable is False
+    assert (
+        AgentCard(id="a", name="A", enabled=False, routable=True).is_routable is False
+    )
+
+
+def test_registry_exposes_only_routable_agents():
+    registry = AgentRegistry(
+        [
+            AgentCard(id="routable", name="Routable", routable=True),
+            AgentCard(id="workflow_only", name="Workflow Only"),
+            AgentCard(id="disabled", name="Disabled", enabled=False, routable=True),
+        ]
+    )
+    assert [card.id for card in registry.routable_cards()] == ["routable"]
+    assert registry.routable() == [
+        {"id": "agent:routable", "source": "auto", "agent_id": "routable"}
+    ]
+    assert registry.get("workflow_only") is not None
+
+
 def test_registry_loads_general_assistant():
     registry = AgentRegistry.load(get_settings().agents_dir)
     card = registry.get("general_assistant")

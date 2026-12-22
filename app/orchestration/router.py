@@ -1,8 +1,10 @@
 """Routing: explicit -> rule trigger -> vector match -> sticky -> fallback.
 
-Agents are auto-lifted into single-node workflows under ``agent:<id>``; explicit
-workflow cards are routable multi-agent units. Multi-agent workflows require a
-complexity signal and confidence above ``ABS_MIN`` (D-21).
+Only ``routable: true`` agents are auto-lifted into single-node workflows under
+``agent:<id>``; workflow-only agents remain usable as workflow node refs but are
+never selected directly. Explicit workflow cards are routable multi-agent units.
+Multi-agent workflows require a complexity signal and confidence above
+``ABS_MIN`` (D-21).
 """
 
 import logging
@@ -71,7 +73,9 @@ def is_complex_request(
     if _COMPLEXITY_CUES.search(text):
         return True
     if registry is not None and _CONJUNCTION.search(text):
-        matched = sum(1 for card in registry.all() if _keyword_score(card, text) > 0)
+        matched = sum(
+            1 for card in registry.routable_cards() if _keyword_score(card, text) > 0
+        )
         if matched >= 2:
             return True
     if workflows is not None:
@@ -89,7 +93,7 @@ def _resolve_targets(
 ) -> tuple[list[AgentCard], list[WorkflowCard]]:
     agents = [
         card
-        for card in registry.all()
+        for card in registry.routable_cards()
         if allowed_agents is None or card.id in allowed_agents
     ]
     workflow_cards = (
@@ -120,7 +124,7 @@ def _explicit_choice(
             return "workflow", workflow_card.id
     if explicit_agent_id:
         agent_card = registry.get(explicit_agent_id)
-        if agent_card is not None and (
+        if agent_card is not None and agent_card.is_routable and (
             allowed_agents is None or agent_card.id in allowed_agents
         ):
             return "agent", agent_card.id
@@ -190,7 +194,7 @@ def select_rules(
     """
     if explicit_agent_id:
         card = registry.get(explicit_agent_id)
-        if card is not None and (
+        if card is not None and card.is_routable and (
             allowed_agent_ids is None or card.id in allowed_agent_ids
         ):
             return card, "explicit", 1.0
@@ -198,7 +202,7 @@ def select_rules(
     text = _latest_user_text(messages)
     cards = [
         card
-        for card in registry.all()
+        for card in registry.routable_cards()
         if allowed_agent_ids is None or card.id in allowed_agent_ids
     ]
     if not cards:
@@ -228,7 +232,7 @@ def select_agent(
 
     cards = [
         card
-        for card in registry.all()
+        for card in registry.routable_cards()
         if allowed_agent_ids is None or card.id in allowed_agent_ids
     ]
     if not cards:
@@ -278,7 +282,7 @@ def _sticky_target(
                 return "workflow", workflow_card.id
     if sticky is not None:
         agent_card = registry.get(sticky)
-        if agent_card is not None and (
+        if agent_card is not None and agent_card.is_routable and (
             allowed_agents is None or agent_card.id in allowed_agents
         ):
             return "agent", agent_card.id
@@ -530,7 +534,8 @@ class Router:
                 return None
             if hit.workflow_id.startswith("agent:"):
                 agent_id = hit.workflow_id.removeprefix("agent:")
-                if self._registry.get(agent_id) is None:
+                agent_card = self._registry.get(agent_id)
+                if agent_card is None or not agent_card.is_routable:
                     continue
                 if allowed_agents is not None and agent_id not in allowed_agents:
                     continue

@@ -79,6 +79,7 @@ kind: generic
 name: My New Agent
 description: Agent created with brassctl
 enabled: true
+routable: true  # expose to direct routing; omit/false for workflow-only agents
 resources:
   mcp:
     - ragatool

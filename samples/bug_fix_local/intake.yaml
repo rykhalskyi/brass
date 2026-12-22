@@ -3,6 +3,7 @@ kind: generic
 name: Intake (Local)
 description: Extract the repository URL and a fix branch name for the local bug-fix workflow.
 enabled: true
+routable: false
 activation:
   description: Extract the repository URL and branch name before a local bug-fix workflow clones the repo.
   keywords:

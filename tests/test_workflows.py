@@ -77,7 +77,12 @@ class ScriptedFactory:
 
 
 def _agents(*ids: str) -> AgentRegistry:
-    return AgentRegistry([AgentCard(id=agent_id, name=agent_id.title()) for agent_id in ids])
+    return AgentRegistry(
+        [
+            AgentCard(id=agent_id, name=agent_id.title(), routable=True)
+            for agent_id in ids
+        ]
+    )
 
 
 def _workflow_registry(
@@ -1039,6 +1044,59 @@ async def test_workflow_approval_allows_and_denies():
     assert [item["agent_id"] for item in denied["agent_results"]] == ["developer"]
 
 
+async def test_workflow_runs_routable_false_member_agents():
+    agents = AgentRegistry(
+        [
+            AgentCard(id="developer", name="Developer"),
+            AgentCard(id="reviewer", name="Reviewer"),
+        ]
+    )
+    factory = ScriptedFactory({"developer": "dev", "reviewer": "rev"})
+    workflows = _workflow_registry(_base_workflow(), agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-workflow-only",
+            "conversation_id": "conv-workflow-only",
+            "messages": [{"role": "user", "content": "run workflow"}],
+            "explicit_workflow_id": "dev_review",
+        },
+        config={"configurable": {"thread_id": "conv-workflow-only"}},
+    )
+
+    assert result["status"] == "ok"
+    assert [item["agent_id"] for item in result["agent_results"]] == [
+        "developer",
+        "reviewer",
+    ]
+
+
+async def test_graph_ignores_explicit_routable_false_agent():
+    agents = AgentRegistry(
+        [
+            AgentCard(id="general", name="General", routable=True),
+            AgentCard(id="developer", name="Developer"),
+        ]
+    )
+    factory = ScriptedFactory({"general": "general reply", "developer": "dev reply"})
+    graph = build_graph(agents, factory)
+
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-explicit-workflow-only",
+            "conversation_id": "conv-explicit-workflow-only",
+            "messages": [{"role": "user", "content": "go"}],
+            "explicit_agent_id": "developer",
+        },
+        config={"configurable": {"thread_id": "conv-explicit-workflow-only"}},
+    )
+
+    assert result["agent_id"] == "general"
+    assert result["route"]["reason"] == "priority_fallback"
+    assert result["final"] == "general reply"
+
+
 def test_select_basic_complexity_gate_keeps_simple_on_agent():
     agents = _agents("developer", "reviewer")
     factory = ScriptedFactory({})
@@ -1803,6 +1861,7 @@ async def test_agent_run_reports_sandbox_id_via_callback():
             AgentCard(
                 id="developer",
                 name="Developer",
+                routable=True,
                 resources={"sandbox": "default"},
             )
         ]

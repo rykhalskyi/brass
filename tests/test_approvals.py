@@ -533,7 +533,9 @@ class _ApprovalFactory:
 async def test_graph_pauses_on_approval_and_resumes_with_decision():
     store = FakeApprovalStore()
     approver = DurableApprover(store)
-    registry = AgentRegistry([AgentCard(id="general_assistant", name="General")])
+    registry = AgentRegistry(
+        [AgentCard(id="general_assistant", name="General", routable=True)]
+    )
     graph = build_graph(registry, _ApprovalFactory(), approver=approver)
     config = {"configurable": {"thread_id": "conv-1"}}
     state = {
@@ -1785,7 +1787,9 @@ async def test_streaming_approval_conflict_emits_message():
 
             return ConflictAgent()
 
-    registry = AgentRegistry([AgentCard(id="general_assistant", name="General")])
+    registry = AgentRegistry(
+        [AgentCard(id="general_assistant", name="General", routable=True)]
+    )
     graph = build_graph(registry, ConflictFactory())
     chunks = []
     async for chunk in graph.astream(

@@ -494,7 +494,9 @@ async def test_checkpoints_drop_messages_and_compact_long_payloads():
     from app.persistence.checkpoints import CompactingCheckpointer
     from tests.test_graph import FakeAgent, FakeFactory
 
-    registry = AgentRegistry([AgentCard(id="general_assistant", name="General")])
+    registry = AgentRegistry(
+        [AgentCard(id="general_assistant", name="General", routable=True)]
+    )
 
     class CompactingFactory(FakeFactory):
         def build(self, card, bundle=None, **kwargs):

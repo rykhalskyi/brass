@@ -48,4 +48,4 @@
 - [research/langfuse-evals](pages/research/langfuse-evals.md) — How to use Langfuse evaluations to test Brass Section agents — trace evals, dataset experiments, metrics per agent aspect.
 - [research/self-tuning-skills](pages/research/self-tuning-skills.md) — Self-tuning skills — registry of versioned skills plus an offline evaluate-and-rewrite tuner loop gated by Langfuse evals.
 - [research/serverless-agents](pages/research/serverless-agents.md) — Serverless container agents — Harbor + Knative/OpenFaaS on a Cilium cluster, sandboxing, gotchas, and the recommended phased plan.
-- [research/workflow-abstraction](pages/research/workflow-abstraction.md) — Workflow as the single routable abstraction (agents auto-lifted into single-node workflows), two-gate selection, and Langfuse prompts/tracing from Phase 1.
+- [research/workflow-abstraction](pages/research/workflow-abstraction.md) — Workflow as the single routable abstraction (routable agents auto-lifted into single-node workflows), two-gate selection, and Langfuse prompts/tracing from Phase 1.
