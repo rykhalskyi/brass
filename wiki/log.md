@@ -85,3 +85,4 @@
 ## [2026-12-22] implementation | Added reusable script registry entity (config/scripts/*.yaml, RegistryKind.SCRIPT, /api/scripts, brassctl scripts, snapshot/seed v3, workflow node `ref`) and migrated bug_fix_local git steps to registered scripts
 ## [2026-12-22] release | Bump Brass to 0.5.0 for reusable script registry entities
 ## [2026-12-22] fix | Script registry consistency fixes: shared slug validation in ScriptDefinition, audit/status events for missing compiled scripts, and brassctl docs list scripts
+## [2026-12-22] implementation | Added AgentCard.routable opt-in (default false): only routable agents auto-lift/index/appear in /v1/models or explicit selection; workflow refs still accept any enabled agent; config agents marked routable, bugfix sample agents workflow-only

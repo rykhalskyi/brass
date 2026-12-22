@@ -73,6 +73,9 @@ class LiveAgentRegistry(AgentRegistry):
     def all(self) -> list[AgentCard]:
         return self._provider().all()
 
+    def routable_cards(self) -> list[AgentCard]:
+        return self._provider().routable_cards()
+
     def routable(self) -> list[dict[str, Any]]:
         return self._provider().routable()
 

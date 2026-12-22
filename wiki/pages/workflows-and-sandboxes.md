@@ -44,6 +44,12 @@ LangGraph subgraph. It is routable as a first-class unit: explicit selection by
 model id, or routed when it matches keywords/embeddings **and** the request passes
 the complexity gate and confidence floor (`ROUTING_ABS_MIN`).
 
+Any enabled agent card can be referenced by a workflow node, regardless of its
+`routable` setting. `routable: true` is only required to expose an agent for direct
+selection as a single-agent `agent:<id>` workflow; workflow-only agents leave it
+false (the default), so they never appear in `/v1/models`, embeddings, or router
+candidates (D-46).
+
 ### Closed node vocabulary
 
 | Node kind | What it does |

@@ -3,6 +3,7 @@ kind: generic
 name: Reviewer
 description: Review a pull request and post review remarks to GitHub.
 enabled: true
+routable: false
 activation:
   description: Review a pull request branch and post review remarks.
   keywords:

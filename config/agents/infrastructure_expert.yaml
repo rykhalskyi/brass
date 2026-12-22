@@ -3,6 +3,7 @@ kind: generic
 name: Infrastructure Expert
 description: Kubernetes, Talos, Flux, containers, networking and homelab infrastructure.
 enabled: true
+routable: true
 
 activation:
   description: Infrastructure, cluster, container and networking questions.

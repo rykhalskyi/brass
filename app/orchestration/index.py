@@ -78,8 +78,11 @@ async def index_registry(
     index: EmbeddingIndex,
     workflows: WorkflowRegistry | None = None,
 ) -> None:
-    """Embed agent cards under ``agent:<id>`` and workflow cards by bare id (D-10)."""
-    items = {f"agent:{card.id}": activation_text(card) for card in registry.all()}
+    """Embed routable agent cards under ``agent:<id>`` and workflows by bare id (D-10)."""
+    items = {
+        f"agent:{card.id}": activation_text(card)
+        for card in registry.routable_cards()
+    }
     if workflows is not None:
         items.update({card.id: activation_text(card) for card in workflows.all()})
     await index.build(items)

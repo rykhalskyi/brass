@@ -15,6 +15,21 @@ from app.services.citations import Citation
 from app.services.mcp import McpTool, McpToolResult
 
 
+def test_explicit_agent_id_requires_routable():
+    from app.agents.registry import AgentCard, AgentRegistry
+    from app.api.chat import _explicit_agent_id
+
+    registry = AgentRegistry(
+        [
+            AgentCard(id="general", name="General", routable=True),
+            AgentCard(id="workflow_only", name="Workflow Only"),
+        ]
+    )
+    assert _explicit_agent_id("general", registry) == "general"
+    assert _explicit_agent_id("workflow_only", registry) is None
+    assert _explicit_agent_id("brass", registry) is None
+
+
 def _completion_response(content: str) -> SimpleNamespace:
     return SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=content))],

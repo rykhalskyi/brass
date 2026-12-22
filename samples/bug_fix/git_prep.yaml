@@ -3,6 +3,7 @@ kind: generic
 name: Git Prep
 description: Clone the repository and create the fix branch in the sandbox.
 enabled: true
+routable: false
 activation:
   description: Prepare a repository checkout and fix branch for a bug-fix workflow.
   keywords:

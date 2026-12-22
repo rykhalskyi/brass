@@ -4,6 +4,7 @@ name: Developer
 description: Implement a bug fix in an existing repository checkout and leave the
   changes in the working tree.
 enabled: true
+routable: false
 activation:
   description: Implement a bug fix in a repository checkout.
   keywords:

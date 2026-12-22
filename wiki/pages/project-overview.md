@@ -63,8 +63,9 @@ separately per request.
 - **Agent interface** — one `Agent` protocol (`run`/`astream`) for config- and
   code-authored agents. See [`research/agent-interface-and-single-agent-workflow.md`](research/agent-interface-and-single-agent-workflow.md).
 - **Registries** — Agent, MCP (tools + RAG), Skill, (optional) Model. Registration ≠ assignment ≠ authorization.
-- **Workflow is the routable unit** — every agent card auto-lifts into a single-node
-  `agent:<id>` workflow (D-10), so multi-agent is purely additive.
+- **Workflow is the routable unit** — every `routable: true` agent card auto-lifts
+  into a single-node `agent:<id>` workflow (D-10, D-46), so multi-agent is purely
+  additive; workflow-only agents stay unselectable directly.
 - **Hybrid routing** — rule pre-filter → embedding similarity → LLM classifier →
   fallback, with sticky per-conversation selection.
 - **MVP scope** — router + single agent-derived workflow; multi-agent workflows are

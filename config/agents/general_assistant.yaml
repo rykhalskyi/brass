@@ -3,6 +3,7 @@ kind: generic
 name: General Assistant
 description: General questions and fallback.
 enabled: true
+routable: true
 
 activation:
   description: >-

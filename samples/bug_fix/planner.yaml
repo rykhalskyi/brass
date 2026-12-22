@@ -4,6 +4,7 @@ kind: generic
 name: Planner
 description: Inspect the repository and produce a concrete change plan for the developer agent.
 enabled: true
+routable: false
 activation:
   description: Plan a repository change before the developer implements it.
   keywords:

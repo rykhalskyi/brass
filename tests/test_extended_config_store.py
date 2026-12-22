@@ -242,7 +242,7 @@ async def test_router_disabled_gate_falls_back_to_tier0():
         def __len__(self):
             return 1
 
-    registry = AgentRegistry([AgentCard(id="a", name="A")])
+    registry = AgentRegistry([AgentCard(id="a", name="A", routable=True)])
     router = Router(
         registry,
         _FailingEmbeddings(),

@@ -116,6 +116,12 @@ class _Conflict(Exception):
     pass
 
 
+def _explicit_agent_id(model: str | None, registry: Any) -> str | None:
+    """Only routable agents may be pinned directly by model id."""
+    card = registry.get(model) if model else None
+    return model if card is not None and card.routable else None
+
+
 def _thread_id(user: UserContext, conversation_id: str) -> str:
     """Actor-scoped checkpoint/trace key so users cannot share a thread id."""
     return f"{quote(user.actor, safe='')}:{quote(conversation_id, safe='')}"
@@ -211,8 +217,9 @@ async def chat_completions(
     )
 
     # Selecting by model id forces that agent/workflow (explicit selection, §5.2);
-    # the `brass` gateway model is not a routable id, so it uses the router.
-    explicit_agent = body.model if body.model and registry.get(body.model) else None
+    # the `brass` gateway model and workflow-only agents are not routable ids, so
+    # they fall through to the router / workflow lookup.
+    explicit_agent = _explicit_agent_id(body.model, registry)
     explicit_workflow = (
         body.model
         if body.model

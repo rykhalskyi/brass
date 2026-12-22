@@ -164,7 +164,7 @@ An agent definition specifies:
 - Its execution limits and delegation policy.
 - Its permitted skills.
 
-This makes it possible to introduce new specialist agents without redesigning the orchestration engine. Every agent requires a card in the Agent Registry (D-04); adding a card makes it routable with no kernel change.
+This makes it possible to introduce new specialist agents without redesigning the orchestration engine. Every agent requires a card in the Agent Registry (D-04); adding a card makes it available to workflows with no kernel change. Direct routing is opt-in via `routable: true` (D-46); workflow-only agents omit it.
 
 ### **3.3 Shared resources, controlled access**
 
@@ -178,7 +178,7 @@ These are separate responsibilities and should remain separate.
 
 ### **3.4 Workflows as the routable unit**
 
-Complex tasks are represented as workflows rather than unconstrained agent-to-agent conversations. Workflows are the only routable abstraction: every agent card is auto-lifted into a single-node workflow (`agent:<id>`) at registry build time (D-10), so single-agent is the degenerate case and multi-agent is purely additive.
+Complex tasks are represented as workflows rather than unconstrained agent-to-agent conversations. Workflows are the only routable abstraction: every routable agent card is auto-lifted into a single-node workflow (`agent:<id>`) at registry build time (D-10, D-46), so single-agent is the degenerate case and multi-agent is purely additive. Agents with `routable: false` (the default) remain available as workflow node refs but are never selected directly by the router.
 
 Selection is two-gate (D-11): an explicit/rule trigger, then a complexity-gated semantic match, so a simple question never wins a multi-agent workflow.
 
@@ -242,6 +242,7 @@ description: >
   networking, Linux and deployment architecture.
 
 enabled: true
+routable: true
 
 activation:
   description: >
@@ -339,7 +340,7 @@ entrypoint: pkg.agents.k8s_expert:K8sExpert
 The Agent Factory instantiates implementations from `card.kind`. The kernel may know a
 fixed set of *kinds* (this is the extension mechanism), but must never know specific
 agent ids. The router reads each card's `activation` block, so a new card becomes
-routable without code changes.
+routable without code changes once `routable: true` is set.
 
 > **Phase 1 note.** The implemented `GenericAgent` currently exposes
 > `run(messages)` / `astream(messages)` / `astream_chunks(messages)` and returns a

@@ -22,7 +22,7 @@ async def list_models(
     user: Annotated[UserContext, Depends(require_user)],
 ) -> dict:
     registry = request.app.state.registry
-    cards = registry.all()
+    cards = registry.routable_cards()
     authorizer = getattr(request.app.state, "authorizer", None)
     if authorizer is not None:
         cards = [card for card in cards if authorizer.can_use_agent(user, card.id)]

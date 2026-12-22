@@ -94,6 +94,9 @@ class AgentCard(BaseModel):
     name: str
     description: str = ""
     enabled: bool = True
+    # Only routable agents auto-lift into `agent:<id>` and can be selected
+    # directly by the router. Workflow-only agents leave this false.
+    routable: bool = False
     activation: Activation = Field(default_factory=Activation)
     prompt: PromptRef = Field(default_factory=PromptRef)
     model: ModelRef = Field(default_factory=ModelRef)
@@ -106,7 +109,10 @@ class AgentRegistry:
 
     def __init__(self, cards: list[AgentCard]) -> None:
         self._cards = {card.id: card for card in cards}
-        self._routable = [self._lift(card) for card in cards]
+        self._routable_cards = [
+            card for card in cards if card.enabled and card.routable
+        ]
+        self._routable = [self._lift(card) for card in self._routable_cards]
 
     @classmethod
     def from_cards(
@@ -204,6 +210,9 @@ class AgentRegistry:
 
     def all(self) -> list[AgentCard]:
         return list(self._cards.values())
+
+    def routable_cards(self) -> list[AgentCard]:
+        return list(self._routable_cards)
 
     def routable(self) -> list[dict[str, Any]]:
         return list(self._routable)
