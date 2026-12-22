@@ -739,6 +739,90 @@ async def test_workflow_script_node_pauses_for_approval_and_resumes():
 
 
 @pytest.mark.asyncio
+async def test_workflow_script_node_denied_approval_is_not_forbidden(caplog):
+    store = FakeApprovalStore()
+    approver = DurableApprover(store)
+
+    class Factory:
+        def build(self, card, bundle=None, **kwargs):
+            raise AssertionError("no agent should run")
+
+    registry = AgentRegistry([AgentCard(id="general_assistant", name="General")])
+    authorizer = Authorizer(
+        SecurityPolicy(
+            default="deny",
+            authenticated=AccessRule(agents=["*"], tools=["sandbox:exec"]),
+            approval_required=["sandbox:exec"],
+        )
+    )
+    card = WorkflowCard.model_validate(
+        {
+            "id": "script_only",
+            "sandbox": "default",
+            "nodes": [{"id": "prep", "kind": "script", "script": "echo SCRIPT_OK"}],
+            "execution": {"max_steps": 2, "timeout_seconds": 60},
+        }
+    )
+    workflows = WorkflowRegistry.from_cards(
+        [card],
+        agents=registry,
+        factory=Factory(),
+        approver=approver,
+        authorizer=authorizer,
+    )
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        registry,
+        Factory(),
+        approver=approver,
+        authorizer=authorizer,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    config = {
+        "configurable": {
+            "thread_id": "wf-script-denied",
+            "user": {"user_id": "alice", "auth_method": "forwarded"},
+        }
+    }
+    paused = await graph.ainvoke(
+        {
+            "request_id": "req-script-denied-approval",
+            "conversation_id": "wf-script-denied",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": "script_only",
+        },
+        config=config,
+    )
+    assert paused["status"] == "approval_required"
+    approval_id = paused["approval_id"]
+    paused_session_id = store.records[approval_id].sandbox_id
+    await store.decide(approval_id, status="denied", decided_by="user:alice")
+    record = await store.get(approval_id)
+    assert record is not None
+    with caplog.at_level(logging.INFO, logger="brass.audit"):
+        resumed = await resume_record(graph, record)
+
+    assert resumed is not None
+    assert resumed["status"] == "approval_required"
+    assert "Approval required" in resumed["final"]
+    assert "not authorized" not in resumed["final"].lower()
+    records = [
+        json.loads(record.getMessage().removeprefix("audit "))
+        for record in caplog.records
+        if record.name == "brass.audit"
+    ]
+    assert any(
+        record.get("event") == "tool_call"
+        and record.get("outcome") == "denied"
+        and record.get("workflow_id") == "script_only"
+        and record.get("node_id") == "prep"
+        for record in records
+    )
+    assert manager.get(paused_session_id) is None
+
+
+@pytest.mark.asyncio
 async def test_workflow_approval_stream_emits_waiting_status(monkeypatch):
     monkeypatch.setenv("APPROVAL_PUBLIC_URL", "https://brass.test")
     from app.config import get_settings

@@ -21,6 +21,7 @@ class OrchestratorState(TypedDict, total=False):
     config_version: str | None
     sandbox_id: str | None
     agent_results: list[dict[str, Any]]
+    script_results: list[dict[str, Any]]
     citations: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]
     status: str

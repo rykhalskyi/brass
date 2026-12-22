@@ -85,15 +85,15 @@ nodes:
     kind: script
     script: |
       set -eu
-      repo_url="$1"
-      branch="$2"
+      raw="$1"
+      repo_url="$(printf '%s\n' "$raw" | sed -n 's/^REPO_URL:[[:space:]]*//p' | head -n 1)"
+      branch="$(printf '%s\n' "$raw" | sed -n 's/^BRANCH_NAME:[[:space:]]*//p' | head -n 1)"
       git check-ref-format --branch "$branch"
-      git clone "$repo_url" /workspace/repo
+      git clone -- "$repo_url" /workspace/repo
       git -C /workspace/repo checkout -B "$branch"
       echo "BRANCH_NAME: $branch"
     args:
-      - "$state.intake.repo_url"
-      - "$state.intake.branch_name"
+      - "$state.intake.output"
     cwd: /workspace
     timeout_seconds: 180
   - id: git_publish

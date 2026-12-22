@@ -131,6 +131,7 @@ class WorkflowState(TypedDict, total=False):
     workflow_id: str
     nodes_state: Annotated[dict[str, Any], _merge_dicts]
     agent_results: Annotated[list[dict[str, Any]], add]
+    script_results: Annotated[list[dict[str, Any]], add]
     citations: Annotated[list[dict[str, Any]], add]
     status: str
     final: str | None
@@ -246,8 +247,16 @@ def _validate_graph(card: WorkflowCard) -> None:
                 raise ValueError(
                     f"workflow {card.id!r} script node {node.id!r} cannot be read_only"
                 )
-            has_script = bool(node.script and node.script.strip())
-            has_command = bool(node.command and node.command.strip())
+            if node.script is not None and not node.script.strip():
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} has a blank script"
+                )
+            if node.command is not None and not node.command.strip():
+                raise ValueError(
+                    f"workflow {card.id!r} script node {node.id!r} has a blank command"
+                )
+            has_script = node.script is not None
+            has_command = node.command is not None
             if has_script == has_command:
                 raise ValueError(
                     f"workflow {card.id!r} script node {node.id!r} needs exactly one "
@@ -762,7 +771,7 @@ def _script_command(node: WorkflowNode, root: dict[str, Any]) -> tuple[str, list
     cwd: str | None = None
     if node.cwd is not None:
         cwd = _script_stringify(render_template(node.cwd, root))
-    if node.script is not None:
+    if node.script is not None and node.script.strip():
         quoted_args = " ".join(shlex.quote(arg) for arg in args)
         command = f"/bin/sh -lc {shlex.quote(node.script)} sh"
         if quoted_args:
@@ -806,6 +815,14 @@ def _script_approval_resume(
         resume["agent"] = prior["agent"]
     resume["sandbox_id"] = getattr(sandbox, "id", None) or prior.get("sandbox_id")
     return resume
+
+
+def _script_node_result(node: WorkflowNode, entry: dict[str, Any]) -> dict[str, Any]:
+    record = {"node_id": node.id, **entry}
+    return {
+        "nodes_state": {node.id: entry},
+        "script_results": [record],
+    }
 
 
 async def _execute_script_node(
@@ -946,37 +963,46 @@ async def _execute_script_node(
                 )
         if not decision.allowed:
             reason = decision.reason or "approval required"
-            audit(
-                "approval_required" if approver is not None else "denied",
-                reason=reason,
-            )
+            if approver is None:
+                audit("approval_required", reason=reason)
+            else:
+                audit("denied", reason=reason)
+                emit_event(
+                    "tool_execution_failed",
+                    agent_id=card.id,
+                    server="sandbox",
+                    tool="exec",
+                    workflow_id=card.id,
+                    node_id=node.id,
+                    reason="approval_denied",
+                )
             return {
                 "nodes_state": {
                     node.id: {
-                        "status": "forbidden",
+                        "status": "denied",
+                        "reason": reason,
                         "output": f"Script node {node.id!r} was not approved: {reason}",
                         "exit_code": None,
                         "stdout": "",
                         "stderr": "",
                         "structured": {"reason": reason},
                     }
-                }
+                },
+                "status": "approval_required",
+                "approval_denied": True,
             }
 
     if sandbox is None or not callable(getattr(sandbox, "exec", None)):
         audit("error", error_type="SandboxError", reason="sandbox_unavailable")
-        return {
-            "nodes_state": {
-                node.id: {
-                    "status": "failed",
-                    "output": "Script node requires an active sandbox.",
-                    "exit_code": None,
-                    "stdout": "",
-                    "stderr": "Sandbox is not available.",
-                    "structured": {"error": "sandbox_unavailable"},
-                }
-            }
+        entry = {
+            "status": "failed",
+            "output": "Script node requires an active sandbox.",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": "Sandbox is not available.",
+            "structured": {"error": "sandbox_unavailable"},
         }
+        return _script_node_result(node, entry)
 
     emitter = _status_emitter(config)
     _emit_agent_status(
@@ -1007,7 +1033,7 @@ async def _execute_script_node(
             "stderr": str(exc),
             "structured": {"error": str(exc)},
         }
-        return {"nodes_state": {node.id: entry}}
+        return _script_node_result(node, entry)
     except Exception as exc:  # noqa: BLE001 - fail closed on unexpected sandbox errors
         logger.exception("script node %s failed", node.id)
         audit("error", error_type=type(exc).__name__, reason=str(exc))
@@ -1025,7 +1051,7 @@ async def _execute_script_node(
             "stderr": str(exc),
             "structured": {"error": type(exc).__name__},
         }
-        return {"nodes_state": {node.id: entry}}
+        return _script_node_result(node, entry)
 
     if result.timed_out:
         status = "timeout"
@@ -1071,7 +1097,7 @@ async def _execute_script_node(
             True,
             f"**Script {node.id}** failed",
         )
-    return {"nodes_state": {node.id: entry}}
+    return _script_node_result(node, entry)
 
 
 def _compile_workflow(

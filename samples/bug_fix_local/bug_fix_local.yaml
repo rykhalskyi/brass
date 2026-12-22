@@ -49,17 +49,19 @@ nodes:
         echo "BLOCKED: invalid branch name" >&2; exit 1;
       }
       case "$branch" in
-        main|master) echo "BLOCKED: refusing default branch" >&2; exit 1 ;;
+        fix/brass-?*) ;;
+        *) echo "BLOCKED: branch name must start with fix/brass-" >&2; exit 1 ;;
       esac
-      repo=/workspace/repo
-      mkdir -p /workspace
+      workspace="${SANDBOX_WORKDIR:-/workspace}"
+      repo="$workspace/repo"
+      mkdir -p "$workspace"
       if [ -d "$repo/.git" ]; then
         git -C "$repo" fetch --all --prune
       else
-        git clone "$repo_url" "$repo"
+        git clone -- "$repo_url" "$repo"
       fi
       git -C "$repo" checkout -B "$branch"
-      printf '%s\n' "$branch" > /workspace/.brass-branch
+      printf '%s\n' "$branch" > "$workspace/.brass-branch"
       echo "BRANCH_NAME: $branch"
     args:
       - "$state.intake.output"

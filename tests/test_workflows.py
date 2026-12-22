@@ -542,6 +542,8 @@ def test_script_node_validation_fails_closed():
         {"id": "run", "kind": "script"},
         {"id": "run", "kind": "script", "script": "echo hi", "command": "echo hi"},
         {"id": "run", "kind": "script", "read_only": True, "script": "echo hi"},
+        {"id": "run", "kind": "script", "script": "  ", "command": "echo hi"},
+        {"id": "run", "kind": "script", "script": "echo hi", "command": ""},
         {"id": "run", "kind": "script", "command": "echo hi", "timeout_seconds": 0},
         {"id": "run", "kind": "script", "command": "echo hi", "timeout_seconds": 601},
     ):
@@ -667,6 +669,68 @@ async def test_workflow_script_command_mode_and_failure_stops_downstream():
     )
     assert result["status"] == "failed"
     assert factory.agents == []
+    assert "BLOCKED: nope" in result["final"]
+    assert "exit_code 3" in result["final"]
+    assert [item["node_id"] for item in result["script_results"]] == ["prep", "fail"]
+    assert result["script_results"][0]["stdout"].strip() == "hello world"
+
+
+async def test_workflow_terminal_script_stdout_is_final():
+    from app.services.sandbox import SandboxConfig, SandboxManager
+
+    agents = _agents("developer")
+    factory = ScriptedFactory({})
+    workflow = {
+        "id": "script_only",
+        "sandbox": "default",
+        "nodes": [
+            {"id": "run", "kind": "script", "command": "echo", "args": ["hello world"]}
+        ],
+        "execution": {"max_steps": 2, "timeout_seconds": 60},
+    }
+    workflows = _workflow_registry(workflow, agents, factory)
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=manager,
+    )
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-script-only",
+            "conversation_id": "conv-script-only",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": "script_only",
+        },
+        config={"configurable": {"thread_id": "conv-script-only"}},
+    )
+    assert result["status"] == "ok"
+    assert result["final"].strip() == "hello world"
+    assert [item["node_id"] for item in result["script_results"]] == ["run"]
+
+
+async def test_workflow_transform_status_data_does_not_fail_workflow():
+    agents = _agents()
+    factory = ScriptedFactory({})
+    workflow = {
+        "id": "data_wf",
+        "nodes": [
+            {"id": "note", "kind": "transform", "set": {"status": "error"}}
+        ],
+    }
+    workflows = _workflow_registry(workflow, agents, factory)
+    graph = build_graph(agents, factory, workflow_registry=workflows)
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-data",
+            "conversation_id": "conv-data",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": "data_wf",
+        },
+        config={"configurable": {"thread_id": "conv-data"}},
+    )
+    assert result["status"] == "ok"
 
 
 async def test_workflow_script_node_authz_denial_is_audited(caplog):
