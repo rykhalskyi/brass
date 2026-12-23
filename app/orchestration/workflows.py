@@ -30,6 +30,13 @@ from ..agents.factory import AgentFactory
 from ..agents.registry import Activation, AgentRegistry, ModelRef
 from ..agents.resolver import resolve_dependencies
 from ..agents.runtime import emit_event, run_agent
+from ..capsules.artifacts import (
+    SandboxArtifactAccessor,
+    parse_capsule_ref,
+)
+from ..capsules.renderer import render_capsule
+from ..capsules.schema import Capsule, CapsuleRef
+from ..capsules.validation import CapsuleOutputError, validate_capsule_output
 from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
 from ..registries.script_registry import ScriptRegistry
@@ -60,6 +67,7 @@ logger = logging.getLogger(__name__)
 
 START_ID = "START"
 END_ID = "END"
+CAPSULE_BUILD_SCRIPT_ID = "capsule_build"
 
 
 class BranchCase(BaseModel):
@@ -84,6 +92,13 @@ class WorkflowExecution(BaseModel):
     timeout_seconds: int = 300
 
 
+class CapsuleContextConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["required", "auto", "off"] = "required"
+    capsule: str | None = None
+
+
 class WorkflowNode(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -103,6 +118,7 @@ class WorkflowNode(BaseModel):
     args: list[str] = Field(default_factory=list)
     cwd: str | None = None
     timeout_seconds: int | None = None
+    context: CapsuleContextConfig | None = None
 
 
 class WorkflowCard(BaseModel):
@@ -225,6 +241,73 @@ def _edge_targets(
     return start_targets, outgoing, incoming
 
 
+def _validate_capsule_bindings(
+    card: WorkflowCard,
+    node_by_id: dict[str, WorkflowNode],
+    outgoing: dict[str, list[str]],
+) -> None:
+    for node in card.nodes:
+        context = node.context
+        if context is None:
+            continue
+        if node.kind != "agent":
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r}: context is only allowed on agent nodes"
+            )
+        if context.mode == "off":
+            if context.capsule is not None:
+                raise ValueError(
+                    f"workflow {card.id!r} node {node.id!r}: context.capsule cannot be set "
+                    "when context.mode is 'off'"
+                )
+            continue
+        if context.capsule is None:
+            if context.mode == "required":
+                raise ValueError(
+                    f"workflow {card.id!r} node {node.id!r}: context.mode 'required' "
+                    "needs context.capsule"
+                )
+            continue
+        capsule_node_id = context.capsule.strip()
+        if not capsule_node_id or capsule_node_id != context.capsule:
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r}: invalid context.capsule"
+            )
+        capsule_node = node_by_id.get(capsule_node_id)
+        if capsule_node is None:
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r}: context.capsule references "
+                f"unknown node {capsule_node_id!r}"
+            )
+        if capsule_node_id == node.id:
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r}: capsule node must be upstream"
+            )
+        if capsule_node.kind != "script":
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r}: capsule node "
+                f"{capsule_node_id!r} must be a deterministic script node"
+            )
+        if capsule_node.ref != CAPSULE_BUILD_SCRIPT_ID:
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r}: capsule node "
+                f"{capsule_node_id!r} must ref {CAPSULE_BUILD_SCRIPT_ID!r}"
+            )
+        reachable: set[str] = set()
+        stack = list(outgoing.get(capsule_node_id, []))
+        while stack:
+            current = stack.pop()
+            if current in reachable:
+                continue
+            reachable.add(current)
+            stack.extend(outgoing.get(current, []))
+        if node.id not in reachable:
+            raise ValueError(
+                f"workflow {card.id!r} node {node.id!r}: capsule node "
+                f"{capsule_node_id!r} must be upstream"
+            )
+
+
 def _validate_graph(card: WorkflowCard) -> None:
     node_ids = {node.id for node in card.nodes}
     if not card.nodes:
@@ -345,6 +428,7 @@ def _validate_graph(card: WorkflowCard) -> None:
                 raise ValueError(str(exc)) from exc
 
     start_targets, outgoing, incoming = _edge_targets(card)
+    _validate_capsule_bindings(card, node_by_id, outgoing)
     roots = list(dict.fromkeys(start_targets))
     if not roots:
         roots = [node.id for node in card.nodes if not incoming[node.id]]
@@ -492,6 +576,79 @@ def _brief_result(value: Any, *, limit: int = 2000) -> str:
             "\n".join(f"{name}: {str(text)[:1000]}" for name, text in outputs.items())
         )
     return "\n".join(parts)
+
+
+def _validate_capsule_ref_path(path: str) -> None:
+    raw = path.replace("\\", "/")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        raise ValueError("capsule ref path must be under .brass/capsules")
+    try:
+        index = parts.index(".brass")
+    except ValueError as exc:
+        raise ValueError("capsule ref path must be under .brass/capsules") from exc
+    if (
+        len(parts) != index + 3
+        or parts[index + 1] != "capsules"
+        or not parts[index + 2].endswith(".json")
+    ):
+        raise ValueError("capsule ref path must be under .brass/capsules")
+
+
+async def _capsule_context_messages(
+    node: WorkflowNode,
+    state: WorkflowState,
+    config: RunnableConfig | None,
+) -> tuple[list[dict[str, Any]], Capsule]:
+    context = node.context
+    if context is None or not context.capsule:
+        raise ValueError("agent node has no capsule context binding")
+    capsule_node_id = context.capsule
+    entry = (state.get("nodes_state") or {}).get(capsule_node_id)
+    if not isinstance(entry, dict):
+        raise ValueError(f"capsule node {capsule_node_id!r} has no result")
+    if entry.get("status") != "ok":
+        raise ValueError(
+            f"capsule node {capsule_node_id!r} did not succeed "
+            f"(status={entry.get('status')!r})"
+        )
+    ref_payload = entry.get("capsule_ref")
+    if not isinstance(ref_payload, dict):
+        raise ValueError(f"capsule node {capsule_node_id!r} has no capsule_ref")
+    ref: CapsuleRef = parse_capsule_ref(ref_payload)
+    _validate_capsule_ref_path(ref.path)
+    if ref.node_id is not None and ref.node_id != capsule_node_id:
+        raise ValueError(
+            f"capsule ref node_id {ref.node_id!r} does not match capsule node "
+            f"{capsule_node_id!r}"
+        )
+    configurable = (config or {}).get("configurable") or {}
+    sandbox = configurable.get("sandbox_session")
+    if sandbox is None:
+        raise ValueError("capsule context requires an active sandbox")
+    accessor = SandboxArtifactAccessor(sandbox)
+    capsule = await accessor.read_ref(ref)
+    if capsule.capsule_id != ref.capsule_id:
+        raise ValueError("capsule artifact id does not match capsule ref")
+    if capsule.version != ref.version:
+        raise ValueError("capsule artifact version does not match capsule ref")
+    if ref.target_ids != [capsule.target.id]:
+        raise ValueError("capsule artifact target does not match capsule ref")
+    if capsule.task.kind != ref.task_kind:
+        raise ValueError("capsule artifact task kind does not match capsule ref")
+    if capsule.provenance.builder != ref.builder:
+        raise ValueError("capsule artifact builder does not match capsule ref")
+    if capsule.provenance.adapters != ref.adapters:
+        raise ValueError("capsule artifact adapters do not match capsule ref")
+    if (
+        capsule.budget.max_tokens != ref.max_tokens
+        or capsule.budget.used_tokens != ref.used_tokens
+        or capsule.budget.truncated != ref.truncated
+    ):
+        raise ValueError("capsule artifact budget does not match capsule ref")
+    rendered = render_capsule(capsule)
+    base = list(state.get("messages") or [])
+    return [*base, {"role": "user", "content": rendered}], capsule
 
 
 def _context_messages(
@@ -1170,6 +1327,14 @@ async def _execute_script_node(
     }
     if result.timed_out:
         structured["timed_out"] = True
+    capsule_ref: CapsuleRef | None = None
+    if status == "ok" and node.ref == CAPSULE_BUILD_SCRIPT_ID:
+        try:
+            capsule_ref = parse_capsule_ref(result.stdout.strip())
+        except ValueError as exc:
+            status = "failed"
+            structured["reason"] = "invalid_capsule_ref"
+            structured["error"] = f"invalid capsule ref: {exc}"
     entry = {
         "status": status,
         "output": result.stdout,
@@ -1181,10 +1346,23 @@ async def _execute_script_node(
         "duration_ms": result.duration_ms,
         "structured": structured,
     }
+    if capsule_ref is not None:
+        ref_payload = capsule_ref.to_dict()
+        entry["capsule_ref"] = ref_payload
+        structured["capsule_ref"] = ref_payload
+    if status == "ok":
+        audit_error_type = None
+        audit_reason = None
+    elif structured.get("reason") == "invalid_capsule_ref":
+        audit_error_type = "CapsuleRefError"
+        audit_reason = "invalid_capsule_ref"
+    else:
+        audit_error_type = "TimeoutError" if status == "timeout" else None
+        audit_reason = f"exit_code={result.exit_code}"
     audit(
         "ok" if status == "ok" else "error",
-        error_type="TimeoutError" if status == "timeout" else None,
-        reason=None if status == "ok" else f"exit_code={result.exit_code}",
+        error_type=audit_error_type,
+        reason=audit_reason,
     )
     if status == "ok":
         _emit_agent_status(
@@ -1225,9 +1403,52 @@ def _compile_workflow(
                 return {"nodes_state": {node.id: {"status": "skipped"}}}
 
             if node.kind == "agent":
-                messages = _context_messages(
-                    state.get("messages", []), state.get("nodes_state") or {}, exclude={node.id}
+                use_capsule = (
+                    node.context is not None
+                    and node.context.mode != "off"
+                    and bool(node.context.capsule)
                 )
+                capsule: Capsule | None = None
+                if use_capsule:
+                    try:
+                        messages, capsule = await _capsule_context_messages(
+                            node, state, config
+                        )
+                    except Exception as exc:  # noqa: BLE001 - fail closed
+                        error_output = (
+                            f"Capsule context failed for node {node.id!r}: {exc}"
+                        )
+                        result = {
+                            "agent_id": node.ref or "",
+                            "output": error_output,
+                            "status": "failed",
+                            "usage": {},
+                            "citations": [],
+                            "capsule_error": str(exc),
+                        }
+                        emit_event(
+                            "capsule_context_failed",
+                            workflow_id=card.id,
+                            node_id=node.id,
+                            reason=str(exc),
+                        )
+                        return {
+                            "nodes_state": {node.id: result},
+                            "agent_results": [result],
+                            "citations": [],
+                        }
+                    emit_event(
+                        "capsule_context_consumed",
+                        workflow_id=card.id,
+                        node_id=node.id,
+                        capsule_node=node.context.capsule if node.context else None,
+                    )
+                else:
+                    messages = _context_messages(
+                        state.get("messages", []),
+                        state.get("nodes_state") or {},
+                        exclude={node.id},
+                    )
                 result = await runner.run(
                     node.ref or "",
                     messages,
@@ -1236,6 +1457,37 @@ def _compile_workflow(
                     node_id=node.id,
                     read_only=node.read_only,
                 )
+                if capsule is not None and result.get("status") == "ok":
+                    try:
+                        validated, handoff = validate_capsule_output(
+                            capsule.task.output_contract,
+                            str(result.get("output") or ""),
+                            capsule,
+                        )
+                    except CapsuleOutputError as exc:
+                        result = {
+                            **result,
+                            "status": "failed",
+                            "output": (
+                                f"Capsule output rejected for node {node.id!r}: {exc}"
+                            ),
+                            "structured": {
+                                "error": str(exc),
+                                "contract": capsule.task.output_contract,
+                            },
+                        }
+                        emit_event(
+                            "capsule_output_invalid",
+                            workflow_id=card.id,
+                            node_id=node.id,
+                            reason=str(exc),
+                        )
+                    else:
+                        result = {
+                            **result,
+                            "output": handoff,
+                            "structured": validated,
+                        }
                 return {
                     "nodes_state": {node.id: result},
                     "agent_results": [result],
@@ -1301,7 +1553,9 @@ def _compile_workflow(
                     results = [task.result() for task in tasks]
                     citations: list[dict[str, Any]] = []
                     for result in results:
-                        citations.extend(result.get("citations") or [])
+                        for citation in result.get("citations") or []:
+                            if isinstance(citation, dict):
+                                citations.append(citation)
                     status = (
                         "ok"
                         if all(result["status"] == "ok" for result in results)

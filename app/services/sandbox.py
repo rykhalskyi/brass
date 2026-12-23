@@ -531,6 +531,7 @@ class LocalSandboxBackend:
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(workdir),
             "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "SANDBOX_WORKDIR": str(self._root),
             **self._profile.env,
             **env,
         }
@@ -637,6 +638,8 @@ class DockerSandboxBackend:
             _docker_cpu_limit(profile.cpu_limit),
             "--memory",
             _docker_memory_limit(profile.memory_limit),
+            "-e",
+            f"SANDBOX_WORKDIR={profile.workdir}",
         ]
         if not profile.network:
             args.extend(["--network", "none"])
@@ -864,6 +867,11 @@ class SandboxSession:
 
     def _resolve(self, raw: str | Path) -> Path:
         text = str(raw).strip() or "."
+        root = self.workspace.resolve()
+        if text.startswith("/"):
+            absolute = Path(text).resolve(strict=False)
+            if absolute.is_relative_to(root):
+                return absolute
         workdir = self.profile.workdir.rstrip("/") or "/"
         if text == workdir:
             text = "."
@@ -872,7 +880,6 @@ class SandboxSession:
         elif text.startswith("/"):
             raise SandboxError(f"path {raw!r} escapes the workspace")
         candidate = (self.workspace / text).resolve(strict=False)
-        root = self.workspace.resolve()
         if not candidate.is_relative_to(root):
             raise SandboxError(f"path {raw!r} escapes the workspace")
         return candidate
@@ -950,6 +957,24 @@ class SandboxSession:
             rendered += f"\n... [more lines; use offset={offset + len(selected)}]"
         rendered, _ = _truncate(rendered, self.profile.max_file_chars)
         return rendered
+
+    async def read_text(
+        self, path: str | Path, *, max_chars: int = 500_000
+    ) -> str:
+        """Read a full file without line numbers/truncation for artifacts."""
+        target = self._resolve(path)
+        try:
+            info = await asyncio.to_thread(target.stat)
+        except OSError as exc:
+            raise SandboxError(f"file not found: {path}") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise SandboxError(f"file not found: {path}")
+        if info.st_size > max_chars * 4:
+            raise SandboxError(f"file too large to read: {path}")
+        data = await asyncio.to_thread(target.read_bytes)
+        if len(data) > max_chars * 4:
+            raise SandboxError(f"file too large to read: {path}")
+        return data.decode("utf-8")
 
     async def write_file(self, path: str | Path, content: str) -> str:
         if not isinstance(content, str):

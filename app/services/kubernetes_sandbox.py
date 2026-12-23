@@ -500,6 +500,15 @@ class KubernetesSandboxSession(SandboxSession):
         )
         return str(data.get("content", ""))
 
+    async def read_text(
+        self, path: str | Path, *, max_chars: int = 500_000
+    ) -> str:
+        data = await self._post(
+            "/read_text",
+            {"path": str(path), "max_chars": int(max_chars)},
+        )
+        return str(data.get("content", ""))
+
     async def write_file(self, path: str | Path, content: str) -> str:
         data = await self._post(
             "/write_file", {"path": str(path), "content": content}

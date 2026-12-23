@@ -38,6 +38,11 @@ Target workflow control (proposed):
 | `auto` | Brass chooses from the model context budget and task kind: capsule for small models / localized edits; broader context or tools for large models / exploratory tasks. |
 | `off` | No capsule; agent gets the raw request plus configured context/tools (deterministic scripts, open-ended exploration/design). |
 
+MVP implementation note (BC2): `required` loads the bound capsule and fails
+closed if it is missing/invalid; `auto` consumes the capsule when `capsule` is
+bound and otherwise keeps the generic context path; `off` always keeps the
+generic path and may not name a `capsule` node.
+
 Even when a capsule is used, the model needs an escape hatch: the capsule records
 omissions, and missing-evidence/symbol failures trigger a deterministic
 rebuild/expand or bounded retrieval fallback rather than trapping the agent in a
@@ -89,11 +94,11 @@ output contract; the capsule supplies the task and the evidence.
 | Field | Meaning |
 |---|---|
 | `capsule_id` / `version` | Stable identity and schema version of this capsule artifact. |
-| `provenance` | Repo commit, request id, workflow card/config version, builder version, adapter versions, timestamps. |
+| `provenance` | Repo commit, `workflow_id`, `node_id`, config version, builder version, adapter versions and parser/grammar package versions (`parser_versions`). Deterministic fields only (no timestamps) so identical inputs/versions produce the same artifact digest. |
 | `task` | What this step must answer: kind (`investigate_bug`, `explain`, `propose_patch`, ...), question/objective, expected output contract. |
 | `problem` | User bug report / issue excerpt / failing test / stack trace (bounded). |
 | `target` | Canonical symbol id, language, kind, file, line span. Optional candidate list with scores. |
-| `evidence` | Numbered items (`E1`, `E2`, ...) with kind, file, line span, optional symbol, bounded text, producer (`ast`, `tree_sitter`, `lsp`, `ctags`, `ripgrep`, `manual`), confidence (`semantic`, `syntactic`, `textual`). |
+| `evidence` | Numbered items (`E1`, `E2`, ...) with kind, file, line span, optional symbol, bounded text, producer (`ast`, `tree_sitter`, `lsp`, `ctags`, `ripgrep`, `textual`, `manual`), confidence (`semantic`, `syntactic`, `textual`). |
 | `scope` | Enclosing class/module/namespace, fields, imports, public signature. |
 | `relations` | Direct dependencies (callees/types) and callers/references, each with relation, target id, confidence and provenance. |
 | `tests` | Related test symbols/files, failing-test output, and how they were associated. |
@@ -113,7 +118,8 @@ Example shape:
     "node_id": "bug_context",
     "builder": "brass-capsule/0.1",
     "adapters": ["python-ast/0.1"],
-    "config_version": "sha256:..."
+    "config_version": "sha256:...",
+    "parser_versions": {"python-ast": "stdlib"}
   },
   "task": {
     "kind": "investigate_bug",
@@ -139,8 +145,8 @@ Example shape:
       "file": "app/users/service.py",
       "lines": "40-52",
       "text": "40: def validate(self, username: str):\n41:     if not username:\n42:         return\n43:     self._check_length(username)",
-      "producer": "python-ast",
-      "confidence": "semantic"
+      "producer": "ast",
+      "confidence": "syntactic"
     }
   ],
   "scope": {"class": "UserService", "imports": ["..."], "fields": ["..."]},
@@ -149,7 +155,7 @@ Example shape:
       "relation": "called_by",
       "target": "py:app/api/user_controller.py#UserController.register",
       "confidence": "syntactic",
-      "producer": "python-ast"
+      "producer": "ast"
     }
   ],
   "tests": [
@@ -266,6 +272,13 @@ If something is dropped, the capsule records it in `budget.omitted` /
 
 ### Language adapters
 
+`LanguageAdapter` in `adapters/base.py` is language-agnostic: concrete adapters
+declare their own `aliases`, target-ID `prefixes`, file `extensions`,
+`languages` and fallback flag, and `AdapterRegistry` builds alias/prefix/file
+detection maps from those declarations. Adding a language means adding a
+concrete adapter (and registering it in the adapter registry), not editing the
+base class or builder vocabulary.
+
 One small interface, implemented per language ecosystem:
 
 - resolve a symbol by name/location,
@@ -281,7 +294,7 @@ Implementation tiers:
 |---|---|---|---|
 | Semantic | LSP (`definition`, `references`, `callHierarchy`, `documentSymbol`) | `semantic` | Most accurate; requires a running language server and setup. |
 | Syntax | Python `ast`, Tree-sitter queries, language-native parsers | `syntactic` | Fast, cheap, exact spans/symbols; call edges are name-based/approximate. |
-| Textual fallback | `universal-ctags` + bounded `ripgrep` | `textual` | Works broadly; never presented as resolved semantics. |
+| Textual fallback | bounded stdlib text scan (v1); `universal-ctags` + bounded `ripgrep` optional later | `textual` | Works broadly; never presented as resolved semantics. |
 
 Start with Python (stdlib `ast`) and Free Pascal (Tree-sitter grammar) in v1;
 adding another language should mean adding an adapter, not changing the capsule
@@ -408,6 +421,95 @@ Declaration rules:
   invoked through an existing `script` node running a `brass-capsule` CLI inside
   the sandbox. The agent binding can pass the capsule artifact path as a
   bounded input. Promote to `kind: capsule` when the contract stabilizes.
+- **MVP binding validation:** `context` is allowed only on agent nodes;
+  `mode: required` requires `capsule`; `mode: off` forbids `capsule`; the
+  `capsule` node must be an upstream deterministic script node with
+  `ref: capsule_build`. The registered `capsule_build` script prints a strict
+  `CapsuleRef` JSON object which the workflow engine stores as
+  `nodes_state[node].capsule_ref`; malformed refs fail the script node closed.
+
+### CLI contract (v1 MVP)
+
+The sandbox wrapper `/usr/local/bin/brass-capsule` inserts the bundled package
+root (`/opt/brass-capsules`, overridable via `BRASS_CAPSULE_HOME`) first on
+`sys.path`, so a target repository containing its own `app` package cannot
+shadow the capsule builder even when the script node runs in `/workspace/repo`.
+
+```sh
+brass-capsule build \
+  --repo "$SANDBOX_WORKDIR/repo" \
+  --out "$SANDBOX_WORKDIR/.brass/capsules/bug_context.json" \
+  --task-kind investigate_bug \
+  --problem "<bounded bug report>" \
+  --question "<step question>" \
+  --hints "<intake/issue hints>" \
+  --output-contract root_cause_v1 \
+  --target auto \
+  --adapters auto \
+  --include "source,scope,deps=1,callers=1,tests,contracts" \
+  --max-tokens 1200 \
+  --constraint "do not modify public interfaces" \
+  --workflow-id bug_fix_capsule \
+  --node-id bug_context \
+  --config-version "<digest/version>"
+```
+
+Defaults and behavior:
+
+- `--repo` defaults to `$SANDBOX_WORKDIR/repo`; `--out` defaults to
+  `$SANDBOX_WORKDIR/.brass/capsules/<node-id>.json`. `node_id` is validated as
+  `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}` (no `/` or `..`) before becoming a path.
+- `--target` accepts `auto`, `symbol`, `file`, `stack_trace`, or an explicit
+  target such as `py:app/users.py#UserService.validate` or
+  `pas:src/userservice.pas#TUserService.Validate`. Stack-trace mode does not
+  silently fall back to generic hint matching; explicit language prefixes, file
+  extensions and trace provenance select the adapter deterministically.
+- `--include` is a comma list (`source`, `scope`, `deps=N`, `callers=N`,
+  `tests`, `contracts`; `source=0`, `deps=0`, `callers=0`, `tests=0`,
+  `contracts=0` disable parts).
+- `--adapters` is `auto` or a comma list (`python`, `pascal`, `textual`);
+  explicit unknown/unavailable adapters fail closed, while `auto` skips an
+  unavailable optional grammar and downgrades visibly to textual fallback
+  (including prefixed targets and stack traces for the unavailable language).
+  Local dev needs the `brass-capsule` entry point or `app.capsules` importable
+  (`uv sync --extra dev`); the script fallback prepends `BRASS_CAPSULE_HOME`
+  (default `/opt/brass-capsules`) to `PYTHONPATH`.
+- stdout is a compact `CapsuleRef` JSON object (also written into node
+  state/output); errors go to stderr and exit non-zero. `--print-capsule` prints
+  the full artifact instead. Artifacts can be loaded through the accessor with
+  `expected_sha256` so resume/rebuild can verify the digest.
+
+### Structured output contract (`root_cause_v1`)
+
+Capsule-bound steps are validated against `task.output_contract`. For v1 the
+only contract is `root_cause_v1`, returned as one JSON object:
+
+```json
+{
+  "root_cause": "Validate returns True when the username is empty.",
+  "evidence_ids": ["E1"],
+  "proposed_edits": [
+    {
+      "file": "app/users.py",
+      "lines": "4-5",
+      "symbol": "py:app/users.py#UserService.validate",
+      "find": "        if not username:\n            return True",
+      "replace": "        if not username:\n            return False",
+      "description": "Reject empty usernames."
+    }
+  ],
+  "constraints": ["do not modify public interfaces"]
+}
+```
+
+Validation rules: root_cause non-empty and bounded; `evidence_ids` non-empty and
+all present in the capsule; `proposed_edits` 1-5 items within the target file and
+capsule target span; `find` must exactly match capsule source evidence for those
+lines (without `N: ` prefixes); optional symbols must exist in the capsule;
+constraints bounded; unknown fields, malformed JSON, out-of-scope edits and
+oversized plans are rejected fail-closed. A valid plan renders into the bounded
+`PLAN_READY` STEP/FIND/REPLACE handoff consumed by the unchanged developer
+step.
 
 ## How a capsule is managed in the flow
 
@@ -438,9 +540,13 @@ Management rules:
   (`capsule_build_started`, `capsule_built`, `capsule_failed`,
   `capsule_truncated`, `capsule_validated`) and keep the artifact retrievable for
   the run. This makes debugging Brass as easy as inspecting what the agent saw.
-- **Rendering:** render from the artifact using a versioned prompt template. Keep
-  evidence ids and `file:line` visible. Never let the renderer silently drop the
-  target source.
+- **Rendering:** render from the artifact using a versioned prompt template.
+  Keep evidence ids and `file:line` visible. Never let the renderer silently
+  drop the target source. MVP uses the deterministic `capsule_v1` renderer
+  (`app/capsules/renderer.py`) and replaces the generic prior-node context
+  message for capsule-bound agent nodes; artifact loading verifies the
+  `CapsuleRef` digest (`sha256`), capsule id, schema version and target ids in
+  `nodes_state[node].capsule_ref` before rendering.
 - **Output validation:** for capsule-bound steps, parse the agent result as the
   declared output contract and validate that every cited evidence/symbol exists
   in the capsule. Invalid results go through bounded recovery, not silent

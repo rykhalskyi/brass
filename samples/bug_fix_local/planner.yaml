@@ -2,7 +2,7 @@
 id: planner_local
 kind: generic
 name: Planner (Local)
-description: Inspect the repository and produce a concrete change plan for the local developer agent.
+description: Plan a concrete bug fix from a Brass Context Capsule without repository discovery tools.
 enabled: true
 labels:
   brass.io/flow: bug_fix_local
@@ -28,13 +28,10 @@ model:
 resources:
   mcp: []
   skills: []
-  tools:
-  - sandbox:read_file
-  - sandbox:list_dir
-  - sandbox:grep
+  tools: []
 execution:
-  max_iterations: 12
-  timeout_seconds: 450
+  max_iterations: 1
+  timeout_seconds: 300
   allow_delegation: false
   citations: 'off'
   tool_protocol: text_json

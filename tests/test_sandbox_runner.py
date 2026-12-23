@@ -32,6 +32,7 @@ def test_runner_file_exec_grep_patch_and_confinement(tmp_path, monkeypatch):
     _configure(monkeypatch, tmp_path)
     sandbox_runner.write_file("src/app.py", "print('hi')\n")
     assert "print('hi')" in sandbox_runner.read_file("src/app.py")
+    assert sandbox_runner.read_text("src/app.py") == "print('hi')\n"
     assert "src/" in sandbox_runner.list_dir(".")
     assert "print" in sandbox_runner.grep("print", path="src")
     result = sandbox_runner.exec_command("printf hello")
@@ -122,6 +123,21 @@ def test_runner_http_auth_and_endpoints(tmp_path, monkeypatch):
                 "/read_file", headers=headers, json={"path": "a.txt"}
             )
             assert "hello" in response.json()["content"]
+            response = client.post(
+                "/read_text", headers=headers, json={"path": "a.txt"}
+            )
+            assert response.json()["content"] == "hello"
+            assert client.post(
+                "/read_text", json={"path": "a.txt"}
+            ).status_code == 401
+            assert client.post(
+                "/read_text", headers=headers, json={"path": "../escape"}
+            ).status_code == 400
+            assert client.post(
+                "/read_text",
+                headers=headers,
+                json={"path": "a.txt", "max_chars": 1},
+            ).status_code == 400
             response = client.post(
                 "/exec", headers=headers, json={"command": "printf ok"}
             )

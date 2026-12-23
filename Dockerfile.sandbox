@@ -5,7 +5,8 @@ ARG GH_LINUX_AMD64_SHA256=f90d578cbc4c3b067dfc4a1a540cef41faef64eebfb280b548ab32
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    HOME=/tmp
+    HOME=/tmp \
+    PYTHONPATH=/opt/brass-capsules
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates curl fpc \
@@ -17,12 +18,18 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && gh --version \
     && fpc -iV \
+    && pip install --no-cache-dir \
+       tree-sitter==0.25.2 tree-sitter-pascal==0.11.0 \
     && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin sandbox
 
 COPY app/sandbox_runner.py /sandbox_runner.py
+COPY app/__init__.py /opt/brass-capsules/app/__init__.py
+COPY app/capsules /opt/brass-capsules/app/capsules
+COPY scripts/brass-capsule /usr/local/bin/brass-capsule
 COPY samples/bug_fix/scripts/brass-git-prep /usr/local/bin/brass-git-prep
 COPY samples/bug_fix/scripts/brass-git-publish /usr/local/bin/brass-git-publish
-RUN chmod 0755 /usr/local/bin/brass-git-prep /usr/local/bin/brass-git-publish
+RUN chmod 0755 /usr/local/bin/brass-capsule \
+        /usr/local/bin/brass-git-prep /usr/local/bin/brass-git-publish
 
 USER sandbox
 EXPOSE 8080
