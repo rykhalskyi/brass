@@ -1,7 +1,7 @@
 ---
 created: 2026-12-22
 type: plan
-status: proposed
+status: in-progress
 summary: Implementation plan for Brass Context Capsule v1 — deterministic builder, Python and Free Pascal adapters, script-node MVP, bug-fix vertical slice and evidence validation before the A6 Web UI; multi-language adapters and evals follow in Phase 6.
 ---
 
@@ -58,15 +58,31 @@ over the current repo-exploration flow.
   - Free Pascal adapter (Tree-sitter `tree-sitter-pascal` grammar) extracting
     source span, enclosing unit/class/routine scope, `uses` clauses/symbols,
     syntactic dependencies/callers and test candidates (fpcunit/text search),
-  - generic fallback (`ctags`/`ripgrep`) marked lower confidence for other
-    languages,
+  - generic textual fallback (v1 bounded stdlib scan; ctags/ripgrep optional
+    later) marked lower confidence for other languages,
   - dedupe, priority ranking, token budget fit with recorded omissions,
   - write JSON artifact + digest + compact summary metadata.
 - Add the shared Tree-sitter runtime + pinned Pascal grammar behind the
-  `LanguageAdapter` interface; keep parser/builder versions in provenance.
+  `LanguageAdapter` interface; pin PyPI `tree-sitter-pascal==0.11.0` with the
+  tested compatible `tree-sitter` wheel in the sandbox image and host extra;
+  keep parser/builder versions in provenance (D-53).
 - Make the builder and bundled grammar available in the sandbox image (or as a
-  copied script in `/workspace/.brass/`), pinned by image/version.
+  copied script in `/workspace/.brass/`), pinned by image/version; keep the
+  capsule package stdlib-first with the grammar as the only optional dependency
+  in v1.
+- Write artifact to `$SANDBOX_WORKDIR/.brass/capsules/<node-id>.json`, use the
+  compact `CapsuleRef`/artifact accessor contract (D-52), validate/sanitize node
+  IDs, verify `expected_sha256` on accessor reads, and expose CLI args for
+  script-node invocation (documented in the spec's CLI contract).
+- Record parser/grammar package versions in `provenance.parser_versions`
+  (`tree-sitter`, `tree-sitter-pascal`), validate schema confidence/producer
+  vocabulary fail-closed, and ship the `scripts/brass-capsule` wrapper that
+  inserts `/opt/brass-capsules` ahead of any target-repo `app` package.
 - Ensure no secrets or unbounded logs are copied into the artifact.
+- **Release follow-up:** after `Dockerfile.sandbox` changes, run the manual
+  **Build sandbox image** GitHub workflow and re-pin the printed digest in
+  `config/sandbox.yaml` profiles and homelab `SANDBOX_IMAGE` before relying on
+  `brass-capsule` in real sandboxes (BC2 e2e must use the new digest).
 
 ### BC2 — Workflow integration (MVP first)
 
@@ -75,7 +91,8 @@ over the current repo-exploration flow.
   known sandbox path and expose a bounded artifact ref/summary in `nodes_state`.
 - Add a workflow-context path for an agent node to consume a capsule artifact as
   its primary evidence block instead of generic all-node `_context_messages()`
-  concatenation (minimal node config extension or binding).
+  concatenation via minimal node config `context: {mode, capsule}` (D-54);
+  validate capsule ref is upstream and deterministic, fail closed.
 - **After MVP validation:** promote to a first-class `kind: capsule` workflow
   node and `context.capsule` agent binding if it proves useful; validate refs,
   upstream ordering, adapter names, budget and sandbox requirements fail-closed.
@@ -87,6 +104,11 @@ over the current repo-exploration flow.
   - add a capsule-build step after `git_prep`,
   - give the planner/investigator the rendered capsule only (no repo discovery
     tools, or strictly bounded fallback),
+  - **do not forget: update the planner card** — add/switch to a dedicated
+    capsule-bound planner agent card with `tools: []` (remove
+    `sandbox:read_file`, `sandbox:list_dir`, `sandbox:grep`) and a capsule
+    prompt template; never leave the old planner repo tools enabled for this
+    step (D-54, D-55),
   - define a structured output contract for the step (root cause, evidence ids,
     proposed target edits/constraints) and validate it deterministically.
 - Add a validator: reject citations to symbols/files/spans absent from the
@@ -129,7 +151,8 @@ Likely v1 touch points (final names decided during implementation):
 - `app/capsules/` (new): schema models, builder orchestration, adapters
   (`base.py`, `python.py`, `pascal.py`; shared `treesitter.py`, later `lsp.py`),
   budget/ranking, renderers, artifact store/ref helpers.
-- `scripts/` or sandbox image tooling: `brass-capsule` CLI entrypoint.
+- `scripts/brass-capsule`: safe wrapper around the bundled `app.capsules.cli`
+  entrypoint (avoids target-repo `app` package shadowing).
 - `Dockerfile.sandbox` / sandbox image build: install builder/adapters and
   pinned `tree-sitter-pascal` grammar (optional `pasls`/other LSP servers later).
 - `app/orchestration/workflows.py`: context binding for capsule-bound agents;
@@ -150,10 +173,11 @@ Likely v1 touch points (final names decided during implementation):
 - A deterministic builder produces a valid capsule JSON artifact for Python and
   Free Pascal targets from actual sandbox repo checkouts (Pascal via pinned
   Tree-sitter grammar, `confidence: syntactic`; generic fallback stays for other
-  languages).
+  languages). Provenance records parser/grammar package versions.
 - The capsule includes target source with line numbers, scope, direct
   dependencies, callers, tests, contracts, constraints, budget metadata and
-  provenance.
+  provenance; malformed artifacts fail schema validation with `ValueError`, and
+  digest verification catches tampered artifacts.
 - Budget overflow drops lowest-priority evidence first, records omissions, and
   never silently cuts the target source.
 - A capsule-bound agent step receives the rendered capsule with evidence ids and

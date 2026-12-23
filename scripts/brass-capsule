@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Safe sandbox wrapper for the bundled Brass Context Capsule builder.
+
+Avoids importing ``app`` from the target repository working directory by
+inserting the bundled package root first on ``sys.path``.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+BUNDLE_ROOT = os.environ.get("BRASS_CAPSULE_HOME", "/opt/brass-capsules")
+if BUNDLE_ROOT not in sys.path:
+    sys.path.insert(0, BUNDLE_ROOT)
+
+from app.capsules.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

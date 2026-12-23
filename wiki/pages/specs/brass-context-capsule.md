@@ -89,11 +89,11 @@ output contract; the capsule supplies the task and the evidence.
 | Field | Meaning |
 |---|---|
 | `capsule_id` / `version` | Stable identity and schema version of this capsule artifact. |
-| `provenance` | Repo commit, request id, workflow card/config version, builder version, adapter versions, timestamps. |
+| `provenance` | Repo commit, `workflow_id`, `node_id`, config version, builder version, adapter versions and parser/grammar package versions (`parser_versions`). Deterministic fields only (no timestamps) so identical inputs/versions produce the same artifact digest. |
 | `task` | What this step must answer: kind (`investigate_bug`, `explain`, `propose_patch`, ...), question/objective, expected output contract. |
 | `problem` | User bug report / issue excerpt / failing test / stack trace (bounded). |
 | `target` | Canonical symbol id, language, kind, file, line span. Optional candidate list with scores. |
-| `evidence` | Numbered items (`E1`, `E2`, ...) with kind, file, line span, optional symbol, bounded text, producer (`ast`, `tree_sitter`, `lsp`, `ctags`, `ripgrep`, `manual`), confidence (`semantic`, `syntactic`, `textual`). |
+| `evidence` | Numbered items (`E1`, `E2`, ...) with kind, file, line span, optional symbol, bounded text, producer (`ast`, `tree_sitter`, `lsp`, `ctags`, `ripgrep`, `textual`, `manual`), confidence (`semantic`, `syntactic`, `textual`). |
 | `scope` | Enclosing class/module/namespace, fields, imports, public signature. |
 | `relations` | Direct dependencies (callees/types) and callers/references, each with relation, target id, confidence and provenance. |
 | `tests` | Related test symbols/files, failing-test output, and how they were associated. |
@@ -113,7 +113,8 @@ Example shape:
     "node_id": "bug_context",
     "builder": "brass-capsule/0.1",
     "adapters": ["python-ast/0.1"],
-    "config_version": "sha256:..."
+    "config_version": "sha256:...",
+    "parser_versions": {"python-ast": "stdlib"}
   },
   "task": {
     "kind": "investigate_bug",
@@ -139,8 +140,8 @@ Example shape:
       "file": "app/users/service.py",
       "lines": "40-52",
       "text": "40: def validate(self, username: str):\n41:     if not username:\n42:         return\n43:     self._check_length(username)",
-      "producer": "python-ast",
-      "confidence": "semantic"
+      "producer": "ast",
+      "confidence": "syntactic"
     }
   ],
   "scope": {"class": "UserService", "imports": ["..."], "fields": ["..."]},
@@ -149,7 +150,7 @@ Example shape:
       "relation": "called_by",
       "target": "py:app/api/user_controller.py#UserController.register",
       "confidence": "syntactic",
-      "producer": "python-ast"
+      "producer": "ast"
     }
   ],
   "tests": [
@@ -281,7 +282,7 @@ Implementation tiers:
 |---|---|---|---|
 | Semantic | LSP (`definition`, `references`, `callHierarchy`, `documentSymbol`) | `semantic` | Most accurate; requires a running language server and setup. |
 | Syntax | Python `ast`, Tree-sitter queries, language-native parsers | `syntactic` | Fast, cheap, exact spans/symbols; call edges are name-based/approximate. |
-| Textual fallback | `universal-ctags` + bounded `ripgrep` | `textual` | Works broadly; never presented as resolved semantics. |
+| Textual fallback | bounded stdlib text scan (v1); `universal-ctags` + bounded `ripgrep` optional later | `textual` | Works broadly; never presented as resolved semantics. |
 
 Start with Python (stdlib `ast`) and Free Pascal (Tree-sitter grammar) in v1;
 adding another language should mean adding an adapter, not changing the capsule
@@ -408,6 +409,53 @@ Declaration rules:
   invoked through an existing `script` node running a `brass-capsule` CLI inside
   the sandbox. The agent binding can pass the capsule artifact path as a
   bounded input. Promote to `kind: capsule` when the contract stabilizes.
+
+### CLI contract (v1 MVP)
+
+The sandbox wrapper `/usr/local/bin/brass-capsule` inserts the bundled package
+root (`/opt/brass-capsules`, overridable via `BRASS_CAPSULE_HOME`) first on
+`sys.path`, so a target repository containing its own `app` package cannot
+shadow the capsule builder even when the script node runs in `/workspace/repo`.
+
+```sh
+brass-capsule build \
+  --repo "$SANDBOX_WORKDIR/repo" \
+  --out "$SANDBOX_WORKDIR/.brass/capsules/bug_context.json" \
+  --task-kind investigate_bug \
+  --problem "<bounded bug report>" \
+  --question "<step question>" \
+  --hints "<intake/issue hints>" \
+  --output-contract root_cause_v1 \
+  --target auto \
+  --adapters auto \
+  --include "source,scope,deps=1,callers=1,tests,contracts" \
+  --max-tokens 1200 \
+  --constraint "do not modify public interfaces" \
+  --workflow-id bug_fix_capsule \
+  --node-id bug_context \
+  --config-version "<digest/version>"
+```
+
+Defaults and behavior:
+
+- `--repo` defaults to `$SANDBOX_WORKDIR/repo`; `--out` defaults to
+  `$SANDBOX_WORKDIR/.brass/capsules/<node-id>.json`. `node_id` is validated as
+  `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}` (no `/` or `..`) before becoming a path.
+- `--target` accepts `auto`, `symbol`, `file`, `stack_trace`, or an explicit
+  target such as `py:app/users.py#UserService.validate` or
+  `pas:src/userservice.pas#TUserService.Validate`. Stack-trace mode does not
+  silently fall back to generic hint matching; explicit language prefixes, file
+  extensions and trace provenance select the adapter deterministically.
+- `--include` is a comma list (`source`, `scope`, `deps=N`, `callers=N`,
+  `tests`, `contracts`; `source=0`, `deps=0`, `callers=0`, `tests=0`,
+  `contracts=0` disable parts).
+- `--adapters` is `auto` or a comma list (`python`, `pascal`, `textual`);
+  explicit unknown/unavailable adapters fail closed, while `auto` skips an
+  unavailable optional grammar and downgrades visibly to textual fallback.
+- stdout is a compact `CapsuleRef` JSON object (also written into node
+  state/output); errors go to stderr and exit non-zero. `--print-capsule` prints
+  the full artifact instead. Artifacts can be loaded through the accessor with
+  `expected_sha256` so resume/rebuild can verify the digest.
 
 ## How a capsule is managed in the flow
 
