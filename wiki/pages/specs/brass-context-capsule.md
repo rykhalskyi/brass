@@ -272,6 +272,13 @@ If something is dropped, the capsule records it in `budget.omitted` /
 
 ### Language adapters
 
+`LanguageAdapter` in `adapters/base.py` is language-agnostic: concrete adapters
+declare their own `aliases`, target-ID `prefixes`, file `extensions`,
+`languages` and fallback flag, and `AdapterRegistry` builds alias/prefix/file
+detection maps from those declarations. Adding a language means adding a
+concrete adapter (and registering it in the adapter registry), not editing the
+base class or builder vocabulary.
+
 One small interface, implemented per language ecosystem:
 
 - resolve a symbol by name/location,

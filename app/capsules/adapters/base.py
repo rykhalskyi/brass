@@ -40,7 +40,7 @@ MAX_LINES_PER_EVIDENCE = 220
 MAX_TEXT_CHARS_PER_EVIDENCE = 12000
 MAX_TOKENS = 60
 
-_PREFIX_RE = re.compile(r"^(py|python|pas|pascal|text|generic):(.*)$", re.IGNORECASE)
+_PREFIX_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):(.*)$")
 _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 _STOPWORDS = {
     "the",
@@ -206,9 +206,19 @@ class AdapterExtraction:
 
 
 class LanguageAdapter(ABC):
+    """Language-agnostic adapter contract.
+
+    Concrete adapters declare their own aliases, target prefixes and file
+    extensions; the base class itself has no language-specific knowledge.
+    """
+
     name: str
     version: str
     languages: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
+    prefixes: tuple[str, ...] = ()
+    extensions: tuple[str, ...] = ()
+    fallback: bool = False
 
     @property
     def id(self) -> str:
@@ -223,6 +233,19 @@ class LanguageAdapter(ABC):
     def parser_versions(self) -> dict[str, str]:
         """Parser/grammar package versions recorded in provenance."""
         return {}
+
+    def supported_aliases(self) -> set[str]:
+        names = {self.name, *self.aliases, *self.languages}
+        return {name.lower() for name in names if name}
+
+    def supports_prefix(self, prefix: str | None) -> bool:
+        return prefix is None or prefix.lower() in self.prefixes
+
+    def detect_language(self, path: str | Path) -> str | None:
+        suffix = Path(str(path)).suffix.lower()
+        if suffix in self.extensions and self.languages:
+            return self.languages[0]
+        return None
 
     @abstractmethod
     def resolve_target(self, request: TargetRequest) -> TargetMatch | None: ...
@@ -370,39 +393,6 @@ def word_present(text: str, word: str) -> bool:
     if not word:
         return False
     return re.search(rf"\b{re.escape(word)}\b", text) is not None
-
-
-def language_from_suffix(path: str | Path) -> str:
-    suffix = Path(str(path)).suffix.lower()
-    mapping = {
-        ".py": "python",
-        ".pyi": "python",
-        ".pas": "pascal",
-        ".pp": "pascal",
-        ".lpr": "pascal",
-        ".dpr": "pascal",
-        ".lpi": "pascal",
-        ".cs": "csharp",
-        ".go": "go",
-        ".rs": "rust",
-        ".ts": "typescript",
-        ".tsx": "typescript",
-        ".js": "javascript",
-        ".jsx": "javascript",
-        ".mjs": "javascript",
-        ".vue": "vue",
-        ".php": "php",
-        ".dart": "dart",
-        ".kt": "kotlin",
-        ".kts": "kotlin",
-        ".sh": "bash",
-        ".bash": "bash",
-        ".html": "html",
-        ".htm": "html",
-        ".css": "css",
-        ".scss": "css",
-    }
-    return mapping.get(suffix, "unknown")
 
 
 def file_line_count(path: Path) -> int:

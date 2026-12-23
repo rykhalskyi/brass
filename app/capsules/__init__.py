@@ -15,6 +15,7 @@ from .adapters.base import (
 )
 from .adapters.pascal import PascalAdapter
 from .adapters.python import PythonAdapter
+from .adapters.registry import AdapterRegistry
 from .adapters.textual import TextualAdapter
 from .artifacts import (
     ArtifactAccessor,
@@ -49,6 +50,7 @@ from .version import (
 __all__ = [
     "AdapterError",
     "AdapterExtraction",
+    "AdapterRegistry",
     "AdapterUnavailable",
     "ArtifactAccessor",
     "Budget",

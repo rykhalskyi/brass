@@ -21,7 +21,13 @@ from app.capsules import (
     parse_capsule,
     read_artifact,
 )
-from app.capsules.adapters.base import normalize_rel_path
+from app.capsules.adapters.base import (
+    AdapterExtraction,
+    LanguageAdapter,
+    TargetMatch,
+    normalize_rel_path,
+)
+from app.capsules.adapters.registry import AdapterRegistry
 from app.capsules.cli import main as cli_main
 from app.capsules.redaction import redact_text
 
@@ -451,6 +457,29 @@ def test_budget_overflow_drops_low_priority_and_never_cuts_target(tmp_path):
     assert tiny.evidence[0].text == target_text
     assert tiny.budget.truncated is True
     assert tiny.budget.omitted
+
+
+def test_adapter_registry_uses_adapter_declarations_only():
+    class DummyAdapter(LanguageAdapter):
+        name = "dummy-scan"
+        version = "0.1.0"
+        languages = ("dummy",)
+        aliases = ("dummy", "dm")
+        prefixes = ("dm",)
+        extensions = (".dm",)
+
+        def resolve_target(self, request):
+            return None
+
+        def extract(self, request, match: TargetMatch) -> AdapterExtraction:
+            return AdapterExtraction()
+
+    registry = AdapterRegistry([DummyAdapter(), TextualAdapter()])
+    assert registry.get_alias("dm").name == "dummy-scan"
+    assert registry.adapter_for_prefix("dm").name == "dummy-scan"
+    assert registry.detect_language("src/example.dm") == "dummy"
+    assert registry.adapter_for_path("src/example.cs").name == "textual-scan"
+    assert registry.fallback.name == "textual-scan"
 
 
 def test_redaction_preserves_normal_code_expressions():

@@ -13,15 +13,17 @@ from .base import (
     TargetRequest,
     TestCandidate,
 )
+from .registry import AdapterRegistry
 
 __all__ = [
     "AdapterError",
     "AdapterExtraction",
+    "AdapterRegistry",
     "AdapterUnavailable",
     "EvidenceCandidate",
     "LanguageAdapter",
     "RelationCandidate",
-    "TargetRequest",
     "TargetMatch",
+    "TargetRequest",
     "TestCandidate",
 ]

@@ -37,7 +37,6 @@ MAX_DEPTH = 3
 MAX_RELATED_EVIDENCE = 10
 MAX_CALLERS = 10
 MAX_TESTS = 8
-PASCAL_EXTENSIONS = (".pas", ".pp", ".lpr", ".dpr")
 _FPC_STACK_RE = re.compile(
     r"([A-Za-z0-9_./\\-]+\.(?:pas|pp|lpr|dpr))\((\d+)(?:,\d+)?\)", re.IGNORECASE
 )
@@ -92,6 +91,9 @@ class PascalAdapter(LanguageAdapter):
     name = PASCAL_ADAPTER_NAME
     version = PASCAL_ADAPTER_VERSION
     languages = ("pascal",)
+    aliases = ("pascal", "pas", "pas-tree-sitter", "tree-sitter-pascal")
+    prefixes = ("pas", "pascal")
+    extensions = (".pas", ".pp", ".lpr", ".dpr")
 
     def __init__(self) -> None:
         self._cache_root: Path | None = None
@@ -138,7 +140,7 @@ class PascalAdapter(LanguageAdapter):
         self._defs = []
         self._files = {}
         parser = self._parser()
-        files = iter_repo_files(root, extensions=PASCAL_EXTENSIONS)
+        files = iter_repo_files(root, extensions=self.extensions)
         for path in files:
             source = read_source_bytes(path)
             if source is None:
@@ -343,13 +345,13 @@ class PascalAdapter(LanguageAdapter):
 
     def _resolve_explicit(self, request: TargetRequest, raw: str) -> TargetMatch | None:
         prefix, value = split_target_prefix(raw)
-        if prefix not in (None, "pas", "pascal"):
+        if not self.supports_prefix(prefix):
             return None
         file_part, symbol = split_file_symbol(value)
         file_candidate = resolve_repo_path(request.repo_root, file_part)
         if file_candidate is not None:
             rel = normalize_rel_path(file_candidate.relative_to(request.repo_root.resolve()))
-            if not rel.lower().endswith(PASCAL_EXTENSIONS):
+            if Path(rel).suffix.lower() not in self.extensions:
                 return None
             if symbol:
                 matches = [

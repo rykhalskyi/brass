@@ -17,7 +17,6 @@ from .base import (
     clamp_span,
     extract_tokens,
     iter_repo_files,
-    language_from_suffix,
     normalize_rel_path,
     numbered_lines,
     read_source_text,
@@ -30,37 +29,33 @@ from .base import (
 PRODUCER = "textual"
 CONFIDENCE = "textual"
 MAX_FILES_SCORED = 300
-_TEXTUAL_PREFIXES = {
-    None,
-    "text",
-    "generic",
-    "py",
-    "python",
-    "pas",
-    "pascal",
-    "cs",
-    "csharp",
-    "go",
-    "rust",
-    "rs",
-    "ts",
-    "tsx",
-    "typescript",
-    "js",
-    "jsx",
-    "javascript",
-    "php",
-    "vue",
-    "dart",
-    "kotlin",
-    "kt",
-    "bash",
-    "sh",
-    "html",
-    "css",
-    "java",
-    "c",
-    "cpp",
+_SUFFIX_LANGUAGES = {
+    ".py": "python",
+    ".pyi": "python",
+    ".pas": "pascal",
+    ".pp": "pascal",
+    ".lpr": "pascal",
+    ".dpr": "pascal",
+    ".lpi": "pascal",
+    ".cs": "csharp",
+    ".go": "go",
+    ".rs": "rust",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".vue": "vue",
+    ".php": "php",
+    ".dart": "dart",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".html": "html",
+    ".htm": "html",
+    ".css": "css",
+    ".scss": "css",
 }
 _GENERIC_TRACE_PATTERNS = (
     re.compile(r'File "([^"]+)", line (\d+)'),
@@ -82,10 +77,18 @@ class TextualAdapter(LanguageAdapter):
     name = TEXTUAL_ADAPTER_NAME
     version = TEXTUAL_ADAPTER_VERSION
     languages = ("text",)
+    aliases = ("textual", "text", "textual-scan", "fallback")
+    fallback = True
 
     def __init__(self) -> None:
         self._cache_root: Path | None = None
         self._files: list[_TextFile] = []
+
+    def supports_prefix(self, prefix: str | None) -> bool:
+        return True
+
+    def detect_language(self, path: str | Path) -> str | None:
+        return _SUFFIX_LANGUAGES.get(Path(str(path)).suffix.lower())
 
     def parser_versions(self) -> dict[str, str]:
         return {"textual-scan": "stdlib"}
@@ -124,7 +127,7 @@ class TextualAdapter(LanguageAdapter):
 
     def _resolve_explicit(self, request: TargetRequest, raw: str) -> TargetMatch | None:
         prefix, value = split_target_prefix(raw)
-        if prefix not in _TEXTUAL_PREFIXES:
+        if not self.supports_prefix(prefix):
             return None
         file_part, symbol = split_file_symbol(value)
         path = resolve_repo_path(request.repo_root, file_part)
@@ -136,7 +139,7 @@ class TextualAdapter(LanguageAdapter):
             line_list = content.splitlines()
             if not line_list:
                 return None
-            language = language_from_suffix(rel)
+            language = self.detect_language(rel) or "unknown"
             start, end = 1, min(len(line_list), 120)
             if symbol:
                 matched_line: int | None = None
@@ -185,7 +188,7 @@ class TextualAdapter(LanguageAdapter):
         score, item, matched_line = scored[0]
         span = clamp_span(matched_line - 10, matched_line + 10, total_lines=len(item.lines))
         return TargetMatch(
-            language=language_from_suffix(item.file),
+            language=self.detect_language(item.file) or "unknown",
             kind="symbol",
             file=item.file,
             span=span,
@@ -232,7 +235,7 @@ class TextualAdapter(LanguageAdapter):
             span = clamp_span(line - 10, line + 10, total_lines=len(lines))
             stem = Path(rel).stem
             return TargetMatch(
-                language=language_from_suffix(rel),
+                language=self.detect_language(rel) or "unknown",
                 kind="file",
                 file=rel,
                 span=span,
@@ -287,7 +290,7 @@ class TextualAdapter(LanguageAdapter):
             for score, item in scored_files[:5]
         ]
         return TargetMatch(
-            language=language_from_suffix(best.file),
+            language=self.detect_language(best.file) or "unknown",
             kind="file",
             file=best.file,
             span=span,

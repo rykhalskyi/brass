@@ -148,7 +148,9 @@ over the current repo-exploration flow.
 - Extend Tree-sitter/language query support behind the `LanguageAdapter`
   interface beyond Python and Free Pascal for the next target languages
   (TypeScript/JS/Angular/Vue, Go, Rust, C#/.NET, PHP, Dart, Kotlin, Bash, etc.;
-  see the spec's ready-analyzers table).
+  see the spec's ready-analyzers table). New adapters declare their own aliases,
+  prefixes and extensions; `adapters/base.py` stays language-agnostic and
+  `AdapterRegistry` owns detection/alias dispatch.
 - Add optional LSP tier for semantic references/call hierarchy where servers are
   available (e.g. `pasls`, `gopls`, `pyright`, `rust-analyzer`, Roslyn, Dart
   analysis server); record `confidence: semantic`.

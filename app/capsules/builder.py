@@ -16,16 +16,13 @@ from .adapters.base import (
     LanguageAdapter,
     TargetMatch,
     TargetRequest,
-    language_from_suffix,
     numbered_lines,
     read_lines,
     resolve_repo_path,
     split_file_symbol,
     split_target_prefix,
 )
-from .adapters.pascal import PascalAdapter
-from .adapters.python import PythonAdapter
-from .adapters.textual import TextualAdapter
+from .adapters.registry import AdapterRegistry
 from .artifacts import compute_capsule_id, write_artifact
 from .redaction import redact_text
 from .schema import (
@@ -44,24 +41,7 @@ from .version import BUILDER_NAME, BUILDER_VERSION, SCHEMA_VERSION
 MAX_PROBLEM_CHARS = 2000
 MAX_QUESTION_CHARS = 1000
 
-_TRACE_EXT_RE = re.compile(
-    r"[A-Za-z0-9_./\\-]+\.(pyi?|pas|pp|lpr|dpr|cs|go|rs|tsx?|jsx?|mjs|vue|php|dart|kts?|sh|bash|html?|css|scss)\b",
-    re.IGNORECASE,
-)
-
-ADAPTER_ALIASES = {
-    "python": "python",
-    "python-ast": "python",
-    "py": "python",
-    "pascal": "pascal",
-    "pas": "pascal",
-    "pas-tree-sitter": "pascal",
-    "tree-sitter-pascal": "pascal",
-    "textual": "textual",
-    "text": "textual",
-    "textual-scan": "textual",
-    "fallback": "textual",
-}
+_TRACE_PATH_RE = re.compile(r"[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+")
 
 
 class CapsuleBuildError(RuntimeError):
@@ -95,15 +75,9 @@ class BuildRequest:
     repo_commit: str | None = None
 
 
-def _default_adapters() -> dict[str, LanguageAdapter]:
-    return {
-        "python": PythonAdapter(),
-        "pascal": PascalAdapter(),
-        "textual": TextualAdapter(),
-    }
-
-
-def _parse_adapters(raw: str, adapters: dict[str, LanguageAdapter]) -> list[LanguageAdapter] | None:
+def _parse_adapters(
+    raw: str, registry: AdapterRegistry
+) -> list[LanguageAdapter] | None:
     value = (raw or "auto").strip().lower()
     if value in ("", "auto"):
         return None
@@ -113,14 +87,14 @@ def _parse_adapters(raw: str, adapters: dict[str, LanguageAdapter]) -> list[Lang
     selected: list[LanguageAdapter] = []
     seen: set[str] = set()
     for name in names:
-        key = ADAPTER_ALIASES.get(name)
-        if key is None:
-            known = ", ".join(sorted(set(ADAPTER_ALIASES))) + ", auto"
+        adapter = registry.get_alias(name)
+        if adapter is None:
+            known = ", ".join(registry.known_aliases()) + ", auto"
             raise CapsuleBuildError(f"unknown adapter {name!r} (known: {known})")
-        if key in seen:
+        if adapter.name in seen:
             continue
-        seen.add(key)
-        selected.append(adapters[key])
+        seen.add(adapter.name)
+        selected.append(adapter)
     return selected
 
 
@@ -164,37 +138,32 @@ def _redact_any(value: Any) -> Any:
     return value
 
 
-def _preferred_adapter_keys(request: TargetRequest) -> set[str] | None:
+def _preferred_adapter_names(
+    request: TargetRequest, registry: AdapterRegistry
+) -> set[str] | None:
+    fallback = registry.fallback
     if request.explicit_target:
         prefix, value = split_target_prefix(request.explicit_target)
-        if prefix in ("py", "python"):
-            return {"python"}
-        if prefix in ("pas", "pascal"):
-            return {"pascal"}
-        if prefix in ("text", "generic"):
-            return {"textual"}
         if prefix is not None:
-            return {"textual"}
+            adapter = registry.adapter_for_prefix(prefix)
+            if adapter is not None:
+                return {adapter.name}
+            if fallback is not None:
+                return {fallback.name}
+            return None
         file_part, _ = split_file_symbol(value)
-        language = language_from_suffix(file_part)
-        if language == "python":
-            return {"python"}
-        if language == "pascal":
-            return {"pascal"}
-        if language != "unknown":
-            return {"textual"}
+        adapter = registry.adapter_for_path(file_part)
+        if adapter is not None:
+            return {adapter.name}
+        return None
     if request.target_mode == "stack_trace":
-        keys: set[str] = set()
-        for match in _TRACE_EXT_RE.finditer(request.hints_text):
-            language = language_from_suffix(match.group(0))
-            if language == "python":
-                keys.add("python")
-            elif language == "pascal":
-                keys.add("pascal")
-            elif language != "unknown":
-                keys.add("textual")
-        if keys:
-            return keys
+        names: set[str] = set()
+        for match in _TRACE_PATH_RE.finditer(request.hints_text):
+            adapter = registry.adapter_for_path(match.group(0))
+            if adapter is not None:
+                names.add(adapter.name)
+        if names:
+            return names
     return None
 
 
@@ -215,20 +184,17 @@ def _match_score(match: TargetMatch, request: TargetRequest) -> int:
 
 def _resolve_match(
     adapters: list[LanguageAdapter] | None,
-    all_adapters: dict[str, LanguageAdapter],
+    registry: AdapterRegistry,
     request: TargetRequest,
 ) -> tuple[LanguageAdapter, TargetMatch]:
-    preferred = _preferred_adapter_keys(request) if adapters is None else None
+    preferred = _preferred_adapter_names(request, registry) if adapters is None else None
     if adapters is None:
-        syntactic: list[tuple[str, LanguageAdapter]] = [
-            ("python", all_adapters["python"]),
-            ("pascal", all_adapters["pascal"]),
-        ]
+        syntactic: list[LanguageAdapter] = registry.syntactic_adapters()
         if preferred is not None:
-            syntactic = [(key, adapter) for key, adapter in syntactic if key in preferred]
+            syntactic = [adapter for adapter in syntactic if adapter.name in preferred]
         candidates: list[tuple[int, int, LanguageAdapter, TargetMatch]] = []
         any_preferred_available = False
-        for index, (_key, adapter) in enumerate(syntactic):
+        for index, adapter in enumerate(syntactic):
             if not adapter.available():
                 continue
             any_preferred_available = True
@@ -242,18 +208,21 @@ def _resolve_match(
             candidates.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
             _, _, adapter, match = candidates[0]
             return adapter, match
+        fallback = registry.fallback
         if (
             preferred is not None
-            and "textual" not in preferred
+            and fallback is not None
+            and fallback.name not in preferred
             and any_preferred_available
         ):
             raise CapsuleBuildError(
                 "could not resolve a target using the language implied by the target/trace"
             )
-        textual = all_adapters["textual"]
-        match = textual.resolve_target(request)
+        if fallback is None:
+            raise CapsuleBuildError("no fallback adapter is configured")
+        match = fallback.resolve_target(request)
         if match is not None:
-            return textual, match
+            return fallback, match
         raise CapsuleBuildError(
             "could not resolve a target from the repository and task hints"
         )
@@ -330,8 +299,8 @@ def build_capsule(request: BuildRequest) -> Capsule:
     if request.caller_depth < 0 or request.caller_depth > 3:
         raise CapsuleBuildError("caller_depth must be between 0 and 3")
 
-    all_adapters = _default_adapters()
-    selected_adapters = _parse_adapters(request.adapters, all_adapters)
+    registry = AdapterRegistry()
+    selected_adapters = _parse_adapters(request.adapters, registry)
     target_request = TargetRequest(
         repo_root=repo_root,
         explicit_target=request.explicit_target,
@@ -346,7 +315,7 @@ def build_capsule(request: BuildRequest) -> Capsule:
         include_tests=request.include_tests,
         include_contracts=request.include_contracts,
     )
-    adapter, match = _resolve_match(selected_adapters, all_adapters, target_request)
+    adapter, match = _resolve_match(selected_adapters, registry, target_request)
     extraction: AdapterExtraction = adapter.extract(target_request, match)
 
     evidence_candidates: list[EvidenceCandidate] = list(extraction.evidence)

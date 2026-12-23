@@ -66,6 +66,9 @@ class PythonAdapter(LanguageAdapter):
     name = PYTHON_ADAPTER_NAME
     version = PYTHON_ADAPTER_VERSION
     languages = ("python",)
+    aliases = ("python", "python-ast", "py")
+    prefixes = ("py", "python")
+    extensions = (".py", ".pyi")
 
     def __init__(self) -> None:
         self._cache_root: Path | None = None
@@ -83,7 +86,7 @@ class PythonAdapter(LanguageAdapter):
         self._cache_root = root
         self._defs = []
         self._files = {}
-        files = iter_repo_files(root, extensions=(".py", ".pyi"))
+        files = iter_repo_files(root, extensions=self.extensions)
         for path in files:
             source = read_source_text(path)
             if source is None:
@@ -158,7 +161,7 @@ class PythonAdapter(LanguageAdapter):
 
     def _resolve_explicit(self, request: TargetRequest, raw: str) -> TargetMatch | None:
         prefix, value = split_target_prefix(raw)
-        if prefix not in (None, "py", "python"):
+        if not self.supports_prefix(prefix):
             return None
         file_part, symbol = split_file_symbol(value)
         file_candidate = resolve_repo_path(request.repo_root, file_part)
@@ -179,7 +182,7 @@ class PythonAdapter(LanguageAdapter):
                     return None
                 chosen = sorted(matches, key=lambda item: (item.start, item.qualname))[0]
                 return self._match_from_def(chosen, score=100)
-            if not rel.endswith((".py", ".pyi")):
+            if Path(rel).suffix.lower() not in self.extensions:
                 return None
             indexed = self._files.get(rel)
             lines = indexed.lines if indexed is not None else read_lines(file_candidate)
