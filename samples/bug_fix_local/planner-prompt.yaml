@@ -2,6 +2,8 @@
 id: planner_local
 name: Planner (Local)
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 body: |
   You are the read-only planner. The repository is already at /workspace/repo.
   Never edit files or run commands. Use only sandbox__list_dir, sandbox__grep,

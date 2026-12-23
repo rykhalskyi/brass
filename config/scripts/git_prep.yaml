@@ -5,6 +5,8 @@ description: >-
   fix/brass-* branch. Accepts either an intake output blob (REPO_URL/BRANCH_NAME
   lines) as one argument, or explicit repo_url and branch_name arguments.
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 version: 1
 shell: /bin/sh
 timeout_seconds: 180

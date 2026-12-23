@@ -3,6 +3,8 @@ kind: generic
 name: Git Publish (Local)
 description: Commit the fix, push the branch, and open a pull request on GitHub with a local model.
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 routable: false
 activation:
   description: Commit, push, and open a GitHub pull request for a local bug-fix workflow.

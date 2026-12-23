@@ -66,9 +66,10 @@
   .grid{display:grid;gap:16px}
   .grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .grid.four{grid-template-columns:repeat(4,minmax(0,1fr))}
   .grid.five{grid-template-columns:repeat(5,minmax(0,1fr))}
   @media (max-width:900px){
-    .grid.two,.grid.three,.grid.five{grid-template-columns:1fr}
+    .grid.two,.grid.three,.grid.four,.grid.five{grid-template-columns:1fr}
     .slide{justify-content:flex-start;overflow:auto}
   }
 
@@ -201,126 +202,123 @@
     <!-- 2 — Problem -->
     <section class="slide">
       <span class="eyebrow">Why it exists</span>
-      <h2>The problem: a pile of parts</h2>
-      <p class="lead">Local AI infrastructure works — until you add the second use case.</p>
+      <h2>Powerful infrastructure, no unified flow</h2>
+      <p class="lead">The pieces already worked — but using them together meant wiring everything into one agent/client.</p>
       <div class="grid five">
-        <div class="card"><span class="tag">01</span><h3>Fragmented modules</h3><p>LLMs, embeddings, RAG, tools, prompts and skills are configured and wired separately.</p></div>
-        <div class="card"><span class="tag">02</span><h3>Glue per project</h3><p>Every new use case adds new code and config drift.</p></div>
-        <div class="card"><span class="tag">03</span><h3>One model for all</h3><p>A general model is asked to do everything, with no routing to specialists.</p></div>
-        <div class="card"><span class="tag">04</span><h3>Scattered knowledge</h3><p>Domains and branches have no consistent path to collect, manage or transform knowledge.</p></div>
-        <div class="card"><span class="tag">05</span><h3>No front door</h3><p>Clients depend on internals, and changes are guesswork without traces.</p></div>
+        <div class="card"><span class="tag">01</span><h3>The pieces existed</h3><p>Local LLMs, MCP servers, RAG, prompts and tracing were already in place.</p></div>
+        <div class="card"><span class="tag">02</span><h3>Wired into one client</h3><p>To access features, MCPs and tools were plugged directly into a single agent workflow (e.g. OpenCode).</p></div>
+        <div class="card"><span class="tag">03</span><h3>No shared front door</h3><p>The same infrastructure wasn’t exposed as one system through Open WebUI or an OpenAI-compatible API.</p></div>
+        <div class="card"><span class="tag">04</span><h3>Manual assembly</h3><p>Each workflow had to hand-wire the model, tools, prompt and knowledge to use.</p></div>
+        <div class="card"><span class="tag">05</span><h3>No orchestration layer</h3><p>Nothing in the middle could route a request to the right specialist and own the integration.</p></div>
       </div>
       <aside class="notes">
-        <p>Concrete homelab picture: llama.cpp here, an embedding server there, a RAG index, tools, prompts copy-pasted into configs. It works until the second use case — then every case re-does the wiring and the front door leaks internals.</p>
-        <p>Brass is the integration and control layer, not another model.</p>
+        <p>The building blocks were already running: local models, MCP servers, RAG, prompts, tracing. The practical way to use them was to wire MCPs into one agent/client (for example OpenCode) so that agent could access everything. It worked, but the capability lived inside that one setup.</p>
+        <p>Brass Section turns this into one coordinated flow: the same infrastructure, united behind Open WebUI and an OpenAI-compatible API, with routing/orchestration in the middle. Brass is the integration and control layer, not another model.</p>
       </aside>
     </section>
 
-    <!-- 3 — Idea + principle -->
+    <!-- 3 — What changes with Brass -->
     <section class="slide">
-      <span class="eyebrow">The idea</span>
-      <h2>From pile to system</h2>
-      <div class="grid two" style="align-items:start">
-        <ul class="bullets">
-          <li>One system that <strong>integrates</strong> those modules instead of replacing them.</li>
-          <li><strong>Centralized entry points:</strong> an OpenAI-compatible API plus Open WebUI.</li>
-          <li><strong>Specialist agents</strong> bound to the right prompt, model, tools and knowledge.</li>
-          <li><strong>Per-domain knowledge</strong> that can be collected, managed and transformed.</li>
-          <li><strong>Observable and reproducible</strong> by default.</li>
-        </ul>
-        <div class="principle">
-          <p class="quote">“Capabilities stay decentralized and composable; orchestration, identity, and configuration stay centralized.”</p>
-          <span class="tagline">Specialize the work, centralize the wiring.</span>
-        </div>
+      <span class="eyebrow">What Brass does</span>
+      <h2>What changes with Brass</h2>
+      <p class="lead">Brass adds the missing orchestration layer — the same infrastructure becomes one coordinated flow.</p>
+      <div class="grid four">
+        <div class="card"><span class="tag">01</span><h3>One front door</h3><p>OpenAI-compatible API and Open WebUI integration, in streaming or API mode. A dedicated chat UI can come later.</p></div>
+        <div class="card"><span class="tag">02</span><h3>Registries, not hard-wiring</h3><p>Agents, workflows, skills, scripts and MCP servers are registered once and reused by id.</p></div>
+        <div class="card"><span class="tag">03</span><h3>One coordinated flow</h3><p>Brass wires models, prompts, tools and knowledge into multi-agent workflows instead of one hand-wired client.</p></div>
+        <div class="card"><span class="tag">04</span><h3>Sandboxes for real work</h3><p>Workflows can run tasks in controlled sandboxes when isolated execution is needed.</p></div>
       </div>
+      <p class="lead" style="margin:18px 0 0"><span class="accent">Specialize the work, centralize the wiring.</span></p>
       <aside class="notes">
-        <p>Name what is centralized (the control plane): orchestration, identity, configuration. That sets up per-request authorization and explains why agents are logical units, not services.</p>
+        <p>Before Brass, the pieces were wired into one agent/client. With Brass, the same infrastructure is exposed behind one front door (Open WebUI / OpenAI-compatible API, streaming or plain API responses).</p>
+        <p>Registries make agents, workflows, skills, scripts and MCP servers reusable building blocks. Brass owns the wiring — routing, identity, configuration — while capabilities stay modular. Sandboxes add a safe execution surface that workflows can use when a task needs to run code or tools in isolation.</p>
       </aside>
     </section>
 
-    <!-- 4 — Architecture -->
-    <section class="slide">
-      <span class="eyebrow">Architecture</span>
-      <h2>At a glance</h2>
-      <div class="mermaid-wrap"><div class="mermaid-target" data-src="m-structural"></div></div>
-      <p class="caption">As-built. Agents are logical units inside one runtime; every resource is registered once and referenced by logical id.</p>
-      <aside class="notes">
-        <p>This is the as-built view from wiki/pages/as-built-architecture.md; the target design is in architecture-diagrams.md.</p>
-        <p>Walk one request path: client → router → graph → agent → LiteLLM, with MCP as the one tool/RAG surface and Langfuse observing it. The server-side pieces are existing infrastructure Brass binds, not replaces.</p>
-      </aside>
-    </section>
-
-    <!-- 5 — Building blocks -->
+    <!-- 4 — Building blocks -->
     <section class="slide">
       <span class="eyebrow">Capabilities</span>
       <h2>Building blocks</h2>
-      <div class="grid two">
+      <div class="grid three">
         <div class="card">
-          <div class="num">A</div><h3>Agents</h3>
-          <p>A YAML card is the source of truth behind one Agent protocol. <code>generic</code> is implemented today; <code>python</code> and <code>container</code> are planned.</p>
-          <span class="ref">D-01, D-04</span>
-        </div>
-        <div class="card">
-          <div class="num">B</div><h3>Workflows</h3>
-          <p>The routable unit. Each card lifts into a single-node workflow view today; multi-agent graphs are additive and deferred.</p>
+          <div class="num">A</div><h3>Workflows</h3>
+          <p>The routable unit. Cards compile to graphs with agent/branch/parallel/approval/transform/script nodes.</p>
           <span class="ref">D-10, D-32</span>
         </div>
         <div class="card">
-          <div class="num">C</div><h3>Registries</h3>
-          <p>Agent, MCP (tools + RAG) and skill registries. Registration, assignment and authorization are separate; authorization is planned.</p>
-          <span class="ref">D-07, D-25, D-26</span>
+          <div class="num">B</div><h3>Agents</h3>
+          <p>YAML cards behind one agent protocol. <code>generic</code> is implemented today; <code>python</code> and <code>container</code> are planned.</p>
+          <span class="ref">D-01, D-04</span>
+        </div>
+        <div class="card">
+          <div class="num">C</div><h3>MCP tools &amp; RAG</h3>
+          <p>MCP servers registered once and referenced by id — one surface for tools and retrieval (RAG via MCP).</p>
+          <span class="ref">D-25</span>
         </div>
         <div class="card">
           <div class="num">D</div><h3>Skills</h3>
           <p>Markdown instruction packs exposed as a compact catalog and loaded on demand.</p>
           <span class="ref">D-26, D-33</span>
         </div>
+        <div class="card">
+          <div class="num">E</div><h3>Scripts</h3>
+          <p>Reusable deterministic script definitions (<code>config/scripts</code>) that workflows can run as script nodes (e.g. git prep/publish).</p>
+          <span class="ref">app/registries/script_registry.py</span>
+        </div>
+        <div class="card">
+          <div class="num">F</div><h3>Sandboxes</h3>
+          <p>Profiled execution environments (local/docker/Kubernetes) for controlled code/tool runs and shared workflow sessions.</p>
+          <span class="ref">config/sandbox.yaml</span>
+        </div>
       </div>
+      <div class="note-strip"><b>In development:</b> <b>Context Capsule</b> — a deterministic, bounded evidence package built per reasoning step (spec/plan; not wired yet).</div>
       <aside class="notes">
-        <p>One line per card: what it is, why it exists, one example. Don’t read the refs aloud — they’re for the curious.</p>
+        <p>One line per card: what it is, why it exists, one example. Don’t read the refs aloud.</p>
+        <p>Newer blocks from code: Scripts are registered script bodies (e.g. git_prep/git_publish) runnable as workflow script nodes. Sandboxes are configured execution profiles/backends used for isolated runs and shared workflow sessions. Context Capsule is the next block in development (spec/plan only) for bounded evidence per reasoning step.</p>
       </aside>
     </section>
 
-    <!-- 6 — Dataflow -->
+    <!-- 5 — Architecture -->
     <section class="slide">
-      <span class="eyebrow">Dataflow</span>
-      <h2>Routing, then one lifecycle</h2>
+      <span class="eyebrow">Architecture</span>
+      <h2>At a glance</h2>
+      <div class="mermaid-wrap"><div class="mermaid-target" data-src="m-structural"></div></div>
+      <p class="caption">As-built. One API front door, one runtime: registered agents/workflows are selected, executed, and observed — the surrounding infrastructure is plugged in, not replaced.</p>
+      <aside class="notes">
+        <p>This is the simplified as-built view (see wiki/pages/as-built-architecture.md for the full diagram).</p>
+        <p>Walk one request path: client → Brass API → router picks an agent or workflow → LangGraph runtime resolves prompt/model/tools/skills and runs it → LiteLLM calls local models, MCP provides tools/RAG, sandbox handles isolated execution when needed, Postgres/Langfuse keep state and traces.</p>
+      </aside>
+    </section>
+
+    <!-- 6 — Routing -->
+    <section class="slide">
+      <span class="eyebrow">Routing</span>
+      <h2>How Brass picks the right workflow</h2>
+      <p class="lead">Each request is routed to a workflow. A routable agent can be selected too — Brass auto-lifts it into a single-node workflow.</p>
       <div class="mermaid-wrap routing"><div class="mermaid-target" data-src="m-routing"></div></div>
-      <div class="lifecycle">
-        <span><b>Route</b> pick agent</span>
-        <span><b>Resolve</b> prompt · tools · skills</span>
-        <span><b>Run</b> LangGraph lifecycle</span>
-        <span><b>Stream</b> OpenAI chunks over SSE</span>
-        <span><b>Trace</b> Langfuse</span>
-      </div>
-      <div class="note-strip"><b>Today:</b> rules → in-memory embedding → fallback. The classifier and pgvector land only when the eval shows misroutes (D-20).</div>
+      <div class="note-strip"><b>Current state (Phase A, evolving):</b> explicit pick → keyword match → embedding nearest match (in memory) → sticky previous → fallback. Classifier and pgvector come later if evals show misroutes (D-20).</div>
       <aside class="notes">
-        <p>This is where the control-plane principle becomes concrete: routing is centralized, capabilities are just cards.</p>
-        <p>Be honest about Phase A: the full ladder is designed, but shipping it is evidence-gated.</p>
+        <p>Two routable targets exist today: workflow cards and routable agents. Routable agents are auto-lifted into agent:&lt;id&gt; workflows, so routing always resolves to a workflow.</p>
+        <p>The algorithm is simple and evidence-gated: check explicit model/id first, then keywords on the latest user turn, then in-memory embedding similarity, then keep the sticky previous choice, otherwise fall back to priority. The router is under construction; stronger classifier/pgvector routing is deferred.</p>
       </aside>
     </section>
 
-    <!-- 7 — Knowledge & tools -->
+    <!-- 7 — Registries -->
     <section class="slide">
-      <span class="eyebrow">Knowledge &amp; tools</span>
-      <h2>Registered once, used on demand</h2>
-      <div class="grid two">
-        <div class="card">
-          <span class="tag">Tools + retrieval</span>
-          <h3>MCP is the one vocabulary</h3>
-          <p>Tools and RAG are both MCP servers exposing search/fetch tools; agents reference them by id. One registry, one client surface.</p>
-          <span class="ref">D-25</span>
-        </div>
-        <div class="card">
-          <span class="tag">Skills</span>
-          <h3>Progressive disclosure</h3>
-          <p>A compact catalog (id + description) lives in the prompt; the body loads on demand through a local tool.</p>
-          <span class="ref">D-33 · built for a 4K window</span>
-        </div>
+      <span class="eyebrow">Registries</span>
+      <h2>Registered once, wired by id</h2>
+      <p class="lead">Registries are the control surface: define a capability once, validate it, then reference it by id from agents and workflows.</p>
+      <div class="grid five">
+        <div class="card"><span class="tag">Agents</span><h3>Agent registry</h3><p>Agent cards define identity, prompt/model, allowed tools &amp; skills, and routing rules.</p></div>
+        <div class="card"><span class="tag">Workflows</span><h3>Workflow registry</h3><p>Workflow cards define routable graphs: agent, script, branch, parallel, approval, transform nodes.</p></div>
+        <div class="card"><span class="tag">Tools + RAG</span><h3>MCP registry</h3><p>MCP servers expose tools and retrieval behind one interface. Referenced by id, not hard-wired.</p></div>
+        <div class="card"><span class="tag">Skills</span><h3>Skill registry</h3><p>Markdown instruction packs with metadata. Agents see a catalog and load a skill body on demand.</p></div>
+        <div class="card"><span class="tag">Scripts</span><h3>Script registry</h3><p>Reusable deterministic shell scripts for workflow steps (e.g. git prep/publish).</p></div>
       </div>
-      <p class="caption">This is the homelab constraint turning into architecture: small always-on cost, full detail only when needed.</p>
+      <div class="note-strip"><b>Benefit:</b> compose capabilities without rewiring code — register once, reference by id, swap or extend with config. Registration, assignment and authorization stay separate.</div>
       <aside class="notes">
-        <p>Explain why progressive disclosure exists: the local model has a 4K context window. Eagerly injecting every skill body would blow it. This is a feature born from the constraint.</p>
+        <p>Each registry is a small source of truth (YAML/config): agents, workflows, MCP servers, skills, scripts. The runtime resolves them by id instead of hard-coding integrations.</p>
+        <p>The benefit is control and composability: add a new agent/workflow/tool/skill/script by config, reuse it across flows, and keep permissions separate from registration and assignment.</p>
       </aside>
     </section>
 
@@ -348,48 +346,59 @@
       </aside>
     </section>
 
-    <!-- 9 — Demo -->
+    <!-- 9 — Admin API & brassctl -->
     <section class="slide">
-      <span class="eyebrow">Demo</span>
-      <h2>From request to trace</h2>
+      <span class="eyebrow">Admin &amp; CLI</span>
+      <h2>Configure Brass from the command line</h2>
+      <p class="lead">The Admin API is the control plane; <code>brassctl</code> is a thin CLI on top of it.</p>
       <div class="grid two">
         <div class="card">
-          <span class="tag">Demo 1 · anchor · low risk</span>
-          <h3>Specialist agent with RAG + skills</h3>
-          <p>Ask in Open WebUI → router picks the domain agent → it loads its skill → retrieves over MCP → answers from the retrieved text → open the trace.</p>
-          <span class="ref">success: right agent · retrieval/tool spans · one trace</span>
+          <span class="tag">Admin API</span>
+          <h3>One authoritative write path</h3>
+          <p>Read and manage Brass configuration over the API: agents, workflows, MCP, skills, scripts, prompts, model aliases and settings.</p>
+          <span class="ref">/api/* · authn/authz</span>
         </div>
         <div class="card">
-          <span class="tag">Demo 2 · stretch · preview</span>
-          <h3>Multi-agent code / review / fix</h3>
-          <p>A tiny bounded task through code → review → fix nodes. Multi-agent is deferred (D&#8209;32), so this is a preview, not shipped behavior.</p>
-          <span class="ref">fallback: live → pre-computed → recorded trace</span>
+          <span class="tag">brassctl</span>
+          <h3>CLI for day-to-day ops</h3>
+          <p>Inspect and change config from the terminal. Supports <code>validate</code>, <code>apply</code>, <code>list</code>, <code>get</code>, <code>enable</code>/<code>disable</code>, plus offline validation.</p>
+          <span class="ref">thin client over Admin API</span>
         </div>
       </div>
-      <div class="note-strip"><b>If the local model stalls:</b> switch to the recorded trace and narrate the graph. The trace is the proof, not the live latency.</div>
+      <div class="card" style="margin-top:16px">
+        <span class="tag">Example</span>
+        <pre style="margin:10px 0 0;font-family:var(--mono);font-size:13px;line-height:1.7;color:#d7deea;white-space:pre-wrap">$ brassctl agents list
+ID                   ENABLED  VERSION  NAME
+general_assistant    true     3        General Assistant
+infrastructure       true     2        Infrastructure Expert</pre>
+      </div>
       <aside class="notes">
-        <p>Pre-seed 3–5 questions, warm the index, keep the domain narrow. For Demo 2, tiny deterministic task, low temperature, capped iterations, recorded fallback ready.</p>
+        <p>Brass is configured through an Admin API (the authoritative read/write path). brassctl is the command-line client over that API, so you can manage the platform without editing files by hand.</p>
+        <p>It covers the main registries and config (agents, workflows, MCP, skills, scripts, prompts, model aliases, sandbox/routing/security settings) and also supports offline validate for CI/pre-commit.</p>
       </aside>
     </section>
 
-    <!-- 10 — Status / roadmap / lessons -->
+    <!-- 10 — Demo -->
     <section class="slide">
-      <span class="eyebrow">Status &amp; lessons</span>
-      <h2>Complexity is earned, not assumed</h2>
-      <div class="timeline">
-        <div class="tl done"><div class="st">Shipped</div><div class="nm">Phase 1</div><div class="dd">Walking skeleton · routing · SSE · tracing</div></div>
-        <div class="tl done"><div class="st">Shipped</div><div class="nm">3-A</div><div class="dd">Routing foundations</div></div>
-        <div class="tl current"><div class="st">Current</div><div class="nm">Phase 4</div><div class="dd">Knowledge &amp; tools</div></div>
-        <div class="tl"><div class="st">Deferred</div><div class="nm">Hardening</div><div class="dd">Classifier · pgvector · hysteresis</div></div>
-        <div class="tl"><div class="st">Deferred</div><div class="nm">Multi-agent</div><div class="dd">After tools exist</div></div>
+      <span class="eyebrow">Demo</span>
+      <h2>Two short demos</h2>
+      <div class="grid two">
+        <div class="card">
+          <span class="tag">Demo 1 · local 3B</span>
+          <h3>RAG + skills</h3>
+          <p>A question answered by a local 3B model using a registered skill and RAG retrieval over MCP.</p>
+          <span class="ref">Shows: routing · skill load · retrieval · answer</span>
+        </div>
+        <div class="card">
+          <span class="tag">Demo 2 · 3rd-party LLM</span>
+          <h3>Code-fix workflow</h3>
+          <p>A code-fix task executed as a workflow, using a 3rd-party LLM provider for the heavier reasoning.</p>
+          <span class="ref">Shows: workflow execution · tools/sandbox · result</span>
+        </div>
       </div>
-      <ul class="bullets">
-        <li><strong>Superseded decisions</strong> show scope being corrected by evidence, not defended (D-03→D-20, D-11→D-21, D-15→D-22).</li>
-        <li><strong>Eval gates</strong> block complexity that the current evidence doesn’t justify (D-20, D-22, D-30, D-32).</li>
-        <li><strong>One write path</strong> for agents and resources keeps the system GitOps-friendly and auditable (D-07, D-28).</li>
-      </ul>
       <aside class="notes">
-        <p>For a peer team, this is the credibility slide. The honest story is: we built the boring core first, and we let evaluations decide when to add the clever parts.</p>
+        <p>Demo 1 runs on local 3B models: routing picks the right agent, the agent loads a skill on demand, and retrieves context via MCP/RAG before answering.</p>
+        <p>Demo 2 runs a code-fix workflow on a 3rd-party LLM provider: show the workflow path, tool/sandbox steps, and the produced fix. Keep a recorded fallback ready.</p>
       </aside>
     </section>
 
@@ -399,14 +408,9 @@
       <span class="eyebrow">Takeaway</span>
       <h2 style="max-width:24ch">Specialists do the work.<br><span class="accent">The platform owns the wiring.</span></h2>
       <p class="lead">Homelab-first, containerized and k8s-ready — portable beyond it. One front door, many specialists, every request traceable.</p>
-      <div class="kbd-row">
-        <span><strong style="color:var(--ink)">Try it</strong> — OpenAI-compatible API + Open WebUI</span>
-        <span><strong style="color:var(--ink)">Extend it</strong> — add an agent card, a skill, an MCP server</span>
-        <span><strong style="color:var(--ink)">Trust it</strong> — prompts, traces and evals in Langfuse</span>
-      </div>
-      <div class="presenter">Questions?</div>
+      <h2 style="margin-top:30px">Questions?</h2>
       <aside class="notes">
-        <p>Close on the principle, then invite the external team to plug in: the cheapest way to evaluate Brass is to register one agent card and one skill and run a request through Open WebUI.</p>
+        <p>Close on the principle, then invite questions.</p>
       </aside>
     </section>
 
@@ -428,33 +432,27 @@
 
   <script type="text/plain" id="m-structural">
 flowchart LR
-    OW["Open WebUI<br/>conversation_id filter"] -->|"OpenAI API · SSE"| API["Brass API"]
-    API --> R["Router<br/>explicit → keyword → embedding<br/>→ sticky → fallback"]
-    R --> REG["Registries<br/>agents · mcp · skills"]
-    R --> G["LangGraph<br/>route → run_agent"]
-    G --> AG["Resolver + Factory<br/>prompt · tools · skills<br/>kind: generic"]
-    G --> CP[("Postgres checkpoints<br/>optional")]
-    AG --> LLM["LiteLLM"]
-    LLM --> CHAT["llama.cpp<br/>chat"]
-    LLM --> EMB["llama.cpp<br/>embeddings"]
-    AG --> MCP["MCP<br/>ragatool · pullini"]
-    AG --> LF["Langfuse"]
+    C["Open WebUI / API client"] -->|OpenAI API · SSE| API["Brass API"]
+    API --> R["Router<br/>selects agent / workflow"]
+    R --> G["LangGraph runtime<br/>resolve + run"]
+    G --> LLM["LiteLLM<br/>local models"]
+    G --> MCP["MCP servers<br/>tools & RAG"]
+    G --> SBX["Sandbox<br/>controlled execution"]
+    G --> OBS["Postgres · Langfuse<br/>state & traces"]
   </script>
 
   <script type="text/plain" id="m-routing">
 flowchart LR
-    M["Message"] --> E{"Explicit agent<br/>via model id?"}
-    E -->|yes| SEL["Use that agent"]
-    E -->|no| K{"Keyword hit on<br/>latest user turn?"}
+    M["User request"] --> E{"Explicit pick<br/>by model / id?"}
+    E -->|yes| SEL["Selected workflow"]
+    E -->|no| K{"Keyword match<br/>latest user turn?"}
     K -->|yes| SEL
-    K -->|no| V{"Embedding nearest card<br/>≥ SIM_THRESHOLD?"}
+    K -->|no| V{"Embedding nearest<br/>match (in memory)?"}
     V -->|yes| SEL
-    V -->|no| S{"Sticky agent<br/>in checkpoint?"}
-    S -->|yes| KEEP["Keep sticky agent"]
-    S -->|no| FB["Priority fallback"]
-    SEL --> RUN["run_agent"]
-    KEEP --> RUN
-    FB --> RUN
+    V -->|no| S{"Sticky previous?"}
+    S -->|yes| SEL
+    S -->|no| FB["Fallback by priority"]
+    FB --> SEL
   </script>
 
   <script src="vendor/mermaid.min.js"></script>

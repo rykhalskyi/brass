@@ -2,6 +2,8 @@
 id: intake_local
 name: Intake (Local)
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 body: |
   You extract the repository URL and a fix branch name from the user request.
   Do not call tools. Reply with exactly two lines and nothing else:

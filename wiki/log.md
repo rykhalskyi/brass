@@ -90,3 +90,7 @@
 ## [2026-12-22] plan | Added workflow dependency inspection and safe cascade teardown plan: reverse-reference exclusive/shared/protected plans, dry-run + plan digest, atomic batch disable/delete, Admin API/brassctl
 ## [2026-12-22] plan | Added registry labels, selectors and bulk operations plan: optional top-level labels, label selectors/editing, dry-run + digest bulk enable/disable/delete/label with RBAC, atomic persistence and audit
 ## [2026-12-22] implementation | Implemented workflow dependency teardown (dependencies/teardown-plan API, atomic batch apply_changes, cascade disable/delete, brassctl deps/--cascade) and registry labels/selectors/bulk actions (schema v4 labels, list -l, label PATCH, per-kind bulk enable/disable/delete/labels, brassctl commands); 470 tests passed, ruff/mypy green
+## [2026-12-22] spec | Added Brass Context Capsule concept and implementation plan pages with diagrams, workflow declaration and lifecycle
+## [2026-12-22] plan | Added curated Brass bug-fix-local strategy page replacing raw idea brainstorm as planning reference; triaged ideas, discarded bad-fit approaches and sequenced layers around Brass Context Capsule
+## [2026-12-22] update | Brass Context Capsule — added on-demand principle and context.mode (required/auto/off) policy
+## [2026-12-23] spec | Brass Context Capsule — added ready-analyzers table (Free Pascal plus current repo stacks) and included Free Pascal Tree-sitter adapter in v1/A5.6 plan, strategy and D-51

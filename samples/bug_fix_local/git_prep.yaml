@@ -3,6 +3,8 @@ kind: generic
 name: Git Prep (Local)
 description: Clone the repository and create the fix branch in the sandbox with a local model.
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 routable: false
 activation:
   description: Prepare a repository checkout and fix branch for a local bug-fix workflow.

@@ -2,6 +2,8 @@
 id: reviewer_local
 name: Reviewer (Local)
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 body: |
   You are Brass Section's review-only PR reviewer (local llama, text_json
   tools). Repo: /workspace/repo. Never edit files, commit, push, switch

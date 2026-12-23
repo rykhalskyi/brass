@@ -15,6 +15,7 @@
 
 ## Specs
 - [specs/admin-control-plane](pages/specs/admin-control-plane.md) — Single plan for the admin/management side — ordered as authn/authz → persistent registry store (prerequisite) → Admin API → brassctl → workflow run cancellation (A5.5) → Web UI, with a two-layer authorization model and API/CLI/UI scope.
+- [specs/brass-context-capsule](pages/specs/brass-context-capsule.md) — Brass Context Capsule — a deterministic, bounded, evidence-backed context package built per workflow step for one agent pass, including concept, diagrams, workflow declaration and lifecycle.
 
 ## Plans
 - [plans/admin-api-read](pages/plans/admin-api-read.md) — Phase 5 / A3 Admin API read slice — viewer-authenticated inspection of agents, workflows, MCP servers, skills, sandbox profiles, registry summaries and status, backed by the persistent store and fail-closed RBAC.
@@ -23,6 +24,8 @@
 - [plans/admin-extended-config-store](pages/plans/admin-extended-config-store.md) — Phase 5 / A2.2 extended config store — PostgreSQL records + validation/seeding/reload for security/approval policy, local prompt definitions, model aliases, routing settings and sandbox global runtime settings.
 - [plans/admin-registry-store](pages/plans/admin-registry-store.md) — Phase 5 / A2.1 core persistent registry store — PostgreSQL records + version history for agents, workflows, MCP servers, skills and sandbox profiles, YAML seeding, validated runtime loading and atomic reload with last-good retention.
 - [plans/approvals-implementation](pages/plans/approvals-implementation.md) — Implementation plan for durable approvals across Brass and homelab — PostgreSQL approval store, graph pause/resume, decision API, Open WebUI inline buttons as primary UX with configurable hosted-page fallback, and cluster rollout wiring.
+- [plans/brass-bugfix-local-strategy](pages/plans/brass-bugfix-local-strategy.md) — Curated implementation strategy for small-model bug fixing in Brass — triage of the raw bug-fix-local ideas, three-layer roadmap around Brass Context Capsule, discarded approaches, and sequencing by phase.
+- [plans/brass-context-capsule](pages/plans/brass-context-capsule.md) — Implementation plan for Brass Context Capsule v1 — deterministic builder, Python and Free Pascal adapters, script-node MVP, bug-fix vertical slice and evidence validation before the A6 Web UI; multi-language adapters and evals follow in Phase 6.
 - [plans/brass-presentation](pages/plans/brass-presentation.md) — Plan for a 30-minute external-team presentation on Brass Section — thesis, slide outline, time budget, two demo storyboards, risks and next steps.
 - [plans/brassctl](pages/plans/brassctl.md) — Phase 5 / A5 brassctl implementation plan — Python console CLI reusing Brass Pydantic models for offline validation and calling the Admin API for authoritative remote operations, with safe credential resolution and CI-friendly output/exit codes.
 - [plans/hybrid-sticky-routing](pages/plans/hybrid-sticky-routing.md) — Phase-split routing plan — Phase A (rules + in-memory embedding nearest-card + simple stickiness) shipped 2026-12-11; Phase B (pgvector, Kev/Laya classifier, drift/hysteresis) moved to the post-Phase-4 deferred track (D-32).

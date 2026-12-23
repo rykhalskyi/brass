@@ -196,7 +196,7 @@ This is the *scope* of operations (the content behind the auth gate):
 - **A5.5 — Workflow run cancellation & active-run control (pre-UI).** Operator
   API + CLI to list active runs, cancel one, or cancel-all in-flight runs with
   sandbox/approval cleanup, audit and streaming-safe termination. *Status:*
-  proposed ([`../plans/workflow-cancellation.md`](../plans/workflow-cancellation.md)).
+  implemented ([`../plans/workflow-cancellation.md`](../plans/workflow-cancellation.md)).
   *Acceptance:* cancelling stops LLM/tool work promptly, deletes the sandbox
   Pod, prevents stale approval resume, is idempotent/audited, and leaves SSE
   OpenAI-compatible.

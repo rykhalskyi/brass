@@ -2,6 +2,8 @@
 id: git_prep_local
 name: Git Prep (Local)
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 body: |
   You are the git prep tool agent. Your steps are:
 

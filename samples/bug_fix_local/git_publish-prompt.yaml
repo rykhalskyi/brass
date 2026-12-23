@@ -2,6 +2,8 @@
 id: git_publish_local
 name: Git Publish (Local)
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 body: |
   You are the publish tool agent. Your steps are:
 

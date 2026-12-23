@@ -4,6 +4,8 @@ kind: workflow
 name: Bug Fix (Local)
 description: Plan, implement, publish, and review a repository fix with a local llama3.2 model and deterministic git script nodes.
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 
 activation:
   description: >-

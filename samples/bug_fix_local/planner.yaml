@@ -4,6 +4,8 @@ kind: generic
 name: Planner (Local)
 description: Inspect the repository and produce a concrete change plan for the local developer agent.
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 routable: false
 activation:
   description: Plan a repository change before the local developer implements it.

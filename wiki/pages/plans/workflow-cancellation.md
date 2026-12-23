@@ -1,13 +1,13 @@
 ---
 created: 2026-12-18
 type: plan
-status: proposed
+status: implemented
 summary: Phase 5 / A5.5 workflow run cancellation and active-run control — operator API/CLI to list, cancel, and cancel-all in-flight runs with sandbox/approval cleanup, audit, and streaming-safe termination before the Web UI.
 ---
 
 # Workflow run cancellation (Phase 5 / A5.5) — implementation plan
 
-Status: proposed 2026-12-18 — pre-UI operational improvement inserted between A5
+Status: implemented (A5.5) — pre-UI operational control ready now between A5
 (`brassctl`) and A6 (Web UI) in
 [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md).
 

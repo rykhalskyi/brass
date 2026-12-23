@@ -2,7 +2,7 @@
 
 For most smooth and clear experience user can use the web UI for brass - Brass Section
 
-The idea of ui - AWS Console. But there's only one service Brass.
+The idea of ui and the reference - AWS Console. But there's only one service Brass now. There's must be possibility to add multiple services.
 
 Site has:
 - header with App name, search, Login options 
@@ -15,8 +15,15 @@ Site has:
 - item view depends on item type and must be designed for each. 
 
 - All elements and styles must by determined in styles and user site wide.
-- Techstack is subject of discussion. FastAPI/Django/Angular/Monolith
+- Techstack Angular that calls brass API.
 
 Questions:
-- How to apply changes? Is it enough just to save to make changes applied or better to have some "Save and Deploy".
-- what if in future I want to have 2 services in the same application ui: Brass and some "Monitor" to see what workflow is running right now and maybe gather some logs. How in this case can app looks like? what architecture is most optimal?
+- How to apply changes? My opinion, just save and apply for each element I want to change.
+- in future I want to have multiple services in the same application ui: 
+    - Brass and some 
+    - "Monitor" to see what workflow is running right now and maybe gather some logs. 
+    - "Chat" to be able chat with brass without open web ui. It gives me possiblilit to implement all elements Brass needs more natively. 
+
+    How in this case can app looks like? what architecture is most optimal?
+
+    I want to use Angular as frontend technology. BrassSection must be deployed on talos cluster too.

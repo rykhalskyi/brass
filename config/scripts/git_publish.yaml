@@ -4,6 +4,8 @@ description: >-
   Commit working-tree changes, push the fix branch, and create or reuse a pull
   request using brass-git-publish (reads /workspace/.brass-branch).
 enabled: true
+labels:
+  brass.io/flow: bug_fix_local
 version: 1
 shell: /bin/sh
 timeout_seconds: 180
