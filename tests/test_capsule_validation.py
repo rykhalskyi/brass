@@ -15,6 +15,7 @@ from app.capsules import (
     build_capsule,
     validate_capsule_output,
 )
+from app.orchestration.expressions import render_value
 from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
 from app.registries.script_registry import ScriptRegistry
 from app.services.sandbox import SandboxConfig
@@ -161,6 +162,8 @@ def test_root_cause_v1_accepts_fenced_json_and_normalizes_paths():
         ("unknown_symbol", "does not exist in the capsule"),
         ("unknown_edit_field", "unknown field"),
         ("find_reserved", "reserved markers"),
+        ("replace_reserved_find_end", "reserved markers"),
+        ("replace_reserved_replace_start", "reserved markers"),
         ("bad_constraints", "constraints entries must be non-empty strings"),
     ],
 )
@@ -216,6 +219,12 @@ def test_root_cause_v1_validator_rejects_invalid_output(case: str, message: str)
     elif case == "find_reserved":
         payload["proposed_edits"][0]["find"] = "FIND_END"
         output = json.dumps(payload)
+    elif case == "replace_reserved_find_end":
+        payload["proposed_edits"][0]["replace"] = "FIND_END"
+        output = json.dumps(payload)
+    elif case == "replace_reserved_replace_start":
+        payload["proposed_edits"][0]["replace"] = "REPLACE_START"
+        output = json.dumps(payload)
     elif case == "bad_constraints":
         payload = _mutate_valid(payload, constraints=[""])
         output = json.dumps(payload)
@@ -232,6 +241,94 @@ def test_validator_rejects_unsupported_contract_and_oversized_handoff():
     payload["proposed_edits"][0]["replace"] = "y" * 1900
     with pytest.raises(CapsuleOutputError, match="handoff exceeds"):
         validate_capsule_output("root_cause_v1", json.dumps(payload), capsule)
+
+
+def test_validator_exact_find_works_with_normal_code_preserved(tmp_path):
+    repo = tmp_path / "normalcode"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "login.py").write_text(
+        "class Login:\n"
+        "    def login(self, password: SecretStr) -> str:\n"
+        "        token = os.environ['X']\n"
+        "        self.password = get_password()\n"
+        "        if secret: do()\n"
+        "        return token\n"
+    )
+    capsule = build_capsule(
+        BuildRequest(
+            repo_root=repo,
+            problem_text="login fails",
+            hints="login token password",
+            explicit_target="py:app/login.py#Login.login",
+            max_tokens=2000,
+        )
+    )
+    evidence_text = capsule.evidence[0].text
+    for expected in (
+        "        token = os.environ['X']",
+        "        self.password = get_password()",
+        "        if secret: do()",
+        "    def login(self, password: SecretStr) -> str:",
+    ):
+        assert expected in evidence_text
+    payload = {
+        "root_cause": "The login helper throws when the token is missing.",
+        "evidence_ids": ["E1"],
+        "proposed_edits": [
+            {
+                "file": "app/login.py",
+                "lines": "3-5",
+                "symbol": "py:app/login.py#Login.login",
+                "find": (
+                    "        token = os.environ['X']\n"
+                    "        self.password = get_password()\n"
+                    "        if secret: do()"
+                ),
+                "replace": (
+                    "        token = os.environ.get('X', '')\n"
+                    "        self.password = get_password() or ''\n"
+                    "        if secret: do()"
+                ),
+            }
+        ],
+        "constraints": [],
+    }
+    structured, handoff = validate_capsule_output(
+        "root_cause_v1", json.dumps(payload), capsule
+    )
+    assert structured["proposed_edits"][0]["file"] == "app/login.py"
+    assert "token = os.environ['X']" in handoff
+
+
+def test_bug_fix_local_sample_renders_readable_task_args():
+    workflow_data = yaml.safe_load((SAMPLES / "bug_fix_local.yaml").read_text())
+    workflow_data.pop("labels", None)
+    card = WorkflowCard.model_validate(workflow_data)
+    nodes = {node.id: node for node in card.nodes}
+    user_content = "Fix validation: validate accepts an empty username."
+    root = {
+        "messages": [
+            {"role": "user", "content": user_content},
+            {"role": "assistant", "content": "old reply"},
+        ]
+    }
+    task_set = render_value(nodes["task"].set, root)
+    assert task_set["problem"] == user_content
+    assert task_set["question"]
+    assert task_set["hints"]
+    root["task"] = task_set
+    args = render_value(nodes["bug_context"].args, root)
+    assert isinstance(args, list)
+    values: dict[str, str] = {}
+    for index, item in enumerate(args):
+        if item.startswith("--") and index + 1 < len(args):
+            values[item] = str(args[index + 1])
+    assert values["--problem"] == user_content
+    assert values["--question"] == task_set["question"]
+    assert values["--hints"] == task_set["hints"]
+    assert not values["--problem"].startswith("[")
+    assert '"role"' not in values["--problem"]
+    assert "$state.messages" not in nodes["bug_context"].args
 
 
 def test_bug_fix_local_sample_wires_capsule_and_hardened_planner_card():
@@ -259,14 +356,17 @@ def test_bug_fix_local_sample_wires_capsule_and_hardened_planner_card():
         assert forbidden not in prompt
 
     nodes = {node.id: node for node in card.nodes}
+    assert nodes["task"].kind == "transform"
     assert nodes["bug_context"].kind == "script"
     assert nodes["bug_context"].ref == "capsule_build"
     assert nodes["plan"].context is not None
     assert nodes["plan"].context.mode == "required"
     assert nodes["plan"].context.capsule == "bug_context"
     assert any(
-        edge.from_ == "git_prep" and edge.to == "bug_context"
-        for edge in card.edges
+        edge.from_ == "git_prep" and edge.to == "task" for edge in card.edges
+    )
+    assert any(
+        edge.from_ == "task" and edge.to == "bug_context" for edge in card.edges
     )
     assert any(
         edge.from_ == "bug_context" and edge.to == "plan"

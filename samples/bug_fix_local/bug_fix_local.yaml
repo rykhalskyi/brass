@@ -46,6 +46,12 @@ nodes:
     args:
       - "$state.intake.output"
     cwd: /workspace
+  - id: task
+    kind: transform
+    set:
+      problem: "$state.messages[0].content"
+      question: "What is the root cause of the reported bug and what is the minimal fix?"
+      hints: "reported bug in repository"
   - id: bug_context
     kind: script
     ref: capsule_build
@@ -59,9 +65,11 @@ nodes:
       - "--output-contract"
       - "root_cause_v1"
       - "--problem"
-      - "$state.messages"
+      - "$state.task.problem"
+      - "--question"
+      - "$state.task.question"
       - "--hints"
-      - "$state.messages"
+      - "$state.task.hints"
       - "--target"
       - "auto"
       - "--adapters"
@@ -97,8 +105,10 @@ edges:
   - from: intake
     to: git_prep
   - from: git_prep
-    to: bug_context
+    to: task
     when: "'BRANCH_NAME:' in $state.git_prep.output"
+  - from: task
+    to: bug_context
   - from: bug_context
     to: plan
     when: "$state.bug_context.status == 'ok'"
@@ -113,5 +123,5 @@ edges:
     when: "'PR_URL:' in $state.git_publish.output"
 
 execution:
-  max_steps: 8
+  max_steps: 9
   timeout_seconds: 3000

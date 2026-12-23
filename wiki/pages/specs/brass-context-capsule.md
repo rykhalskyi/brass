@@ -462,7 +462,11 @@ Defaults and behavior:
   `contracts=0` disable parts).
 - `--adapters` is `auto` or a comma list (`python`, `pascal`, `textual`);
   explicit unknown/unavailable adapters fail closed, while `auto` skips an
-  unavailable optional grammar and downgrades visibly to textual fallback.
+  unavailable optional grammar and downgrades visibly to textual fallback
+  (including prefixed targets and stack traces for the unavailable language).
+  Local dev needs the `brass-capsule` entry point or `app.capsules` importable
+  (`uv sync --extra dev`); the script fallback prepends `BRASS_CAPSULE_HOME`
+  (default `/opt/brass-capsules`) to `PYTHONPATH`.
 - stdout is a compact `CapsuleRef` JSON object (also written into node
   state/output); errors go to stderr and exit non-zero. `--print-capsule` prints
   the full artifact instead. Artifacts can be loaded through the accessor with

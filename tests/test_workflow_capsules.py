@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,9 +19,14 @@ from app.capsules import (
 )
 from app.capsules.artifacts import parse_capsule_ref
 from app.orchestration.graph import build_graph
-from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
+from app.orchestration.workflows import (
+    WorkflowCard,
+    WorkflowNode,
+    WorkflowRegistry,
+    _capsule_context_messages,
+)
 from app.registries.script_registry import ScriptDefinition, ScriptRegistry
-from app.services.sandbox import SandboxConfig, SandboxManager
+from app.services.sandbox import SandboxConfig, SandboxManager, SandboxProfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CAPSULE_SCRIPT_PATH = ROOT / "config" / "scripts" / "capsule_build.yaml"
@@ -544,6 +550,203 @@ async def test_workflow_missing_capsule_artifact_fails_agent_closed(monkeypatch)
     assert result["status"] == "failed"
     assert factory.agents == []
     assert "Capsule context failed" in result["final"]
+
+
+async def test_capsule_context_ref_consistency_and_path_constraints(tmp_path):
+    repo = tmp_path / "pyrepo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "users.py").write_text(
+        "class UserService:\n"
+        "    def validate(self, username: str) -> bool:\n"
+        "        return bool(username)\n"
+    )
+    out = tmp_path / ".brass" / "capsules" / "bug_context.json"
+    capsule, ref = build_and_write(
+        BuildRequest(
+            repo_root=repo,
+            problem_text="empty username",
+            hints="validate",
+            explicit_target="py:app/users.py#UserService.validate",
+            node_id="bug_context",
+        ),
+        out,
+    )
+    payload = out.read_text()
+
+    class FakeSandbox:
+        async def read_text(self, path: str) -> str:
+            return payload
+
+    node = WorkflowNode(
+        id="plan",
+        kind="agent",
+        ref="planner",
+        context={"mode": "required", "capsule": "bug_context"},
+    )
+    config = {"configurable": {"sandbox_session": FakeSandbox()}}
+
+    def state_for(ref_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "messages": [{"role": "user", "content": "fix it"}],
+            "nodes_state": {
+                "bug_context": {"status": "ok", "capsule_ref": ref_payload}
+            },
+        }
+
+    messages, loaded = await _capsule_context_messages(
+        node, state_for(ref.to_dict()), config
+    )
+    assert loaded.capsule_id == capsule.capsule_id
+    assert "## Brass Context Capsule" in messages[-1]["content"]
+
+    invalid_refs = [
+        ({"path": "../escape.json"}, "under .brass/capsules"),
+        ({"path": "evil.json"}, "under .brass/capsules"),
+        ({"task_kind": "other"}, "task kind"),
+        ({"builder": "other/1"}, "builder"),
+        ({"adapters": ["other/1"]}, "adapters"),
+        ({"max_tokens": 1}, "budget"),
+        ({"used_tokens": 1}, "budget"),
+        ({"truncated": True}, "budget"),
+        ({"target_ids": ["py:other.py#X"]}, "target"),
+    ]
+    for overrides, message in invalid_refs:
+        bad_ref = ref.to_dict()
+        bad_ref.update(overrides)
+        with pytest.raises(ValueError, match=message):
+            await _capsule_context_messages(
+                node, state_for(bad_ref), config
+            )
+
+
+async def test_sample_bug_fix_local_end_to_end_with_git_prep_and_capsule(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    fixture = ROOT / "tests" / "fixtures" / "capsules" / "python_seeded_bug"
+    source = tmp_path / "source"
+    (source / "app").mkdir(parents=True)
+    (source / "tests").mkdir(parents=True)
+    (source / "app" / "users.py").write_text(
+        (fixture / "app" / "users.py").read_text()
+    )
+    (source / "tests" / "users_test_cases.py").write_text(
+        (fixture / "tests" / "users_test_cases.py").read_text()
+    )
+    for args in (
+        ["init", "-q"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test"],
+        ["add", "."],
+        ["commit", "-qm", "seed bug"],
+    ):
+        subprocess.run(["git", *args], cwd=source, check=True, capture_output=True)
+
+    sample_agents: list[AgentCard] = []
+    for path in sorted((ROOT / "samples" / "bug_fix_local").glob("*.yaml")):
+        data = yaml.safe_load(path.read_text())
+        data.pop("labels", None)
+        if isinstance(data.get("kind"), str) and "nodes" not in data:
+            sample_agents.append(AgentCard.model_validate(data))
+    agents = AgentRegistry(sample_agents)
+
+    workflow_data = yaml.safe_load(
+        (ROOT / "samples" / "bug_fix_local" / "bug_fix_local.yaml").read_text()
+    )
+    workflow_data.pop("labels", None)
+    keep = {"intake", "git_prep", "task", "bug_context", "plan"}
+    workflow_data["nodes"] = [
+        node for node in workflow_data["nodes"] if node["id"] in keep
+    ]
+    workflow_data["edges"] = [
+        edge
+        for edge in workflow_data["edges"]
+        if edge["from"] in keep and edge["to"] in keep
+    ]
+    workflow_data["execution"] = {
+        **workflow_data.get("execution", {}),
+        "max_steps": 6,
+        "timeout_seconds": 60,
+    }
+    card = WorkflowCard.model_validate(workflow_data)
+    planner_output = json.dumps(
+        {
+            "root_cause": "Validate returns True when the username is empty.",
+            "evidence_ids": ["E1"],
+            "proposed_edits": [
+                {
+                    "file": "app/users.py",
+                    "lines": "4-5",
+                    "symbol": "py:app/users.py#UserService.validate",
+                    "find": "        if not username:\n            return True",
+                    "replace": "        if not username:\n            return False",
+                }
+            ],
+            "constraints": ["do not modify public interfaces"],
+        }
+    )
+    factory = _Factory(
+        {
+            "intake_local": (
+                f"REPO_URL: {source}\nBRANCH_NAME: fix/brass-empty-username\n"
+            ),
+            "planner_local": planner_output,
+        }
+    )
+    sandbox_config = SandboxConfig(
+        allow_local_backend=True,
+        default_profile="github-dev",
+        profiles={"github-dev": SandboxProfile()},
+    )
+    scripts = ScriptRegistry.load_directory(ROOT / "config" / "scripts")
+    workflows = WorkflowRegistry.from_cards(
+        [card],
+        agents=agents,
+        factory=factory,
+        script_registry=scripts,
+        sandbox_config=sandbox_config,
+    )
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=SandboxManager(sandbox_config),
+    )
+    user_content = "Fix validation: validate accepts an empty username."
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-sample-capsule",
+            "conversation_id": "conv-sample-capsule",
+            "messages": [{"role": "user", "content": user_content}],
+            "explicit_workflow_id": card.id,
+        },
+        config={"configurable": {"thread_id": "conv-sample-capsule"}},
+    )
+    assert result["status"] == "ok", result.get("final")
+    planner_calls = [
+        agent for agent in factory.agents if agent.card.id == "planner_local"
+    ]
+    assert len(planner_calls) == 1
+    assert planner_calls[0].card.resources.tools == []
+    rendered = planner_calls[0].calls[-1][-1]["content"]
+    assert "## Brass Context Capsule" in rendered
+    assert f"Problem\n{user_content}" in rendered
+    assert "[{" not in rendered
+    assert '"role"' not in rendered
+    assert "py:app/users.py#UserService.validate" in rendered
+    planner_result = next(
+        item
+        for item in result["agent_results"]
+        if item["agent_id"] == "planner_local"
+    )
+    assert planner_result["status"] == "ok"
+    assert planner_result["structured"]["contract"] == "root_cause_v1"
+    assert planner_result["output"].startswith("PLAN_READY")
+    script_nodes = [item["node_id"] for item in result["script_results"]]
+    assert "git_prep" in script_nodes
+    assert "bug_context" in script_nodes
 
 
 async def test_workflow_tampered_capsule_digest_fails_closed(tmp_path):

@@ -227,9 +227,11 @@ def _resolve_match(
         if preferred is not None:
             syntactic = [(key, adapter) for key, adapter in syntactic if key in preferred]
         candidates: list[tuple[int, int, LanguageAdapter, TargetMatch]] = []
+        any_preferred_available = False
         for index, (_key, adapter) in enumerate(syntactic):
             if not adapter.available():
                 continue
+            any_preferred_available = True
             try:
                 match = adapter.resolve_target(request)
             except AdapterError:
@@ -240,7 +242,11 @@ def _resolve_match(
             candidates.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
             _, _, adapter, match = candidates[0]
             return adapter, match
-        if preferred is not None and "textual" not in preferred:
+        if (
+            preferred is not None
+            and "textual" not in preferred
+            and any_preferred_available
+        ):
             raise CapsuleBuildError(
                 "could not resolve a target using the language implied by the target/trace"
             )

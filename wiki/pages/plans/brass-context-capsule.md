@@ -100,8 +100,10 @@ over the current repo-exploration flow.
   - a capsule-bound agent gets `render_capsule` (`capsule_v1`) as its primary
     evidence message instead of generic `_context_messages()` concatenation;
     artifact loading goes through `SandboxArtifactAccessor` + raw
-    `sandbox.read_text` and verifies `sha256`, capsule id, schema version and
-    target ids; any load/digest/schema failure fails the agent node closed.
+    `sandbox.read_text`, requires `.brass/capsules/<name>.json` paths and
+    verifies `sha256`, capsule id, schema version, target ids, task kind,
+    builder, adapters and budget fields against the ref; any
+    load/digest/schema/consistency failure fails the agent node closed.
   - local/docker/kubernetes sandboxes expose a consistent `SANDBOX_WORKDIR` so
     capsule CLI defaults and sandbox reads agree.
 - **After MVP validation:** promote to a first-class `kind: capsule` workflow
@@ -112,9 +114,10 @@ over the current repo-exploration flow.
 ### BC3 — `bug_fix_local` vertical slice + validation
 
 - Update `samples/bug_fix_local`:
-  - add a capsule-build step after `git_prep` (`bug_context` script node with
-    `ref: capsule_build`, problem/hints from `$state.messages`, target
-    `root_cause_v1`, constraints, 1200-token budget),
+  - add a capsule-build step after `git_prep` (`task` transform extracts the
+    current user content into a readable `problem` plus concise `question` and
+    `hints`; `bug_context` script node with `ref: capsule_build` receives those
+    values, target `root_cause_v1`, constraints, 1200-token budget),
   - give the planner/investigator the rendered capsule only (no repo discovery
     tools, or strictly bounded fallback),
   - **planner card updated (D-55):** `planner_local` now has `tools: []`,
@@ -128,8 +131,9 @@ over the current repo-exploration flow.
     evidence, known symbols and bounded constraints.
 - Add a validator (`app/capsules/validation.py`): reject citations to
   symbols/files/spans absent from the capsule, reject malformed JSON, unknown
-  fields, out-of-scope files/spans, hallucinated symbols or mismatched `find`
-  text, and reject plans whose rendered handoff exceeds the bounded size.
+  fields, out-of-scope files/spans, hallucinated symbols, mismatched `find`
+  text, all four handoff markers inside `find`/`replace`, and plans whose
+  rendered handoff exceeds the bounded size.
 - Keep developer patch application unchanged in v1; the validated plan renders
   to the existing `PLAN_READY` STEP/FIND/REPLACE bounded handoff for the
   developer's generic `[plan]` context. Invalid planner output fails the plan
@@ -228,4 +232,8 @@ Likely v1 touch points (final names decided during implementation):
 - **UI coupling** → ship as script-node MVP first; decide on native node before
   A6 workflow forms/DAG are implemented.
 - **Secrets/PII in code/bug text** → bounded excerpts, redaction, run-scoped
-  retention, no cross-user cache without isolation.
+  retention, no cross-user cache without isolation. Redaction is restricted to
+  high-confidence token shapes, auth/private-key headers and literal-looking
+  quoted/key-value secrets so normal code expressions (`token = os.environ[...]`,
+  `self.password = get_password()`, type annotations, conditionals) stay exact
+  for patch/find matching.

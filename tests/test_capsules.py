@@ -23,6 +23,7 @@ from app.capsules import (
 )
 from app.capsules.adapters.base import normalize_rel_path
 from app.capsules.cli import main as cli_main
+from app.capsules.redaction import redact_text
 
 ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = ROOT / "scripts" / "brass-capsule"
@@ -452,6 +453,23 @@ def test_budget_overflow_drops_low_priority_and_never_cuts_target(tmp_path):
     assert tiny.budget.omitted
 
 
+def test_redaction_preserves_normal_code_expressions():
+    normal_lines = [
+        "token = os.environ['X']",
+        "self.password = get_password()",
+        "if secret: do()",
+        "password: SecretStr",
+        "token = SOME_CONSTANT",
+        "secret = config.get_secret()",
+    ]
+    for line in normal_lines:
+        assert redact_text(line) == line
+
+    redacted = redact_text('password = "supersecret"')
+    assert "supersecret" not in redacted
+    assert redacted == 'password = "[REDACTED]"'
+
+
 def test_secret_values_are_redacted(tmp_path):
     repo = tmp_path / "secrets"
     _write(
@@ -562,6 +580,7 @@ def test_wrapper_ignores_target_repo_app_package(tmp_path):
     out = tmp_path / "wrapper.json"
     env = os.environ.copy()
     env["BRASS_CAPSULE_HOME"] = str(ROOT)
+    env["PYTHONPATH"] = f"{repo}:{ROOT}"
     result = subprocess.run(
         [
             sys.executable,
@@ -674,6 +693,30 @@ def test_missing_pascal_grammar_fails_closed_or_falls_back(tmp_path, monkeypatch
     assert capsule.provenance.adapters == ["textual-scan/0.1.0"]
     assert capsule.target.language == "pascal"
     assert capsule.evidence[0].confidence == "textual"
+
+    explicit = build_capsule(
+        _request(
+            repo,
+            adapters="auto",
+            explicit_target="pas:src/userservice.pas#TUserService.Validate",
+        )
+    )
+    assert explicit.provenance.adapters == ["textual-scan/0.1.0"]
+    assert explicit.target.file == "src/userservice.pas"
+    assert explicit.target.confidence == "textual"
+
+    trace = build_capsule(
+        _request(
+            repo,
+            adapters="auto",
+            explicit_target=None,
+            target_mode="stack_trace",
+            hints="exception at src/userservice.pas(15,3)",
+        )
+    )
+    assert trace.provenance.adapters == ["textual-scan/0.1.0"]
+    assert trace.target.file == "src/userservice.pas"
+    assert trace.target.confidence == "textual"
 
 
 def test_include_flags_disable_source_and_relations(tmp_path):

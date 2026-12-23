@@ -124,6 +124,21 @@ def test_runner_http_auth_and_endpoints(tmp_path, monkeypatch):
             )
             assert "hello" in response.json()["content"]
             response = client.post(
+                "/read_text", headers=headers, json={"path": "a.txt"}
+            )
+            assert response.json()["content"] == "hello"
+            assert client.post(
+                "/read_text", json={"path": "a.txt"}
+            ).status_code == 401
+            assert client.post(
+                "/read_text", headers=headers, json={"path": "../escape"}
+            ).status_code == 400
+            assert client.post(
+                "/read_text",
+                headers=headers,
+                json={"path": "a.txt", "max_chars": 1},
+            ).status_code == 400
+            response = client.post(
                 "/exec", headers=headers, json={"command": "printf ok"}
             )
             assert response.json()["stdout"] == "ok"

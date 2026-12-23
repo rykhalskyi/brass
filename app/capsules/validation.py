@@ -181,10 +181,14 @@ def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[s
             raise CapsuleOutputError(f"{context}.find and .replace must be strings")
         if not find.strip():
             raise CapsuleOutputError(f"{context}.find must not be empty")
-        if "FIND_END" in find or "REPLACE_END" in find:
-            raise CapsuleOutputError(f"{context}.find contains reserved markers")
-        if "REPLACE_END" in replace or "FIND_START" in replace:
-            raise CapsuleOutputError(f"{context}.replace contains reserved markers")
+        reserved_markers = ("FIND_START", "FIND_END", "REPLACE_START", "REPLACE_END")
+        for marker in reserved_markers:
+            if marker in find:
+                raise CapsuleOutputError(f"{context}.find contains reserved markers")
+            if marker in replace:
+                raise CapsuleOutputError(
+                    f"{context}.replace contains reserved markers"
+                )
         normalized_find = find.replace("\r\n", "\n").strip("\n")
         expected_find = "\n".join(expected_lines).replace("\r\n", "\n").strip("\n")
         if normalized_find != expected_find:

@@ -4,7 +4,8 @@ description: >-
   Build a deterministic Brass Context Capsule artifact from the repository in
   the sandbox and print its compact CapsuleRef JSON. CLI flags are passed as
   script node args; defaults follow $SANDBOX_WORKDIR/repo and
-  $SANDBOX_WORKDIR/.brass/capsules/<node-id>.json.
+  $SANDBOX_WORKDIR/.brass/capsules/<node-id>.json. Local dev needs the
+  brass-capsule entry point or app.capsules importable (uv sync --extra dev).
 enabled: true
 labels:
   brass.io/flow: bug_fix_local
@@ -16,4 +17,6 @@ body: |
   if command -v brass-capsule >/dev/null 2>&1; then
     exec brass-capsule build "$@"
   fi
+  bundle_root="${BRASS_CAPSULE_HOME:-/opt/brass-capsules}"
+  export PYTHONPATH="${bundle_root}${PYTHONPATH:+:${PYTHONPATH}}"
   exec python3 -P -m app.capsules.cli build "$@"

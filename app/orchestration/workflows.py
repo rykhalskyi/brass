@@ -578,6 +578,23 @@ def _brief_result(value: Any, *, limit: int = 2000) -> str:
     return "\n".join(parts)
 
 
+def _validate_capsule_ref_path(path: str) -> None:
+    raw = path.replace("\\", "/")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        raise ValueError("capsule ref path must be under .brass/capsules")
+    try:
+        index = parts.index(".brass")
+    except ValueError as exc:
+        raise ValueError("capsule ref path must be under .brass/capsules") from exc
+    if (
+        len(parts) != index + 3
+        or parts[index + 1] != "capsules"
+        or not parts[index + 2].endswith(".json")
+    ):
+        raise ValueError("capsule ref path must be under .brass/capsules")
+
+
 async def _capsule_context_messages(
     node: WorkflowNode,
     state: WorkflowState,
@@ -599,6 +616,7 @@ async def _capsule_context_messages(
     if not isinstance(ref_payload, dict):
         raise ValueError(f"capsule node {capsule_node_id!r} has no capsule_ref")
     ref: CapsuleRef = parse_capsule_ref(ref_payload)
+    _validate_capsule_ref_path(ref.path)
     if ref.node_id is not None and ref.node_id != capsule_node_id:
         raise ValueError(
             f"capsule ref node_id {ref.node_id!r} does not match capsule node "
@@ -614,8 +632,20 @@ async def _capsule_context_messages(
         raise ValueError("capsule artifact id does not match capsule ref")
     if capsule.version != ref.version:
         raise ValueError("capsule artifact version does not match capsule ref")
-    if capsule.target.id not in ref.target_ids:
+    if ref.target_ids != [capsule.target.id]:
         raise ValueError("capsule artifact target does not match capsule ref")
+    if capsule.task.kind != ref.task_kind:
+        raise ValueError("capsule artifact task kind does not match capsule ref")
+    if capsule.provenance.builder != ref.builder:
+        raise ValueError("capsule artifact builder does not match capsule ref")
+    if capsule.provenance.adapters != ref.adapters:
+        raise ValueError("capsule artifact adapters do not match capsule ref")
+    if (
+        capsule.budget.max_tokens != ref.max_tokens
+        or capsule.budget.used_tokens != ref.used_tokens
+        or capsule.budget.truncated != ref.truncated
+    ):
+        raise ValueError("capsule artifact budget does not match capsule ref")
     rendered = render_capsule(capsule)
     base = list(state.get("messages") or [])
     return [*base, {"role": "user", "content": rendered}], capsule

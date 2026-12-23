@@ -11,8 +11,8 @@ import os
 import sys
 
 BUNDLE_ROOT = os.environ.get("BRASS_CAPSULE_HOME", "/opt/brass-capsules")
-if BUNDLE_ROOT not in sys.path:
-    sys.path.insert(0, BUNDLE_ROOT)
+sys.path[:] = [entry for entry in sys.path if entry != BUNDLE_ROOT]
+sys.path.insert(0, BUNDLE_ROOT)
 
 from app.capsules.cli import main  # noqa: E402
 
