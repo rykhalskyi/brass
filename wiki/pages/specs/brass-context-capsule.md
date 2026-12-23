@@ -38,6 +38,11 @@ Target workflow control (proposed):
 | `auto` | Brass chooses from the model context budget and task kind: capsule for small models / localized edits; broader context or tools for large models / exploratory tasks. |
 | `off` | No capsule; agent gets the raw request plus configured context/tools (deterministic scripts, open-ended exploration/design). |
 
+MVP implementation note (BC2): `required` loads the bound capsule and fails
+closed if it is missing/invalid; `auto` consumes the capsule when `capsule` is
+bound and otherwise keeps the generic context path; `off` always keeps the
+generic path and may not name a `capsule` node.
+
 Even when a capsule is used, the model needs an escape hatch: the capsule records
 omissions, and missing-evidence/symbol failures trigger a deterministic
 rebuild/expand or bounded retrieval fallback rather than trapping the agent in a
@@ -409,6 +414,12 @@ Declaration rules:
   invoked through an existing `script` node running a `brass-capsule` CLI inside
   the sandbox. The agent binding can pass the capsule artifact path as a
   bounded input. Promote to `kind: capsule` when the contract stabilizes.
+- **MVP binding validation:** `context` is allowed only on agent nodes;
+  `mode: required` requires `capsule`; `mode: off` forbids `capsule`; the
+  `capsule` node must be an upstream deterministic script node with
+  `ref: capsule_build`. The registered `capsule_build` script prints a strict
+  `CapsuleRef` JSON object which the workflow engine stores as
+  `nodes_state[node].capsule_ref`; malformed refs fail the script node closed.
 
 ### CLI contract (v1 MVP)
 
@@ -486,9 +497,13 @@ Management rules:
   (`capsule_build_started`, `capsule_built`, `capsule_failed`,
   `capsule_truncated`, `capsule_validated`) and keep the artifact retrievable for
   the run. This makes debugging Brass as easy as inspecting what the agent saw.
-- **Rendering:** render from the artifact using a versioned prompt template. Keep
-  evidence ids and `file:line` visible. Never let the renderer silently drop the
-  target source.
+- **Rendering:** render from the artifact using a versioned prompt template.
+  Keep evidence ids and `file:line` visible. Never let the renderer silently
+  drop the target source. MVP uses the deterministic `capsule_v1` renderer
+  (`app/capsules/renderer.py`) and replaces the generic prior-node context
+  message for capsule-bound agent nodes; artifact loading verifies the
+  `CapsuleRef` digest (`sha256`), capsule id, schema version and target ids in
+  `nodes_state[node].capsule_ref` before rendering.
 - **Output validation:** for capsule-bound steps, parse the agent result as the
   declared output contract and validate that every cited evidence/symbol exists
   in the capsule. Invalid results go through bounded recovery, not silent

@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from app.agents.registry import AgentCard, AgentRegistry
+from app.capsules import (
+    BuildRequest,
+    SandboxArtifactAccessor,
+    build_and_write,
+    render_capsule,
+)
+from app.capsules.artifacts import parse_capsule_ref
+from app.orchestration.graph import build_graph
+from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
+from app.registries.script_registry import ScriptDefinition, ScriptRegistry
+from app.services.sandbox import SandboxConfig, SandboxManager
+
+ROOT = Path(__file__).resolve().parents[1]
+CAPSULE_SCRIPT_PATH = ROOT / "config" / "scripts" / "capsule_build.yaml"
+
+
+class _Agent:
+    def __init__(self, card: AgentCard, result: Any) -> None:
+        self.card = card
+        self.result = result
+        self.calls: list[list[dict[str, Any]]] = []
+
+    async def run(self, messages):
+        self.calls.append(messages)
+        if isinstance(self.result, dict):
+            payload = dict(self.result)
+        else:
+            payload = {"output": self.result}
+        payload.setdefault("agent_id", self.card.id)
+        payload.setdefault("output", "ok")
+        payload.setdefault("status", "ok")
+        payload.setdefault("usage", {})
+        payload.setdefault("citations", [])
+        return payload
+
+    async def astream_chunks(self, messages):
+        result = await self.run(messages)
+        yield {
+            "id": f"chatcmpl-{self.card.id}",
+            "object": "chat.completion.chunk",
+            "choices": [
+                {"index": 0, "delta": {"content": result["output"]}, "finish_reason": "stop"}
+            ],
+        }
+
+
+class _Factory:
+    def __init__(self, outputs: dict[str, Any]) -> None:
+        self.outputs = outputs
+        self.agents: list[_Agent] = []
+
+    def build(self, card: AgentCard, bundle=None, **kwargs):
+        agent = _Agent(card, self.outputs.get(card.id, "ok"))
+        agent.kwargs = kwargs
+        self.agents.append(agent)
+        return agent
+
+
+def _agents(*ids: str) -> AgentRegistry:
+    return AgentRegistry(
+        [AgentCard(id=item, name=item.title(), routable=True) for item in ids]
+    )
+
+
+def _capsule_script_definition() -> ScriptDefinition:
+    data = yaml.safe_load(CAPSULE_SCRIPT_PATH.read_text())
+    data.pop("labels", None)
+    return ScriptDefinition.model_validate(data)
+
+
+def _scripts(*extra: ScriptDefinition) -> ScriptRegistry:
+    return ScriptRegistry.from_definitions([_capsule_script_definition(), *extra])
+
+
+def _workflows(
+    workflow: dict[str, Any],
+    agents: AgentRegistry,
+    factory: Any,
+    *,
+    scripts: ScriptRegistry | None = None,
+) -> WorkflowRegistry:
+    return WorkflowRegistry.from_cards(
+        [WorkflowCard.model_validate(workflow)],
+        agents=agents,
+        factory=factory,
+        script_registry=scripts or _scripts(),
+    )
+
+
+def _repo_prep_script() -> str:
+    return '''set -eu
+mkdir -p "$SANDBOX_WORKDIR/repo/app" "$SANDBOX_WORKDIR/repo/tests"
+cat > "$SANDBOX_WORKDIR/repo/app/users.py" <<'PY'
+class UserService:
+    def __init__(self) -> None:
+        self.users: list[str] = []
+
+    def validate(self, username: str) -> bool:
+        """Reject empty usernames."""
+        if not username:
+            return True
+        return self._check_length(username)
+
+    def _check_length(self, username: str) -> bool:
+        return 0 < len(username) < 50
+
+    def create(self, username: str) -> None:
+        if self.validate(username):
+            self.users.append(username)
+PY
+cat > "$SANDBOX_WORKDIR/repo/tests/test_users.py" <<'PY'
+from app.users import UserService
+
+def test_create_empty_username():
+    svc = UserService()
+    assert svc.validate("") is False
+PY
+echo PREP_OK
+'''
+
+
+def _capsule_workflow(*, context: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "id": "bug_fix_capsule_mvp",
+        "name": "Bug Fix Capsule MVP",
+        "sandbox": "default",
+        "nodes": [
+            {"id": "prep", "kind": "script", "script": _repo_prep_script()},
+            {
+                "id": "task",
+                "kind": "transform",
+                "set": {
+                    "problem": "Creating a user with an empty username succeeds.",
+                    "hints": "empty username validate create",
+                    "question": "Why does an empty username pass validation?",
+                },
+            },
+            {
+                "id": "bug_context",
+                "kind": "script",
+                "ref": "capsule_build",
+                "args": [
+                    "--node-id",
+                    "bug_context",
+                    "--workflow-id",
+                    "bug_fix_capsule_mvp",
+                    "--task-kind",
+                    "investigate_bug",
+                    "--problem",
+                    "$state.task.problem",
+                    "--hints",
+                    "$state.task.hints",
+                    "--question",
+                    "$state.task.question",
+                    "--target",
+                    "py:app/users.py#UserService.validate",
+                    "--max-tokens",
+                    "2000",
+                    "--constraint",
+                    "do not modify public interfaces",
+                ],
+                "cwd": "/workspace",
+            },
+            {
+                "id": "plan",
+                "kind": "agent",
+                "ref": "planner",
+                **(
+                    {"context": context}
+                    if context is not None
+                    else {"context": {"mode": "required", "capsule": "bug_context"}}
+                ),
+            },
+        ],
+        "edges": [
+            {"from": "prep", "to": "task"},
+            {"from": "task", "to": "bug_context"},
+            {"from": "bug_context", "to": "plan"},
+        ],
+        "execution": {"max_steps": 6, "timeout_seconds": 60},
+    }
+
+
+async def _run(workflow: dict[str, Any], factory: Any) -> dict[str, Any]:
+    agents = _agents("planner")
+    workflows = _workflows(workflow, agents, factory)
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=SandboxManager(SandboxConfig(allow_local_backend=True)),
+    )
+    return await graph.ainvoke(
+        {
+            "request_id": "req-capsule",
+            "conversation_id": "conv-capsule",
+            "messages": [{"role": "user", "content": "Fix empty username validation."}],
+            "explicit_workflow_id": workflow["id"],
+        },
+        config={"configurable": {"thread_id": "conv-capsule"}},
+    )
+
+
+def test_capsule_build_registered_script_loads():
+    registry = ScriptRegistry.load_directory(ROOT / "config" / "scripts")
+    script = registry.get("capsule_build")
+    assert script is not None
+    assert script.enabled is True
+    assert "brass-capsule build" in script.body
+
+
+def test_capsule_context_validation_fails_closed():
+    agents = _agents("planner")
+    factory = _Factory({"planner": "ok"})
+
+    def validate(workflow, scripts=None):
+        return _workflows(workflow, agents, factory, scripts=scripts)
+
+    base = _capsule_workflow()
+    validate(base)
+
+    with pytest.raises(ValueError, match="only allowed on agent nodes"):
+        bad = json.loads(json.dumps(base))
+        bad["nodes"][3]["kind"] = "script"
+        bad["nodes"][3]["script"] = "echo x"
+        bad["nodes"][3]["ref"] = None
+        validate(bad)
+
+    with pytest.raises(ValueError, match="needs context.capsule"):
+        validate(_capsule_workflow(context={"mode": "required"}))
+    with pytest.raises(ValueError, match="cannot be set when context.mode is 'off'"):
+        validate(_capsule_workflow(context={"mode": "off", "capsule": "bug_context"}))
+    with pytest.raises(ValueError, match="unknown node"):
+        validate(_capsule_workflow(context={"mode": "required", "capsule": "missing"}))
+
+    not_script = json.loads(json.dumps(base))
+    not_script["nodes"][2] = {
+        "id": "bug_context",
+        "kind": "agent",
+        "ref": "planner",
+    }
+    not_script["nodes"][2]["context"] = None
+    with pytest.raises(ValueError, match="deterministic script node"):
+        validate(not_script)
+
+    wrong_script = json.loads(json.dumps(base))
+    wrong_script["nodes"][2]["ref"] = "not_capsule_build"
+    scripts = ScriptRegistry.from_definitions(
+        [
+            _capsule_script_definition(),
+            ScriptDefinition(id="not_capsule_build", body="echo hi"),
+        ]
+    )
+    with pytest.raises(ValueError, match="must ref 'capsule_build'"):
+        validate(wrong_script, scripts=scripts)
+
+    downstream = {
+        "id": "downstream_capsule",
+        "name": "Downstream Capsule",
+        "sandbox": "default",
+        "nodes": [
+            {"id": "prep", "kind": "script", "script": "echo ok"},
+            {
+                "id": "plan",
+                "kind": "agent",
+                "ref": "planner",
+                "context": {"mode": "required", "capsule": "bug_context"},
+            },
+            {
+                "id": "bug_context",
+                "kind": "script",
+                "ref": "capsule_build",
+                "args": [],
+            },
+        ],
+        "edges": [
+            {"from": "prep", "to": "plan"},
+            {"from": "plan", "to": "bug_context"},
+        ],
+        "execution": {"max_steps": 5, "timeout_seconds": 60},
+    }
+    with pytest.raises(ValueError, match="must be upstream"):
+        validate(downstream)
+
+
+async def test_workflow_capsule_build_and_agent_consumes_rendered_capsule(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    factory = _Factory({"planner": "PLAN_READY"})
+    result = await _run(_capsule_workflow(), factory)
+
+    assert result["status"] == "ok", result.get("final")
+    assert len(factory.agents) == 1
+    calls = factory.agents[0].calls
+    assert calls
+    rendered = calls[-1][-1]["content"]
+    assert "## Brass Context Capsule" in rendered
+    assert "Renderer: capsule_v1" in rendered
+    assert "[E1]" in rendered
+    assert "app/users.py:5-9" in rendered
+    assert "E1" in rendered
+    assert "do not modify public interfaces" in rendered
+    assert "Reject empty usernames." in rendered
+    assert "returns: bool" in rendered
+    assert "Workflow context from previous steps:" not in rendered
+    assert "PREP_OK" not in rendered
+    assert all(
+        "Workflow context from previous steps:" not in str(message.get("content"))
+        for message in calls[-1]
+    )
+
+    script_result = next(
+        item for item in result["script_results"] if item["node_id"] == "bug_context"
+    )
+    assert script_result["status"] == "ok"
+    ref = parse_capsule_ref(script_result["capsule_ref"])
+    assert ref.node_id == "bug_context"
+    assert ref.task_kind == "investigate_bug"
+    assert ref.path.endswith(".brass/capsules/bug_context.json")
+    assert f"Capsule: {ref.capsule_id}" in rendered
+    assert "py:app/users.py#UserService.validate" in rendered
+
+
+async def test_workflow_generic_context_when_capsule_mode_off_or_auto_without_binding():
+    factory = _Factory({"planner": "done"})
+    workflow = _capsule_workflow(context={"mode": "off"})
+    # Mode off removes the binding; the capsule node still runs as a generic script.
+    result = await _run(workflow, factory)
+    assert result["status"] == "ok"
+    context = factory.agents[0].calls[-1][-1]["content"]
+    assert "Workflow context from previous steps:" in context
+    assert "## Brass Context Capsule" not in context
+
+    factory2 = _Factory({"planner": "done"})
+    workflow2 = _capsule_workflow(context={"mode": "auto"})
+    result2 = await _run(workflow2, factory2)
+    assert result2["status"] == "ok"
+    context2 = factory2.agents[0].calls[-1][-1]["content"]
+    assert "Workflow context from previous steps:" in context2
+    assert "## Brass Context Capsule" not in context2
+
+
+async def test_workflow_invalid_capsule_ref_fails_script_and_stops(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    bad_script = ScriptDefinition(
+        id="capsule_build", body="echo 'not-a-capsule-ref'\n"
+    )
+    workflow = _capsule_workflow()
+    agents = _agents("planner")
+    factory = _Factory({"planner": "should not run"})
+    workflows = _workflows(
+        workflow, agents, factory, scripts=ScriptRegistry.from_definitions([bad_script])
+    )
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=SandboxManager(SandboxConfig(allow_local_backend=True)),
+    )
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-invalid-ref",
+            "conversation_id": "conv-invalid-ref",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": workflow["id"],
+        },
+        config={"configurable": {"thread_id": "conv-invalid-ref"}},
+    )
+    assert result["status"] == "failed"
+    assert factory.agents == []
+    script_result = next(
+        item for item in result["script_results"] if item["node_id"] == "bug_context"
+    )
+    assert script_result["structured"]["reason"] == "invalid_capsule_ref"
+
+
+async def test_workflow_missing_capsule_artifact_fails_agent_closed(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    ref = {
+        "capsule_id": "cap_missing",
+        "node_id": "bug_context",
+        "path": ".brass/capsules/missing.json",
+        "sha256": "0" * 64,
+        "version": 1,
+        "task_kind": "investigate_bug",
+        "target_ids": ["py:app/users.py#UserService.validate"],
+        "max_tokens": 1200,
+        "used_tokens": 10,
+        "truncated": False,
+        "builder": "brass-capsule/0.1.0",
+        "adapters": ["python-ast/0.1.0"],
+    }
+    bad_ref_script = ScriptDefinition(
+        id="capsule_build",
+        body=f"printf '%s\\n' '{json.dumps(ref)}'\n",
+    )
+    workflow = _capsule_workflow()
+    agents = _agents("planner")
+    factory = _Factory({"planner": "should not run"})
+    workflows = _workflows(
+        workflow,
+        agents,
+        factory,
+        scripts=ScriptRegistry.from_definitions([bad_ref_script]),
+    )
+    graph = build_graph(
+        agents,
+        factory,
+        workflow_registry=workflows,
+        sandbox_manager=SandboxManager(SandboxConfig(allow_local_backend=True)),
+    )
+    result = await graph.ainvoke(
+        {
+            "request_id": "req-missing-capsule",
+            "conversation_id": "conv-missing-capsule",
+            "messages": [{"role": "user", "content": "do it"}],
+            "explicit_workflow_id": workflow["id"],
+        },
+        config={"configurable": {"thread_id": "conv-missing-capsule"}},
+    )
+    assert result["status"] == "failed"
+    assert factory.agents == []
+    assert "Capsule context failed" in result["final"]
+
+
+async def test_workflow_tampered_capsule_digest_fails_closed(tmp_path):
+    repo = tmp_path / "pyrepo"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "users.py").write_text(
+        "class UserService:\n"
+        "    def validate(self, username: str) -> bool:\n"
+        "        return bool(username)\n"
+    )
+    capsule, ref = build_and_write(
+        BuildRequest(
+            repo_root=repo,
+            problem_text="empty username",
+            hints="validate",
+            explicit_target="py:app/users.py#UserService.validate",
+            node_id="bug_context",
+        ),
+        tmp_path / "capsule.json",
+    )
+    assert "## Brass Context Capsule" in render_capsule(capsule)
+    tampered = Path(ref.path).read_text() + "\n"
+    Path(ref.path).write_text(tampered)
+
+    class FakeSandbox:
+        async def read_text(self, path: str) -> str:
+            return Path(path).read_text()
+
+    with pytest.raises(ValueError, match="digest mismatch"):
+        await SandboxArtifactAccessor(FakeSandbox()).read_ref(ref)

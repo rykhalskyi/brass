@@ -116,6 +116,30 @@ def parse_capsule(payload: str | bytes | dict[str, Any]) -> Capsule:
         raise ValueError(f"invalid capsule artifact: {exc}") from exc
 
 
+def parse_capsule_ref(payload: str | bytes | dict[str, Any]) -> CapsuleRef:
+    if isinstance(payload, dict):
+        data: Any = payload
+    else:
+        try:
+            data = json.loads(
+                payload.decode("utf-8") if isinstance(payload, bytes) else payload
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid capsule ref JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("capsule ref must be a JSON object")
+    return CapsuleRef.from_dict(data)
+
+
+def verify_artifact_payload(payload: bytes, expected_sha256: str | None = None) -> str:
+    digest = hashlib.sha256(payload).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError(
+            f"capsule artifact digest mismatch: expected {expected_sha256}, got {digest}"
+        )
+    return digest
+
+
 def read_artifact(path: str | Path) -> tuple[Capsule, str]:
     """Read and validate an artifact file; returns capsule and digest."""
 
@@ -144,6 +168,27 @@ class FilesystemArtifactAccessor:
         return self.read(ref.path, expected_sha256=ref.sha256)
 
 
+class SandboxArtifactAccessor:
+    """Async artifact accessor backed by a sandbox session's raw text read."""
+
+    def __init__(self, sandbox: Any) -> None:
+        self._sandbox = sandbox
+
+    async def read(
+        self, path: str, *, expected_sha256: str | None = None
+    ) -> Capsule:
+        reader = getattr(self._sandbox, "read_text", None)
+        if not callable(reader):
+            raise ValueError("sandbox does not support artifact text reads")
+        raw = await reader(path)
+        payload = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+        verify_artifact_payload(payload, expected_sha256)
+        return parse_capsule(payload)
+
+    async def read_ref(self, ref: CapsuleRef) -> Capsule:
+        return await self.read(ref.path, expected_sha256=ref.sha256)
+
+
 # Keep schema version exported for callers constructing artifacts manually.
 __all__ = [
     "ArtifactAccessor",
@@ -153,9 +198,12 @@ __all__ = [
     "compute_capsule_id",
     "default_artifact_path",
     "deterministic_artifact_bytes",
+    "SandboxArtifactAccessor",
     "make_ref",
     "parse_capsule",
+    "parse_capsule_ref",
     "read_artifact",
     "safe_node_id",
+    "verify_artifact_payload",
     "write_artifact",
 ]

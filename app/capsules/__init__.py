@@ -19,12 +19,15 @@ from .adapters.textual import TextualAdapter
 from .artifacts import (
     ArtifactAccessor,
     FilesystemArtifactAccessor,
+    SandboxArtifactAccessor,
     default_artifact_path,
     parse_capsule,
+    parse_capsule_ref,
     read_artifact,
     write_artifact,
 )
 from .builder import BuildRequest, CapsuleBuildError, build_and_write, build_capsule
+from .renderer import RENDERER_VERSION, render_capsule
 from .schema import (
     Budget,
     Capsule,
@@ -62,7 +65,9 @@ __all__ = [
     "Problem",
     "Provenance",
     "PythonAdapter",
+    "RENDERER_VERSION",
     "RelationCandidate",
+    "SandboxArtifactAccessor",
     "SCHEMA_VERSION",
     "Span",
     "Target",
@@ -75,6 +80,8 @@ __all__ = [
     "build_capsule",
     "default_artifact_path",
     "parse_capsule",
+    "parse_capsule_ref",
     "read_artifact",
+    "render_capsule",
     "write_artifact",
 ]

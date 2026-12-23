@@ -564,17 +564,66 @@ class CapsuleRef:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CapsuleRef:
+        data = _require_mapping(data, "capsule_ref")
+        _check_mapping(
+            data,
+            "capsule_ref",
+            required={
+                "capsule_id",
+                "path",
+                "sha256",
+                "version",
+                "task_kind",
+                "target_ids",
+                "max_tokens",
+                "used_tokens",
+                "truncated",
+                "builder",
+                "adapters",
+            },
+            allowed={
+                "capsule_id",
+                "node_id",
+                "path",
+                "sha256",
+                "version",
+                "task_kind",
+                "target_ids",
+                "max_tokens",
+                "used_tokens",
+                "truncated",
+                "builder",
+                "adapters",
+            },
+        )
+        sha256 = _require_str(data, "sha256", "capsule_ref", nonempty=True)
+        if len(sha256) != 64 or any(char not in "0123456789abcdef" for char in sha256):
+            raise ValueError("capsule_ref.sha256 must be a lowercase hex sha256 digest")
+        target_ids = data.get("target_ids")
+        if not isinstance(target_ids, list) or not all(
+            isinstance(item, str) and item.strip() for item in target_ids
+        ):
+            raise ValueError("capsule_ref.target_ids must be a list of non-empty strings")
+        adapters = data.get("adapters")
+        if not isinstance(adapters, list) or not all(
+            isinstance(item, str) and item.strip() for item in adapters
+        ):
+            raise ValueError("capsule_ref.adapters must be a list of non-empty strings")
+        max_tokens = _require_int(data, "max_tokens", "capsule_ref")
+        used_tokens = _require_int(data, "used_tokens", "capsule_ref")
+        if max_tokens < 0 or used_tokens < 0:
+            raise ValueError("capsule_ref token counts must be non-negative")
         return cls(
-            capsule_id=str(data.get("capsule_id", "")),
-            node_id=data.get("node_id"),
-            path=str(data.get("path", "")),
-            sha256=str(data.get("sha256", "")),
-            version=int(data.get("version", SCHEMA_VERSION)),
-            task_kind=str(data.get("task_kind", "")),
-            target_ids=list(data.get("target_ids") or []),
-            max_tokens=int(data.get("max_tokens", 0)),
-            used_tokens=int(data.get("used_tokens", 0)),
-            truncated=bool(data.get("truncated", False)),
-            builder=str(data.get("builder", "")),
-            adapters=list(data.get("adapters") or []),
+            capsule_id=_require_str(data, "capsule_id", "capsule_ref", nonempty=True),
+            node_id=_optional_str(data, "node_id", "capsule_ref"),
+            path=_require_str(data, "path", "capsule_ref", nonempty=True),
+            sha256=sha256,
+            version=_require_int(data, "version", "capsule_ref"),
+            task_kind=_require_str(data, "task_kind", "capsule_ref", nonempty=True),
+            target_ids=list(target_ids),
+            max_tokens=max_tokens,
+            used_tokens=used_tokens,
+            truncated=_require_bool(data, "truncated", "capsule_ref"),
+            builder=_require_str(data, "builder", "capsule_ref", nonempty=True),
+            adapters=list(adapters),
         )

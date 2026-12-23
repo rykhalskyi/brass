@@ -391,6 +391,33 @@ def read_file(
     return rendered
 
 
+def read_text(
+    path: str,
+    *,
+    max_chars: int = 500_000,
+    root: Path | None = None,
+) -> str:
+    """Read a full UTF-8 file without line numbers for artifact verification."""
+    root = (root or workdir_root()).resolve()
+    target = resolve_path(path, root)
+    try:
+        info = target.stat()
+    except OSError as exc:
+        raise RunnerError(f"file not found: {path}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RunnerError(f"file not found: {path}")
+    max_chars = max(1, min(int(max_chars), 1_000_000))
+    if info.st_size > max_chars * 4:
+        raise RunnerError(f"file too large to read: {path}")
+    try:
+        data = target.read_bytes()
+    except OSError as exc:
+        raise RunnerError(f"failed to read file: {path}") from exc
+    if len(data) > max_chars * 4:
+        raise RunnerError(f"file too large to read: {path}")
+    return data.decode("utf-8", errors="replace")
+
+
 def write_file(path: str, content: str, *, root: Path | None = None) -> str:
     if not isinstance(content, str):
         raise RunnerError("content must be a string")
@@ -655,6 +682,14 @@ class SandboxRequestHandler(BaseHTTPRequestHandler):
                     limit=body.get("limit", 200)
                     if isinstance(body.get("limit"), int)
                     else 200,
+                )
+                self._send(200, {"content": content})
+            elif self.path == "/read_text":
+                content = read_text(
+                    str(body.get("path", "")),
+                    max_chars=body.get("max_chars", 500_000)
+                    if isinstance(body.get("max_chars"), int)
+                    else 500_000,
                 )
                 self._send(200, {"content": content})
             elif self.path == "/write_file":

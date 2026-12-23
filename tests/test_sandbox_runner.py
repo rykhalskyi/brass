@@ -32,6 +32,7 @@ def test_runner_file_exec_grep_patch_and_confinement(tmp_path, monkeypatch):
     _configure(monkeypatch, tmp_path)
     sandbox_runner.write_file("src/app.py", "print('hi')\n")
     assert "print('hi')" in sandbox_runner.read_file("src/app.py")
+    assert sandbox_runner.read_text("src/app.py") == "print('hi')\n"
     assert "src/" in sandbox_runner.list_dir(".")
     assert "print" in sandbox_runner.grep("print", path="src")
     result = sandbox_runner.exec_command("printf hello")

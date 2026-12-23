@@ -36,7 +36,7 @@ from .sandbox import SandboxConfig, SandboxManager, SandboxProfile
 
 logger = logging.getLogger(__name__)
 
-YAML_INITIAL_SEED_KEY = "yaml_initial_v3"
+YAML_INITIAL_SEED_KEY = "yaml_initial_v4"
 
 _SANDBOX_GLOBAL_FIELDS = (
     "backend",

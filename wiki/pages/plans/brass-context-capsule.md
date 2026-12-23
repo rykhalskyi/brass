@@ -86,13 +86,24 @@ over the current repo-exploration flow.
 
 ### BC2 — Workflow integration (MVP first)
 
-- **MVP:** declare capsule build as a deterministic `script` node / registered
-  script in a workflow card, invoked after `git_prep`; write the artifact to a
-  known sandbox path and expose a bounded artifact ref/summary in `nodes_state`.
-- Add a workflow-context path for an agent node to consume a capsule artifact as
-  its primary evidence block instead of generic all-node `_context_messages()`
-  concatenation via minimal node config `context: {mode, capsule}` (D-54);
-  validate capsule ref is upstream and deterministic, fail closed.
+- **MVP:** register `config/scripts/capsule_build.yaml` (wraps
+  `brass-capsule build "$@"` / CLI fallback) and invoke it as a deterministic
+  `script` node after `git_prep`; stdout is a strict `CapsuleRef` JSON parsed
+  into `nodes_state[node].capsule_ref` (and `script_results`); malformed refs
+  fail the script node closed with `invalid_capsule_ref`.
+- Add minimal agent node config `context: {mode, capsule}` (D-54):
+  - only valid on `agent` nodes; `required` needs `capsule`; `off` forbids
+    `capsule`; `auto` without `capsule` keeps the generic path;
+  - `capsule` must reference an upstream deterministic `script` node whose
+    `ref` is `capsule_build`; unknown/downstream/wrong-kind bindings fail
+    workflow validation closed;
+  - a capsule-bound agent gets `render_capsule` (`capsule_v1`) as its primary
+    evidence message instead of generic `_context_messages()` concatenation;
+    artifact loading goes through `SandboxArtifactAccessor` + raw
+    `sandbox.read_text` and verifies `sha256`, capsule id, schema version and
+    target ids; any load/digest/schema failure fails the agent node closed.
+  - local/docker/kubernetes sandboxes expose a consistent `SANDBOX_WORKDIR` so
+    capsule CLI defaults and sandbox reads agree.
 - **After MVP validation:** promote to a first-class `kind: capsule` workflow
   node and `context.capsule` agent binding if it proves useful; validate refs,
   upstream ordering, adapter names, budget and sandbox requirements fail-closed.
