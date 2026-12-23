@@ -131,70 +131,107 @@ echo PREP_OK
 '''
 
 
-def _capsule_workflow(*, context: dict[str, Any] | None = None) -> dict[str, Any]:
+_VALID_PLANNER_JSON = json.dumps(
+    {
+        "root_cause": "Validate returns True when the username is empty.",
+        "evidence_ids": ["E1"],
+        "proposed_edits": [
+            {
+                "file": "app/users.py",
+                "lines": "7-8",
+                "symbol": "py:app/users.py#UserService.validate",
+                "find": "        if not username:\n            return True",
+                "replace": "        if not username:\n            return False",
+                "description": "Reject empty usernames.",
+            }
+        ],
+        "constraints": ["do not modify public interfaces"],
+    }
+)
+
+
+def _capsule_workflow(
+    *,
+    context: dict[str, Any] | None = None,
+    with_develop: bool = False,
+    planner_output: str = _VALID_PLANNER_JSON,
+) -> dict[str, Any]:
+    nodes: list[dict[str, Any]] = [
+        {"id": "prep", "kind": "script", "script": _repo_prep_script()},
+        {
+            "id": "task",
+            "kind": "transform",
+            "set": {
+                "problem": "Creating a user with an empty username succeeds.",
+                "hints": "empty username validate create",
+                "question": "Why does an empty username pass validation?",
+            },
+        },
+        {
+            "id": "bug_context",
+            "kind": "script",
+            "ref": "capsule_build",
+            "args": [
+                "--node-id",
+                "bug_context",
+                "--workflow-id",
+                "bug_fix_capsule_mvp",
+                "--task-kind",
+                "investigate_bug",
+                "--output-contract",
+                "root_cause_v1",
+                "--problem",
+                "$state.task.problem",
+                "--hints",
+                "$state.task.hints",
+                "--question",
+                "$state.task.question",
+                "--target",
+                "py:app/users.py#UserService.validate",
+                "--max-tokens",
+                "2000",
+                "--constraint",
+                "do not modify public interfaces",
+            ],
+            "cwd": "/workspace",
+        },
+        {
+            "id": "plan",
+            "kind": "agent",
+            "ref": "planner",
+            **(
+                {"context": context}
+                if context is not None
+                else {"context": {"mode": "required", "capsule": "bug_context"}}
+            ),
+        },
+    ]
+    edges: list[dict[str, Any]] = [
+        {"from": "prep", "to": "task"},
+        {"from": "task", "to": "bug_context"},
+        {"from": "bug_context", "to": "plan"},
+    ]
+    if with_develop:
+        nodes.append({"id": "develop", "kind": "agent", "ref": "developer"})
+        edges.append(
+            {
+                "from": "plan",
+                "to": "develop",
+                "when": "'PLAN_READY' in $state.plan.output and $state.plan.status == 'ok'",
+            }
+        )
     return {
         "id": "bug_fix_capsule_mvp",
         "name": "Bug Fix Capsule MVP",
         "sandbox": "default",
-        "nodes": [
-            {"id": "prep", "kind": "script", "script": _repo_prep_script()},
-            {
-                "id": "task",
-                "kind": "transform",
-                "set": {
-                    "problem": "Creating a user with an empty username succeeds.",
-                    "hints": "empty username validate create",
-                    "question": "Why does an empty username pass validation?",
-                },
-            },
-            {
-                "id": "bug_context",
-                "kind": "script",
-                "ref": "capsule_build",
-                "args": [
-                    "--node-id",
-                    "bug_context",
-                    "--workflow-id",
-                    "bug_fix_capsule_mvp",
-                    "--task-kind",
-                    "investigate_bug",
-                    "--problem",
-                    "$state.task.problem",
-                    "--hints",
-                    "$state.task.hints",
-                    "--question",
-                    "$state.task.question",
-                    "--target",
-                    "py:app/users.py#UserService.validate",
-                    "--max-tokens",
-                    "2000",
-                    "--constraint",
-                    "do not modify public interfaces",
-                ],
-                "cwd": "/workspace",
-            },
-            {
-                "id": "plan",
-                "kind": "agent",
-                "ref": "planner",
-                **(
-                    {"context": context}
-                    if context is not None
-                    else {"context": {"mode": "required", "capsule": "bug_context"}}
-                ),
-            },
-        ],
-        "edges": [
-            {"from": "prep", "to": "task"},
-            {"from": "task", "to": "bug_context"},
-            {"from": "bug_context", "to": "plan"},
-        ],
-        "execution": {"max_steps": 6, "timeout_seconds": 60},
+        "nodes": nodes,
+        "edges": edges,
+        "execution": {"max_steps": 7, "timeout_seconds": 60},
     }
 
 
-async def _run(workflow: dict[str, Any], factory: Any) -> dict[str, Any]:
-    agents = _agents("planner")
+async def _run(workflow: dict[str, Any], factory: Any, *agent_ids: str) -> dict[str, Any]:
+    agents = _agents(*(agent_ids or ("planner",)))
     workflows = _workflows(workflow, agents, factory)
     graph = build_graph(
         agents,
@@ -299,7 +336,7 @@ async def test_workflow_capsule_build_and_agent_consumes_rendered_capsule(tmp_pa
     monkeypatch.setenv(
         "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
     )
-    factory = _Factory({"planner": "PLAN_READY"})
+    factory = _Factory({"planner": _VALID_PLANNER_JSON})
     result = await _run(_capsule_workflow(), factory)
 
     assert result["status"] == "ok", result.get("final")
@@ -332,6 +369,75 @@ async def test_workflow_capsule_build_and_agent_consumes_rendered_capsule(tmp_pa
     assert ref.path.endswith(".brass/capsules/bug_context.json")
     assert f"Capsule: {ref.capsule_id}" in rendered
     assert "py:app/users.py#UserService.validate" in rendered
+
+    planner_result = next(
+        item for item in result["agent_results"] if item["agent_id"] == "planner"
+    )
+    assert planner_result["status"] == "ok"
+    assert planner_result["output"].startswith("PLAN_READY")
+    assert planner_result["structured"]["contract"] == "root_cause_v1"
+    assert planner_result["structured"]["evidence_ids"] == ["E1"]
+
+
+async def test_workflow_validated_plan_handoff_flows_to_developer(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    factory = _Factory(
+        {
+            "planner": _VALID_PLANNER_JSON,
+            "developer": "CHANGES_READY\nSUMMARY: fixed empty username validation",
+        }
+    )
+    workflow = _capsule_workflow(with_develop=True)
+    result = await _run(workflow, factory, "planner", "developer")
+    assert result["status"] == "ok", result.get("final")
+    assert [agent.card.id for agent in factory.agents] == ["planner", "developer"]
+    developer_messages = factory.agents[1].calls[-1]
+    handoff = "\n".join(str(message.get("content")) for message in developer_messages)
+    assert "[plan]" in handoff
+    assert "PLAN_READY" in handoff
+    assert "EVIDENCE: E1" in handoff
+    assert "FILE: /workspace/repo/app/users.py" in handoff
+    assert "FIND_START" in handoff
+    assert "return False" in handoff
+    assert "CONSTRAINTS: do not modify public interfaces" in handoff
+
+
+async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    invalid = json.dumps(
+        {
+            "root_cause": "Validate returns True when empty.",
+            "evidence_ids": ["E99"],
+            "proposed_edits": [
+                {
+                    "file": "app/users.py",
+                    "lines": "7-8",
+                    "find": "        if not username:\n            return True",
+                    "replace": "        if not username:\n            return False",
+                }
+            ],
+            "constraints": [],
+        }
+    )
+    factory = _Factory(
+        {
+            "planner": invalid,
+            "developer": "should not run",
+        }
+    )
+    workflow = _capsule_workflow(with_develop=True)
+    result = await _run(workflow, factory, "planner", "developer")
+    assert result["status"] == "failed"
+    assert [agent.card.id for agent in factory.agents] == ["planner"]
+    planner_result = result["agent_results"][0]
+    assert planner_result["status"] == "failed"
+    assert "Capsule output rejected" in planner_result["output"]
+    assert "evidence id 'E99'" in planner_result["output"]
+    assert "Capsule output rejected" in result["final"]
 
 
 async def test_workflow_generic_context_when_capsule_mode_off_or_auto_without_binding():

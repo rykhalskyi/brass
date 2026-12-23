@@ -1,0 +1,19 @@
+{
+  "problem": "Creating a user with an empty username succeeds.",
+  "hints": "empty username validate create",
+  "explicit_target": "py:app/users.py#UserService.validate",
+  "expected_target_id": "py:app/users.py#UserService.validate",
+  "expected_file": "app/users.py",
+  "expected_evidence_kind": "source",
+  "expected_contract": "Reject empty usernames.",
+  "expected_test": "py:tests/users_test_cases.py#test_empty_username_is_rejected",
+  "expected_root_cause": "Validate returns True when the username is empty.",
+  "planner_edit": {
+    "file": "app/users.py",
+    "lines": "4-5",
+    "symbol": "py:app/users.py#UserService.validate",
+    "find": "        if not username:\n            return True",
+    "replace": "        if not username:\n            return False",
+    "description": "Reject empty usernames in validate."
+  }
+}

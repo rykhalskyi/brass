@@ -468,6 +468,38 @@ Defaults and behavior:
   the full artifact instead. Artifacts can be loaded through the accessor with
   `expected_sha256` so resume/rebuild can verify the digest.
 
+### Structured output contract (`root_cause_v1`)
+
+Capsule-bound steps are validated against `task.output_contract`. For v1 the
+only contract is `root_cause_v1`, returned as one JSON object:
+
+```json
+{
+  "root_cause": "Validate returns True when the username is empty.",
+  "evidence_ids": ["E1"],
+  "proposed_edits": [
+    {
+      "file": "app/users.py",
+      "lines": "4-5",
+      "symbol": "py:app/users.py#UserService.validate",
+      "find": "        if not username:\n            return True",
+      "replace": "        if not username:\n            return False",
+      "description": "Reject empty usernames."
+    }
+  ],
+  "constraints": ["do not modify public interfaces"]
+}
+```
+
+Validation rules: root_cause non-empty and bounded; `evidence_ids` non-empty and
+all present in the capsule; `proposed_edits` 1-5 items within the target file and
+capsule target span; `find` must exactly match capsule source evidence for those
+lines (without `N: ` prefixes); optional symbols must exist in the capsule;
+constraints bounded; unknown fields, malformed JSON, out-of-scope edits and
+oversized plans are rejected fail-closed. A valid plan renders into the bounded
+`PLAN_READY` STEP/FIND/REPLACE handoff consumed by the unchanged developer
+step.
+
 ## How a capsule is managed in the flow
 
 ```mermaid

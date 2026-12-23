@@ -1,0 +1,15 @@
+{
+  "problem": "Creating a user with an empty username succeeds.",
+  "hints": "empty username Validate CreateUser",
+  "explicit_target": "pas:src/userservice.pas#TUserService.Validate",
+  "expected_target_id": "pas:src/userservice.pas#TUserService.Validate",
+  "expected_file": "src/userservice.pas",
+  "expected_evidence_kind": "source",
+  "expected_contract_prefix": "signature: function TUserService.Validate",
+  "expected_relation": {
+    "relation": "called_by",
+    "target": "pas:src/userservice.pas#TUserService.CreateUser"
+  },
+  "expected_test": "pas:tests/testusers.pas#TUserServiceTest.TestEmptyUsername",
+  "expected_field": "FUsers"
+}

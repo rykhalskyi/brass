@@ -112,23 +112,32 @@ over the current repo-exploration flow.
 ### BC3 — `bug_fix_local` vertical slice + validation
 
 - Update `samples/bug_fix_local`:
-  - add a capsule-build step after `git_prep`,
+  - add a capsule-build step after `git_prep` (`bug_context` script node with
+    `ref: capsule_build`, problem/hints from `$state.messages`, target
+    `root_cause_v1`, constraints, 1200-token budget),
   - give the planner/investigator the rendered capsule only (no repo discovery
     tools, or strictly bounded fallback),
-  - **do not forget: update the planner card** — add/switch to a dedicated
-    capsule-bound planner agent card with `tools: []` (remove
-    `sandbox:read_file`, `sandbox:list_dir`, `sandbox:grep`) and a capsule
-    prompt template; never leave the old planner repo tools enabled for this
-    step (D-54, D-55),
+  - **planner card updated (D-55):** `planner_local` now has `tools: []`,
+    `mcp: []`, `skills: []`, and a capsule-only prompt that outputs the
+    `root_cause_v1` JSON contract; no sandbox repo tools or discovery prompts
+    remain for this step,
   - define a structured output contract for the step (root cause, evidence ids,
-    proposed target edits/constraints) and validate it deterministically.
-- Add a validator: reject citations to symbols/files/spans absent from the
-  capsule; reject malformed/out-of-scope structured output.
-- Keep developer patch application unchanged in v1; use the validated plan as
-  its bounded handoff.
-- Add a small eval/test fixture with a seeded bug and expected evidence/cause,
-  plus a minimal Free Pascal fixture repo (program/unit + fpcunit test) to
-  exercise the Pascal adapter end-to-end.
+    proposed target edits/constraints) and validate it deterministically:
+    `root_cause_v1` requires root_cause, existing evidence_ids, 1-5 edits with
+    target-file/inside-target-span lines, exact `find` matching capsule source
+    evidence, known symbols and bounded constraints.
+- Add a validator (`app/capsules/validation.py`): reject citations to
+  symbols/files/spans absent from the capsule, reject malformed JSON, unknown
+  fields, out-of-scope files/spans, hallucinated symbols or mismatched `find`
+  text, and reject plans whose rendered handoff exceeds the bounded size.
+- Keep developer patch application unchanged in v1; the validated plan renders
+  to the existing `PLAN_READY` STEP/FIND/REPLACE bounded handoff for the
+  developer's generic `[plan]` context. Invalid planner output fails the plan
+  node closed and stops downstream nodes.
+- Add seeded-bug eval/test fixtures: Python (`tests/fixtures/capsules/
+  python_seeded_bug`) and minimal Free Pascal (`tests/fixtures/capsules/
+  pascal_seeded_bug`, unit + program + fpcunit test) with expected
+  evidence/cause/relations, exercising both adapters end-to-end.
 
 ### BC4 — Multi-language adapters and budget hardening
 

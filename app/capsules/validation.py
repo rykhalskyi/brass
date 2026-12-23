@@ -1,0 +1,283 @@
+"""Deterministic structured-output validation for capsule-bound agent steps."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .schema import Capsule
+
+MAX_PLAN_HANDOFF_CHARS = 1900
+MAX_ROOT_CAUSE_CHARS = 1000
+MAX_EDITS = 5
+MAX_CONSTRAINTS = 10
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+_LINE_RE = re.compile(r"^(\d+): (.*)$")
+_SPAN_RE = re.compile(r"^(\d+)\s*-\s*(\d+)$")
+
+
+class CapsuleOutputError(ValueError):
+    """Raised when a capsule-bound agent output violates its contract."""
+
+
+def _parse_json_output(output: str) -> dict[str, Any]:
+    text = (output or "").strip()
+    if not text:
+        raise CapsuleOutputError("agent output is empty")
+    fence = _FENCED_JSON_RE.search(text)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise CapsuleOutputError(f"malformed structured output JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise CapsuleOutputError("structured output must be a JSON object")
+    return payload
+
+
+def _capsule_source_lines(capsule: Capsule) -> dict[int, str]:
+    lines: dict[int, str] = {}
+    for item in capsule.evidence:
+        if item.kind != "source" or item.file != capsule.target.file:
+            continue
+        for raw_line in item.text.splitlines():
+            match = _LINE_RE.match(raw_line)
+            if match:
+                lines[int(match.group(1))] = match.group(2)
+    return lines
+
+
+def _capsule_symbols(capsule: Capsule) -> set[str]:
+    symbols = {capsule.target.id}
+    for item in capsule.evidence:
+        if item.symbol:
+            symbols.add(item.symbol)
+    for relation in capsule.relations:
+        target = relation.get("target")
+        if isinstance(target, str):
+            symbols.add(target)
+    for test in capsule.tests:
+        test_id = test.get("id")
+        if isinstance(test_id, str):
+            symbols.add(test_id)
+    return symbols
+
+
+def _normalize_file(raw: str, target_file: str) -> str:
+    value = raw.strip()
+    for prefix in ("/workspace/repo/", "repo/"):
+        if value.startswith(prefix):
+            value = value[len(prefix) :]
+    while value.startswith("./"):
+        value = value[2:]
+    if value != target_file:
+        raise CapsuleOutputError(
+            f"proposed edit file {raw!r} is outside capsule target file {target_file!r}"
+        )
+    return value
+
+
+def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[str, Any]:
+    allowed_top = {"root_cause", "evidence_ids", "proposed_edits", "constraints"}
+    unknown = sorted(set(payload) - allowed_top)
+    if unknown:
+        raise CapsuleOutputError(
+            f"structured output has unknown field(s): {', '.join(unknown)}"
+        )
+    for key in ("root_cause", "evidence_ids", "proposed_edits", "constraints"):
+        if key not in payload:
+            raise CapsuleOutputError(f"structured output is missing required field {key!r}")
+
+    root_cause = payload["root_cause"]
+    if not isinstance(root_cause, str) or not root_cause.strip():
+        raise CapsuleOutputError("root_cause must be a non-empty string")
+    root_cause = root_cause.strip()
+    if len(root_cause) > MAX_ROOT_CAUSE_CHARS:
+        raise CapsuleOutputError(
+            f"root_cause exceeds {MAX_ROOT_CAUSE_CHARS} characters"
+        )
+
+    evidence_ids = payload["evidence_ids"]
+    if not isinstance(evidence_ids, list) or not evidence_ids:
+        raise CapsuleOutputError("evidence_ids must be a non-empty list")
+    known_evidence = {item.id for item in capsule.evidence}
+    validated_evidence_ids: list[str] = []
+    for entry in evidence_ids:
+        if not isinstance(entry, str) or not entry.strip():
+            raise CapsuleOutputError("evidence_ids entries must be non-empty strings")
+        evidence_id = entry.strip()
+        if evidence_id not in known_evidence:
+            raise CapsuleOutputError(
+                f"evidence id {evidence_id!r} does not exist in the capsule"
+            )
+        validated_evidence_ids.append(evidence_id)
+
+    constraints = payload["constraints"]
+    if not isinstance(constraints, list):
+        raise CapsuleOutputError("constraints must be a list of strings")
+    if len(constraints) > MAX_CONSTRAINTS:
+        raise CapsuleOutputError(f"constraints exceeds {MAX_CONSTRAINTS} items")
+    validated_constraints: list[str] = []
+    for entry in constraints:
+        if not isinstance(entry, str) or not entry.strip():
+            raise CapsuleOutputError("constraints entries must be non-empty strings")
+        value = entry.strip()
+        if len(value) > 200:
+            raise CapsuleOutputError("constraints entry exceeds 200 characters")
+        validated_constraints.append(value)
+
+    proposed_edits = payload["proposed_edits"]
+    if not isinstance(proposed_edits, list) or not proposed_edits:
+        raise CapsuleOutputError("proposed_edits must be a non-empty list")
+    if len(proposed_edits) > MAX_EDITS:
+        raise CapsuleOutputError(f"proposed_edits exceeds {MAX_EDITS} items")
+    source_lines = _capsule_source_lines(capsule)
+    symbols = _capsule_symbols(capsule)
+    target = capsule.target
+    validated_edits: list[dict[str, Any]] = []
+    for index, raw_edit in enumerate(proposed_edits):
+        context = f"proposed_edits[{index}]"
+        if not isinstance(raw_edit, dict):
+            raise CapsuleOutputError(f"{context} must be an object")
+        allowed_edit = {"file", "symbol", "lines", "find", "replace", "description"}
+        unknown_edit = sorted(set(raw_edit) - allowed_edit)
+        if unknown_edit:
+            raise CapsuleOutputError(
+                f"{context} has unknown field(s): {', '.join(unknown_edit)}"
+            )
+        for key in ("file", "lines", "find", "replace"):
+            if key not in raw_edit:
+                raise CapsuleOutputError(f"{context} is missing required field {key!r}")
+        if not isinstance(raw_edit["file"], str):
+            raise CapsuleOutputError(f"{context}.file must be a string")
+        file_name = _normalize_file(raw_edit["file"], target.file)
+        lines_value = raw_edit["lines"]
+        if not isinstance(lines_value, str):
+            raise CapsuleOutputError(f"{context}.lines must be a 'start-end' string")
+        span_match = _SPAN_RE.match(lines_value.strip())
+        if not span_match:
+            raise CapsuleOutputError(f"{context}.lines must use 'start-end' format")
+        start = int(span_match.group(1))
+        end = int(span_match.group(2))
+        if start < 1 or end < start:
+            raise CapsuleOutputError(f"{context}.lines range is invalid")
+        if start < target.span.start or end > target.span.end:
+            raise CapsuleOutputError(
+                f"{context}.lines {start}-{end} is outside capsule target span "
+                f"{target.span.start}-{target.span.end}"
+            )
+        expected_lines: list[str] = []
+        for line_number in range(start, end + 1):
+            if line_number not in source_lines:
+                raise CapsuleOutputError(
+                    f"{context}.lines line {line_number} is not present in capsule evidence"
+                )
+            expected_lines.append(source_lines[line_number])
+        find = raw_edit["find"]
+        replace = raw_edit["replace"]
+        if not isinstance(find, str) or not isinstance(replace, str):
+            raise CapsuleOutputError(f"{context}.find and .replace must be strings")
+        if not find.strip():
+            raise CapsuleOutputError(f"{context}.find must not be empty")
+        if "FIND_END" in find or "REPLACE_END" in find:
+            raise CapsuleOutputError(f"{context}.find contains reserved markers")
+        if "REPLACE_END" in replace or "FIND_START" in replace:
+            raise CapsuleOutputError(f"{context}.replace contains reserved markers")
+        normalized_find = find.replace("\r\n", "\n").strip("\n")
+        expected_find = "\n".join(expected_lines).replace("\r\n", "\n").strip("\n")
+        if normalized_find != expected_find:
+            raise CapsuleOutputError(
+                f"{context}.find does not match capsule evidence for lines {start}-{end}"
+            )
+        if len(find) > 2000 or len(replace) > 2000:
+            raise CapsuleOutputError(f"{context} find/replace exceeds 2000 characters")
+        symbol: str | None = None
+        if "symbol" in raw_edit and raw_edit["symbol"] is not None:
+            if not isinstance(raw_edit["symbol"], str) or not raw_edit["symbol"].strip():
+                raise CapsuleOutputError(f"{context}.symbol must be a non-empty string")
+            symbol = raw_edit["symbol"].strip()
+            if symbol not in symbols:
+                raise CapsuleOutputError(
+                    f"{context}.symbol {symbol!r} does not exist in the capsule"
+                )
+        description: str | None = None
+        if "description" in raw_edit and raw_edit["description"] is not None:
+            if not isinstance(raw_edit["description"], str):
+                raise CapsuleOutputError(f"{context}.description must be a string")
+            description = raw_edit["description"].strip()
+            if len(description) > 300:
+                raise CapsuleOutputError(f"{context}.description exceeds 300 characters")
+        edit: dict[str, Any] = {
+            "file": file_name,
+            "lines": f"{start}-{end}",
+            "find": normalized_find,
+            "replace": replace.replace("\r\n", "\n"),
+        }
+        if symbol:
+            edit["symbol"] = symbol
+        if description:
+            edit["description"] = description
+        validated_edits.append(edit)
+
+    return {
+        "contract": "root_cause_v1",
+        "root_cause": root_cause,
+        "evidence_ids": validated_evidence_ids,
+        "proposed_edits": validated_edits,
+        "constraints": validated_constraints,
+    }
+
+
+def render_validated_plan(validated: dict[str, Any], capsule: Capsule) -> str:
+    """Render a validated root_cause_v1 plan as the bounded developer handoff."""
+
+    summary = re.sub(r"\s+", " ", str(validated["root_cause"])).strip()
+    lines = [
+        "PLAN_READY",
+        f"SUMMARY: {summary}",
+        f"EVIDENCE: {', '.join(validated['evidence_ids'])}",
+    ]
+    constraints = validated.get("constraints") or []
+    if constraints:
+        lines.append("CONSTRAINTS: " + "; ".join(constraints))
+    for index, edit in enumerate(validated["proposed_edits"], start=1):
+        lines.extend(
+            [
+                f"STEP {index}",
+                f"FILE: /workspace/repo/{edit['file']}",
+                f"LINES: {edit['lines']}",
+                "FIND_START",
+                edit["find"],
+                "FIND_END",
+                "REPLACE_START",
+                edit["replace"],
+                "REPLACE_END",
+            ]
+        )
+    rendered = "\n".join(lines) + "\n"
+    if len(rendered) > MAX_PLAN_HANDOFF_CHARS:
+        raise CapsuleOutputError(
+            f"validated plan handoff exceeds {MAX_PLAN_HANDOFF_CHARS} characters"
+        )
+    return rendered
+
+
+def validate_capsule_output(
+    contract: str,
+    output: str,
+    capsule: Capsule,
+) -> tuple[dict[str, Any], str]:
+    """Validate agent output against the capsule task contract.
+
+    Returns ``(structured_result, rendered_handoff)``.
+    """
+
+    name = (contract or "").strip()
+    if name != "root_cause_v1":
+        raise CapsuleOutputError(f"unsupported capsule output contract: {contract!r}")
+    payload = _parse_json_output(output)
+    validated = _validate_root_cause_v1(capsule, payload)
+    handoff = render_validated_plan(validated, capsule)
+    return validated, handoff

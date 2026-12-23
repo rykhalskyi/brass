@@ -35,7 +35,8 @@ from ..capsules.artifacts import (
     parse_capsule_ref,
 )
 from ..capsules.renderer import render_capsule
-from ..capsules.schema import CapsuleRef
+from ..capsules.schema import Capsule, CapsuleRef
+from ..capsules.validation import CapsuleOutputError, validate_capsule_output
 from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
 from ..registries.script_registry import ScriptRegistry
@@ -581,7 +582,7 @@ async def _capsule_context_messages(
     node: WorkflowNode,
     state: WorkflowState,
     config: RunnableConfig | None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], Capsule]:
     context = node.context
     if context is None or not context.capsule:
         raise ValueError("agent node has no capsule context binding")
@@ -617,7 +618,7 @@ async def _capsule_context_messages(
         raise ValueError("capsule artifact target does not match capsule ref")
     rendered = render_capsule(capsule)
     base = list(state.get("messages") or [])
-    return [*base, {"role": "user", "content": rendered}]
+    return [*base, {"role": "user", "content": rendered}], capsule
 
 
 def _context_messages(
@@ -1377,9 +1378,12 @@ def _compile_workflow(
                     and node.context.mode != "off"
                     and bool(node.context.capsule)
                 )
+                capsule: Capsule | None = None
                 if use_capsule:
                     try:
-                        messages = await _capsule_context_messages(node, state, config)
+                        messages, capsule = await _capsule_context_messages(
+                            node, state, config
+                        )
                     except Exception as exc:  # noqa: BLE001 - fail closed
                         error_output = (
                             f"Capsule context failed for node {node.id!r}: {exc}"
@@ -1423,6 +1427,37 @@ def _compile_workflow(
                     node_id=node.id,
                     read_only=node.read_only,
                 )
+                if capsule is not None and result.get("status") == "ok":
+                    try:
+                        validated, handoff = validate_capsule_output(
+                            capsule.task.output_contract,
+                            str(result.get("output") or ""),
+                            capsule,
+                        )
+                    except CapsuleOutputError as exc:
+                        result = {
+                            **result,
+                            "status": "failed",
+                            "output": (
+                                f"Capsule output rejected for node {node.id!r}: {exc}"
+                            ),
+                            "structured": {
+                                "error": str(exc),
+                                "contract": capsule.task.output_contract,
+                            },
+                        }
+                        emit_event(
+                            "capsule_output_invalid",
+                            workflow_id=card.id,
+                            node_id=node.id,
+                            reason=str(exc),
+                        )
+                    else:
+                        result = {
+                            **result,
+                            "output": handoff,
+                            "structured": validated,
+                        }
                 return {
                     "nodes_state": {node.id: result},
                     "agent_results": [result],
