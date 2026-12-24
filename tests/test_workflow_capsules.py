@@ -410,6 +410,42 @@ async def test_workflow_validated_plan_handoff_flows_to_developer(monkeypatch):
     assert "CONSTRAINTS: do not modify public interfaces" in handoff
 
 
+async def test_workflow_repairs_invalid_planner_json_escape_and_continues(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    repaired_json = _VALID_PLANNER_JSON.replace(
+        "Validate returns True when the username is empty.",
+        "Validate returns True when the username isn\\'t set.",
+    )
+    factory = _Factory(
+        {
+            "planner": repaired_json,
+            "developer": "CHANGES_READY\nSUMMARY: fixed invalid username validation",
+        }
+    )
+    workflow = _capsule_workflow(with_develop=True)
+    result = await _run(workflow, factory, "planner", "developer")
+    assert result["status"] == "ok", result.get("final")
+    assert [agent.card.id for agent in factory.agents] == ["planner", "developer"]
+    planner_result = next(
+        item
+        for item in result["agent_results"]
+        if item["agent_id"] == "planner"
+    )
+    assert planner_result["status"] == "ok"
+    assert planner_result["output"].startswith("PLAN_READY")
+    assert planner_result["structured"]["root_cause"] == (
+        "Validate returns True when the username isn't set."
+    )
+    assert len(planner_result["repairs"]) == 1
+    assert "removed backslash before apostrophe" in planner_result["repairs"][0]
+    developer_messages = factory.agents[1].calls[-1]
+    handoff = "\n".join(str(message.get("content")) for message in developer_messages)
+    assert "PLAN_READY" in handoff
+    assert "FIND_START" in handoff
+
+
 async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
     monkeypatch.setenv(
         "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
@@ -443,6 +479,7 @@ async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
     assert planner_result["status"] == "failed"
     assert "Capsule output rejected" in planner_result["output"]
     assert "evidence id 'E99'" in planner_result["output"]
+    assert planner_result["raw_output"] == invalid
     assert "Capsule output rejected" in result["final"]
 
 

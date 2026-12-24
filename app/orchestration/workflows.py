@@ -36,7 +36,10 @@ from ..capsules.artifacts import (
 )
 from ..capsules.renderer import render_capsule
 from ..capsules.schema import Capsule, CapsuleRef
-from ..capsules.validation import CapsuleOutputError, validate_capsule_output
+from ..capsules.validation import (
+    CapsuleOutputError,
+    validate_capsule_output_with_meta,
+)
 from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
 from ..registries.script_registry import ScriptRegistry
@@ -68,6 +71,7 @@ logger = logging.getLogger(__name__)
 START_ID = "START"
 END_ID = "END"
 CAPSULE_BUILD_SCRIPT_ID = "capsule_build"
+MAX_REJECTED_RAW_OUTPUT_CHARS = 4000
 
 
 class BranchCase(BaseModel):
@@ -1458,10 +1462,11 @@ def _compile_workflow(
                     read_only=node.read_only,
                 )
                 if capsule is not None and result.get("status") == "ok":
+                    raw_output = str(result.get("output") or "")
                     try:
-                        validated, handoff = validate_capsule_output(
+                        validation = validate_capsule_output_with_meta(
                             capsule.task.output_contract,
-                            str(result.get("output") or ""),
+                            raw_output,
                             capsule,
                         )
                     except CapsuleOutputError as exc:
@@ -1471,6 +1476,7 @@ def _compile_workflow(
                             "output": (
                                 f"Capsule output rejected for node {node.id!r}: {exc}"
                             ),
+                            "raw_output": raw_output[:MAX_REJECTED_RAW_OUTPUT_CHARS],
                             "structured": {
                                 "error": str(exc),
                                 "contract": capsule.task.output_contract,
@@ -1485,9 +1491,20 @@ def _compile_workflow(
                     else:
                         result = {
                             **result,
-                            "output": handoff,
-                            "structured": validated,
+                            "output": validation.handoff,
+                            "structured": validation.structured,
                         }
+                        if validation.repairs:
+                            repairs = [
+                                repair.describe() for repair in validation.repairs
+                            ]
+                            result["repairs"] = repairs
+                            emit_event(
+                                "capsule_output_repaired",
+                                workflow_id=card.id,
+                                node_id=node.id,
+                                repairs=repairs,
+                            )
                 return {
                     "nodes_state": {node.id: result},
                     "agent_results": [result],

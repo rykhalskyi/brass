@@ -40,7 +40,12 @@ from .schema import (
     Target,
     Task,
 )
-from .validation import CapsuleOutputError, validate_capsule_output
+from .validation import (
+    CapsuleOutputError,
+    CapsuleOutputValidation,
+    validate_capsule_output,
+    validate_capsule_output_with_meta,
+)
 from .version import (
     BUILDER_NAME,
     BUILDER_VERSION,
@@ -60,6 +65,7 @@ __all__ = [
     "Capsule",
     "CapsuleBuildError",
     "CapsuleOutputError",
+    "CapsuleOutputValidation",
     "CapsuleRef",
     "EvidenceCandidate",
     "EvidenceItem",
@@ -88,5 +94,6 @@ __all__ = [
     "read_artifact",
     "render_capsule",
     "validate_capsule_output",
+    "validate_capsule_output_with_meta",
     "write_artifact",
 ]

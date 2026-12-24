@@ -14,6 +14,7 @@ from app.capsules import (
     PascalAdapter,
     build_capsule,
     validate_capsule_output,
+    validate_capsule_output_with_meta,
 )
 from app.orchestration.expressions import render_value
 from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
@@ -298,6 +299,93 @@ def test_validator_exact_find_works_with_normal_code_preserved(tmp_path):
     )
     assert structured["proposed_edits"][0]["file"] == "app/login.py"
     assert "token = os.environ['X']" in handoff
+
+
+def _normal_code_capsule(tmp_path):
+    repo = tmp_path / "normalcode"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "login.py").write_text(
+        "class Login:\n"
+        "    def login(self, password: SecretStr) -> str:\n"
+        "        token = os.environ['X']\n"
+        "        self.password = get_password()\n"
+        "        if secret: do()\n"
+        "        return token\n"
+    )
+    capsule = build_capsule(
+        BuildRequest(
+            repo_root=repo,
+            problem_text="login fails",
+            hints="login token password",
+            explicit_target="py:app/login.py#Login.login",
+            max_tokens=2000,
+        )
+    )
+    payload = {
+        "root_cause": "The login helper throws when the token is missing.",
+        "evidence_ids": ["E1"],
+        "proposed_edits": [
+            {
+                "file": "app/login.py",
+                "lines": "3-5",
+                "symbol": "py:app/login.py#Login.login",
+                "find": (
+                    "        token = os.environ['X']\n"
+                    "        self.password = get_password()\n"
+                    "        if secret: do()"
+                ),
+                "replace": (
+                    "        token = os.environ.get('X', '')\n"
+                    "        self.password = get_password() or ''\n"
+                    "        if secret: do()"
+                ),
+            }
+        ],
+        "constraints": [],
+    }
+    return capsule, payload
+
+
+def test_root_cause_v1_repairs_invalid_apostrophe_escape_in_find(tmp_path):
+    capsule, payload = _normal_code_capsule(tmp_path)
+    output = json.dumps(payload).replace(
+        "os.environ['X']", "os.environ[\\'X\\']"
+    )
+    validation = validate_capsule_output_with_meta("root_cause_v1", output, capsule)
+    assert validation.structured["proposed_edits"][0]["find"].startswith(
+        "        token = os.environ['X']"
+    )
+    assert validation.repairs
+    assert all(repair.kind == "apostrophe" for repair in validation.repairs)
+    assert all(
+        "removed backslash before apostrophe" in repair.describe()
+        for repair in validation.repairs
+    )
+
+
+def test_root_cause_v1_uses_alternative_repair_when_first_mismatches(tmp_path):
+    capsule, payload = _normal_code_capsule(tmp_path)
+    payload["proposed_edits"][0]["find"] = "        if secret: do()"
+    payload["proposed_edits"][0]["lines"] = "5-5"
+    output = json.dumps(payload).replace("if secret: do()", "if secret: do\\(\\)")
+    validation = validate_capsule_output_with_meta("root_cause_v1", output, capsule)
+    assert validation.structured["proposed_edits"][0]["find"] == "        if secret: do()"
+    assert validation.repairs
+    assert all(repair.kind == "drop" for repair in validation.repairs)
+    assert all(
+        "removed invalid backslash" in repair.describe()
+        for repair in validation.repairs
+    )
+
+
+def test_root_cause_v1_accepts_unescaped_control_char_as_repair(tmp_path):
+    capsule, payload = _normal_code_capsule(tmp_path)
+    payload["root_cause"] = "The login helper\nthrows when the token is missing."
+    output = json.dumps(payload).replace("\\n", "\n")
+    validation = validate_capsule_output_with_meta("root_cause_v1", output, capsule)
+    assert validation.structured["root_cause"] == payload["root_cause"]
+    assert validation.repairs
+    assert validation.repairs[-1].kind == "control_char"
 
 
 def test_bug_fix_local_sample_renders_readable_task_args():
