@@ -72,6 +72,7 @@ logger = logging.getLogger(__name__)
 START_ID = "START"
 END_ID = "END"
 CAPSULE_BUILD_SCRIPT_ID = "capsule_build"
+MAX_EVENT_RAW_OUTPUT_CHARS = 2000
 
 
 class BranchCase(BaseModel):
@@ -1470,6 +1471,14 @@ def _compile_workflow(
                             capsule,
                         )
                     except CapsuleOutputError as exc:
+                        settings = get_settings()
+                        preview_limit = max(
+                            0,
+                            min(
+                                settings.capsule_raw_output_chars,
+                                MAX_EVENT_RAW_OUTPUT_CHARS,
+                            ),
+                        )
                         result = {
                             **result,
                             "status": "failed",
@@ -1485,7 +1494,6 @@ def _compile_workflow(
                                 "contract": capsule.task.output_contract,
                             },
                         }
-                        settings = get_settings()
                         if settings.capsule_debug_raw_output:
                             limit = max(0, settings.capsule_raw_output_chars)
                             result["raw_output"] = raw_output[:limit]
@@ -1495,6 +1503,9 @@ def _compile_workflow(
                             workflow_id=card.id,
                             node_id=node.id,
                             reason=str(exc),
+                            raw_output_preview=raw_output[:preview_limit],
+                            raw_output_truncated=len(raw_output) > preview_limit,
+                            raw_output_chars=len(raw_output),
                         )
                     else:
                         result = {

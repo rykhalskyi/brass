@@ -453,6 +453,12 @@ async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
     monkeypatch.setenv(
         "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
     )
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        workflows_module,
+        "emit_event",
+        lambda name, **fields: events.append((name, fields)),
+    )
     invalid = json.dumps(
         {
             "root_cause": "Validate returns True when empty.",
@@ -487,12 +493,25 @@ async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
     assert planner_result["raw_output_sha256"] == hashlib.sha256(
         invalid.encode("utf-8")
     ).hexdigest()
+    invalid_event = next(
+        fields for name, fields in events if name == "capsule_output_invalid"
+    )
+    assert "evidence id 'E99'" in invalid_event["reason"]
+    assert invalid_event["raw_output_preview"] == invalid
+    assert invalid_event["raw_output_truncated"] is False
+    assert invalid_event["raw_output_chars"] == len(invalid)
     assert "Capsule output rejected" in result["final"]
 
 
 async def test_workflow_rejected_raw_output_is_gated_by_debug_setting(monkeypatch):
     monkeypatch.setenv(
         "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        workflows_module,
+        "emit_event",
+        lambda name, **fields: events.append((name, fields)),
     )
     monkeypatch.setattr(
         workflows_module,
@@ -510,6 +529,11 @@ async def test_workflow_rejected_raw_output_is_gated_by_debug_setting(monkeypatc
     assert planner_result["raw_output"] == invalid[:20]
     assert planner_result["raw_output_truncated"] is True
     assert planner_result["raw_output_chars"] == len(invalid)
+    invalid_event = next(
+        fields for name, fields in events if name == "capsule_output_invalid"
+    )
+    assert invalid_event["raw_output_preview"] == invalid[:20]
+    assert invalid_event["raw_output_truncated"] is True
 
 
 async def test_workflow_generic_context_when_capsule_mode_off_or_auto_without_binding():
