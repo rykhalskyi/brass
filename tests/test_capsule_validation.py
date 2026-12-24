@@ -16,6 +16,7 @@ from app.capsules import (
     validate_capsule_output,
     validate_capsule_output_with_meta,
 )
+from app.capsules.json_repair import repair_candidates
 from app.orchestration.expressions import render_value
 from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
 from app.registries.script_registry import ScriptRegistry
@@ -386,6 +387,52 @@ def test_root_cause_v1_accepts_unescaped_control_char_as_repair(tmp_path):
     assert validation.structured["root_cause"] == payload["root_cause"]
     assert validation.repairs
     assert validation.repairs[-1].kind == "control_char"
+    assert validation.repairs[-1].describe() == "accepted unescaped control character(s)"
+
+
+def test_root_cause_v1_repairs_apostrophe_preserving_literal_backslash(tmp_path):
+    repo = tmp_path / "quotes"
+    (repo / "app").mkdir(parents=True)
+    source_line = "    s = 'it\\'s'"
+    (repo / "app" / "quotes.py").write_text(
+        "def f():\n" + source_line + "\n    return s\n"
+    )
+    capsule = build_capsule(
+        BuildRequest(
+            repo_root=repo,
+            problem_text="quote string fails",
+            hints="quotes",
+            explicit_target="py:app/quotes.py#f",
+            max_tokens=2000,
+        )
+    )
+    payload = {
+        "root_cause": "The quote string is malformed.",
+        "evidence_ids": ["E1"],
+        "proposed_edits": [
+            {
+                "file": "app/quotes.py",
+                "lines": "2-2",
+                "symbol": "py:app/quotes.py#f",
+                "find": source_line,
+                "replace": "    s = 'its'",
+            }
+        ],
+        "constraints": [],
+    }
+    output = json.dumps(payload).replace("\\\\'", "\\'")
+    validation = validate_capsule_output_with_meta("root_cause_v1", output, capsule)
+    assert validation.structured["proposed_edits"][0]["find"] == source_line
+    assert [repair.kind for repair in validation.repairs] == ["escape"]
+
+
+def test_repair_candidates_are_bounded_and_keep_primary_and_drop_all():
+    text = r'"\p \q \x \y"'
+    candidates = repair_candidates(text, limit=8)
+    assert len(candidates) == 8
+    assert candidates[0].text == r'"\\p \\q \\x \\y"'
+    assert any(candidate.text == r'"p q x y"' for candidate in candidates)
+    assert len(repair_candidates(text, limit=1)) == 1
 
 
 def test_bug_fix_local_sample_renders_readable_task_args():

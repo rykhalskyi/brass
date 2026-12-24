@@ -17,7 +17,7 @@ _VALID_ESCAPES = frozenset('"\\/bfnrtu')
 @dataclass(frozen=True)
 class JsonRepair:
     kind: str
-    offset: int
+    offset: int | None
     original: str
     replacement: str
 
@@ -29,7 +29,9 @@ class JsonRepair:
         if self.kind == "drop":
             return f"removed invalid backslash at char {self.offset}"
         if self.kind == "control_char":
-            return f"accepted unescaped control character at char {self.offset}"
+            return "accepted unescaped control character(s)"
+        if self.offset is None:
+            return self.kind
         return f"{self.kind} at char {self.offset}"
 
     def to_dict(self) -> dict[str, object]:
@@ -99,10 +101,15 @@ def repair_candidates(
 ) -> list[JsonRepairCandidate]:
     """Return deterministic candidate texts for invalid backslash escapes.
 
-    The first candidate preserves a literal backslash for non-apostrophe
-    invalid escapes and drops the backslash before an apostrophe. Alternative
-    candidates drop the backslash instead, so contract validation can choose
-    the interpretation whose exact source text matches the capsule evidence.
+    The first candidate drops the backslash before an apostrophe (common in
+    prose) and preserves a literal backslash for other invalid escapes.
+    Alternative candidates try the other interpretation, so contract
+    validation can choose the one whose exact source text matches the capsule
+    evidence. Offsets in ``JsonRepair`` refer to the original input text.
+
+    Candidates are bounded by ``limit`` (default 8). With more than three
+    independent two-choice invalid escapes, some mixed interpretations are
+    intentionally not explored; validation still fails closed.
     """
 
     if limit < 1:
@@ -115,7 +122,12 @@ def repair_candidates(
     for offset, next_char in invalid:
         original = "\\" + next_char
         if next_char == "'":
-            choices.append([("'", JsonRepair("apostrophe", offset, original, "'"))])
+            choices.append(
+                [
+                    ("'", JsonRepair("apostrophe", offset, original, "'")),
+                    ("\\\\'", JsonRepair("escape", offset, original, "\\\\'")),
+                ]
+            )
         elif next_char == "":
             choices.append([("\\\\", JsonRepair("escape", offset, original, "\\\\"))])
         else:
@@ -143,7 +155,13 @@ def repair_candidates(
 
     primary = tuple(options[0] for options in choices)
     add_candidate(primary)
-    drop_all = tuple(options[-1] for options in choices)
+    drop_all = tuple(
+        next(
+            (option for option in options if option[1].kind in ("apostrophe", "drop")),
+            options[0],
+        )
+        for options in choices
+    )
     if len(candidates) < limit:
         add_candidate(drop_all)
     for combination in product(*choices):

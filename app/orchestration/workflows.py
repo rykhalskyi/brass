@@ -40,6 +40,7 @@ from ..capsules.validation import (
     CapsuleOutputError,
     validate_capsule_output_with_meta,
 )
+from ..config import get_settings
 from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
 from ..registries.script_registry import ScriptRegistry
@@ -71,7 +72,6 @@ logger = logging.getLogger(__name__)
 START_ID = "START"
 END_ID = "END"
 CAPSULE_BUILD_SCRIPT_ID = "capsule_build"
-MAX_REJECTED_RAW_OUTPUT_CHARS = 4000
 
 
 class BranchCase(BaseModel):
@@ -1422,7 +1422,7 @@ def _compile_workflow(
                         error_output = (
                             f"Capsule context failed for node {node.id!r}: {exc}"
                         )
-                        result = {
+                        result: dict[str, Any] = {
                             "agent_id": node.ref or "",
                             "output": error_output,
                             "status": "failed",
@@ -1476,12 +1476,20 @@ def _compile_workflow(
                             "output": (
                                 f"Capsule output rejected for node {node.id!r}: {exc}"
                             ),
-                            "raw_output": raw_output[:MAX_REJECTED_RAW_OUTPUT_CHARS],
+                            "raw_output_chars": len(raw_output),
+                            "raw_output_sha256": hashlib.sha256(
+                                raw_output.encode("utf-8")
+                            ).hexdigest(),
                             "structured": {
                                 "error": str(exc),
                                 "contract": capsule.task.output_contract,
                             },
                         }
+                        settings = get_settings()
+                        if settings.capsule_debug_raw_output:
+                            limit = max(0, settings.capsule_raw_output_chars)
+                            result["raw_output"] = raw_output[:limit]
+                            result["raw_output_truncated"] = len(raw_output) > limit
                         emit_event(
                             "capsule_output_invalid",
                             workflow_id=card.id,

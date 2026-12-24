@@ -49,7 +49,7 @@ def _parse_json_candidate(
         if not exc.msg.startswith("Invalid control character"):
             raise
         payload = json.loads(candidate.text, strict=False)
-        repair = JsonRepair("control_char", exc.pos, "", "")
+        repair = JsonRepair("control_char", None, "", "")
         return payload, (*candidate.repairs, repair)
 
 

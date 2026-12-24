@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +20,7 @@ from app.capsules import (
     render_capsule,
 )
 from app.capsules.artifacts import parse_capsule_ref
+from app.orchestration import workflows as workflows_module
 from app.orchestration.graph import build_graph
 from app.orchestration.workflows import (
     WorkflowCard,
@@ -479,8 +482,34 @@ async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
     assert planner_result["status"] == "failed"
     assert "Capsule output rejected" in planner_result["output"]
     assert "evidence id 'E99'" in planner_result["output"]
-    assert planner_result["raw_output"] == invalid
+    assert "raw_output" not in planner_result
+    assert planner_result["raw_output_chars"] == len(invalid)
+    assert planner_result["raw_output_sha256"] == hashlib.sha256(
+        invalid.encode("utf-8")
+    ).hexdigest()
     assert "Capsule output rejected" in result["final"]
+
+
+async def test_workflow_rejected_raw_output_is_gated_by_debug_setting(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    monkeypatch.setattr(
+        workflows_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            capsule_debug_raw_output=True,
+            capsule_raw_output_chars=20,
+        ),
+    )
+    invalid = "{not json " + "x" * 40
+    factory = _Factory({"planner": invalid})
+    result = await _run(_capsule_workflow(), factory)
+    assert result["status"] == "failed"
+    planner_result = result["agent_results"][0]
+    assert planner_result["raw_output"] == invalid[:20]
+    assert planner_result["raw_output_truncated"] is True
+    assert planner_result["raw_output_chars"] == len(invalid)
 
 
 async def test_workflow_generic_context_when_capsule_mode_off_or_auto_without_binding():
