@@ -36,7 +36,11 @@ from ..capsules.artifacts import (
 )
 from ..capsules.renderer import render_capsule
 from ..capsules.schema import Capsule, CapsuleRef
-from ..capsules.validation import CapsuleOutputError, validate_capsule_output
+from ..capsules.validation import (
+    CapsuleOutputError,
+    validate_capsule_output_with_meta,
+)
+from ..config import get_settings
 from ..persistence.approvals import ApprovalConflict
 from ..registries.mcp_registry import McpRegistry
 from ..registries.script_registry import ScriptRegistry
@@ -1418,7 +1422,7 @@ def _compile_workflow(
                         error_output = (
                             f"Capsule context failed for node {node.id!r}: {exc}"
                         )
-                        result = {
+                        result: dict[str, Any] = {
                             "agent_id": node.ref or "",
                             "output": error_output,
                             "status": "failed",
@@ -1458,10 +1462,11 @@ def _compile_workflow(
                     read_only=node.read_only,
                 )
                 if capsule is not None and result.get("status") == "ok":
+                    raw_output = str(result.get("output") or "")
                     try:
-                        validated, handoff = validate_capsule_output(
+                        validation = validate_capsule_output_with_meta(
                             capsule.task.output_contract,
-                            str(result.get("output") or ""),
+                            raw_output,
                             capsule,
                         )
                     except CapsuleOutputError as exc:
@@ -1471,11 +1476,20 @@ def _compile_workflow(
                             "output": (
                                 f"Capsule output rejected for node {node.id!r}: {exc}"
                             ),
+                            "raw_output_chars": len(raw_output),
+                            "raw_output_sha256": hashlib.sha256(
+                                raw_output.encode("utf-8")
+                            ).hexdigest(),
                             "structured": {
                                 "error": str(exc),
                                 "contract": capsule.task.output_contract,
                             },
                         }
+                        settings = get_settings()
+                        if settings.capsule_debug_raw_output:
+                            limit = max(0, settings.capsule_raw_output_chars)
+                            result["raw_output"] = raw_output[:limit]
+                            result["raw_output_truncated"] = len(raw_output) > limit
                         emit_event(
                             "capsule_output_invalid",
                             workflow_id=card.id,
@@ -1485,9 +1499,20 @@ def _compile_workflow(
                     else:
                         result = {
                             **result,
-                            "output": handoff,
-                            "structured": validated,
+                            "output": validation.handoff,
+                            "structured": validation.structured,
                         }
+                        if validation.repairs:
+                            repairs = [
+                                repair.describe() for repair in validation.repairs
+                            ]
+                            result["repairs"] = repairs
+                            emit_event(
+                                "capsule_output_repaired",
+                                workflow_id=card.id,
+                                node_id=node.id,
+                                repairs=repairs,
+                            )
                 return {
                     "nodes_state": {node.id: result},
                     "agent_results": [result],

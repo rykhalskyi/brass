@@ -24,6 +24,8 @@ body: |
     Never add or remove indentation. replace is the exact replacement text.
   - Respect the capsule constraints and do not change public interfaces unless
     the capsule requires it.
+  - Use only valid JSON string escapes (\" \\ \/ \b \f \n \r \t \uXXXX).
+    Never write \' for an apostrophe; write the apostrophe as-is.
   - Keep the whole JSON compact (under 1800 characters). Output JSON only; if
     the capsule lacks enough evidence, still return the best-supported JSON
     without inventing missing evidence.

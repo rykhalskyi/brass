@@ -83,6 +83,12 @@ class Settings(BaseSettings):
     # Streaming progress messages (persistent chat lines alongside live status)
     progress_messages: bool = True
 
+    # Capsule diagnostics: rejected planner output may contain repository source
+    # code or unintended model output, so keep it out of workflow results unless
+    # explicitly enabled for debugging.
+    capsule_debug_raw_output: bool = False
+    capsule_raw_output_chars: int = 4000
+
     # Defaults
     default_model: str = "llama3.2-3b-cpp"
 

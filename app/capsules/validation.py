@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
+from .json_repair import JsonRepair, JsonRepairCandidate, repair_candidates
 from .schema import Capsule
 
 MAX_PLAN_HANDOFF_CHARS = 1900
@@ -21,20 +23,72 @@ class CapsuleOutputError(ValueError):
     """Raised when a capsule-bound agent output violates its contract."""
 
 
-def _parse_json_output(output: str) -> dict[str, Any]:
+@dataclass(frozen=True)
+class CapsuleOutputValidation:
+    structured: dict[str, Any]
+    handoff: str
+    repairs: tuple[JsonRepair, ...] = ()
+
+
+def _strip_json_fences(output: str) -> str:
     text = (output or "").strip()
     if not text:
         raise CapsuleOutputError("agent output is empty")
     fence = _FENCED_JSON_RE.search(text)
     if fence:
         text = fence.group(1).strip()
+    return text
+
+
+def _parse_json_candidate(
+    candidate: JsonRepairCandidate,
+) -> tuple[Any, tuple[JsonRepair, ...]]:
+    try:
+        return json.loads(candidate.text), candidate.repairs
+    except json.JSONDecodeError as exc:
+        if not exc.msg.startswith("Invalid control character"):
+            raise
+        payload = json.loads(candidate.text, strict=False)
+        repair = JsonRepair("control_char", None, "", "")
+        return payload, (*candidate.repairs, repair)
+
+
+def _parse_json_output_candidates(
+    output: str,
+) -> list[tuple[dict[str, Any], tuple[JsonRepair, ...]]]:
+    text = _strip_json_fences(output)
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise CapsuleOutputError(f"malformed structured output JSON: {exc}") from exc
-    if not isinstance(payload, dict):
+        original_error: json.JSONDecodeError | None = exc
+    else:
+        if not isinstance(payload, dict):
+            raise CapsuleOutputError("structured output must be a JSON object")
+        return [(payload, ())]
+
+    parsed: list[tuple[dict[str, Any], tuple[JsonRepair, ...]]] = []
+    saw_non_object = False
+    for candidate in repair_candidates(text):
+        try:
+            payload, repairs = _parse_json_candidate(candidate)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            saw_non_object = True
+            continue
+        parsed.append((payload, repairs))
+    if parsed:
+        return parsed
+    if saw_non_object:
         raise CapsuleOutputError("structured output must be a JSON object")
-    return payload
+    assert original_error is not None
+    raise CapsuleOutputError(
+        f"malformed structured output JSON: {original_error}"
+    ) from original_error
+
+
+def _parse_json_output(output: str) -> dict[str, Any]:
+    return _parse_json_output_candidates(output)[0][0]
 
 
 def _capsule_source_lines(capsule: Capsule) -> dict[int, str]:
@@ -268,6 +322,34 @@ def render_validated_plan(validated: dict[str, Any], capsule: Capsule) -> str:
     return rendered
 
 
+def validate_capsule_output_with_meta(
+    contract: str,
+    output: str,
+    capsule: Capsule,
+) -> CapsuleOutputValidation:
+    """Validate agent output and report any deterministic JSON repairs."""
+
+    name = (contract or "").strip()
+    if name != "root_cause_v1":
+        raise CapsuleOutputError(f"unsupported capsule output contract: {contract!r}")
+    first_error: CapsuleOutputError | None = None
+    for payload, repairs in _parse_json_output_candidates(output):
+        try:
+            validated = _validate_root_cause_v1(capsule, payload)
+            handoff = render_validated_plan(validated, capsule)
+        except CapsuleOutputError as exc:
+            if first_error is None:
+                first_error = exc
+            continue
+        return CapsuleOutputValidation(
+            structured=validated,
+            handoff=handoff,
+            repairs=repairs,
+        )
+    assert first_error is not None
+    raise first_error
+
+
 def validate_capsule_output(
     contract: str,
     output: str,
@@ -278,10 +360,5 @@ def validate_capsule_output(
     Returns ``(structured_result, rendered_handoff)``.
     """
 
-    name = (contract or "").strip()
-    if name != "root_cause_v1":
-        raise CapsuleOutputError(f"unsupported capsule output contract: {contract!r}")
-    payload = _parse_json_output(output)
-    validated = _validate_root_cause_v1(capsule, payload)
-    handoff = render_validated_plan(validated, capsule)
-    return validated, handoff
+    validation = validate_capsule_output_with_meta(contract, output, capsule)
+    return validation.structured, validation.handoff
