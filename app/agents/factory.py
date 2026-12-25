@@ -10,23 +10,14 @@ from openai import AsyncOpenAI
 from ..security.approval import Approver
 from ..security.context import UserContext
 from ..security.policy import Authorizer
-from ..services.tool_selection import ToolSelector
 from .generic import GenericAgent
 from .registry import AgentCard
 from .resolver import ResourceBundle
 
 
 class AgentFactory:
-    def __init__(
-        self,
-        client: AsyncOpenAI,
-        tool_selector: ToolSelector | None = None,
-    ) -> None:
+    def __init__(self, client: AsyncOpenAI) -> None:
         self._client = client
-        self._tool_selector = tool_selector
-
-    def set_tool_selector(self, tool_selector: ToolSelector | None) -> None:
-        self._tool_selector = tool_selector
 
     def build(
         self,
@@ -59,6 +50,5 @@ class AgentFactory:
                 node_id=node_id,
                 resume_state=resume_state,
                 progress_callback=progress_callback,
-                tool_selector=self._tool_selector,
             )
         raise ValueError(f"unsupported agent kind: {card.kind!r}")

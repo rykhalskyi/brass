@@ -41,7 +41,6 @@ from .services.registry_runtime import (
 )
 from .services.runs import RunManager
 from .services.sandbox import SandboxConfig, SandboxManager
-from .services.tool_selection import ToolSelector
 from .services.tracing import shutdown_tracing
 
 logger = logging.getLogger(__name__)
@@ -196,8 +195,6 @@ async def lifespan(app: FastAPI):
     app.state.factory = factory
     app.state.sandbox_manager = sandbox_manager
     app.state.workflow_registry = workflow_manager
-    tool_selector = ToolSelector(Embeddings(client, routing_settings))
-    factory.set_tool_selector(tool_selector)
     run_manager = RunManager(sandbox_manager, approval_store)
     app.state.run_manager = run_manager
 

@@ -42,22 +42,11 @@ resources:
   mcp:
     - ragatool
     - pullini
-  tools:
-    - "ragatool:collection_list"
-    - "ragatool:query_collection"
-    - "ragatool:get_single_summary"
-    - "ragatool:get_wiki_index"
-    - "ragatool:get_wiki_page"
-    - "pullini:list_artifacts"
-    - "pullini:get_artifact"
-    - "pullini:list_pages"
-    - "pullini:get_page"
   skills:
     - k8s-triage
 
 execution:
   max_iterations: 5
-  timeout_seconds: 300
+  timeout_seconds: 120
   allow_delegation: false
   citations: "off"
-  tool_protocol: native

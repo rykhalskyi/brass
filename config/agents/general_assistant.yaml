@@ -54,8 +54,8 @@ activation:
   priority: 10
 
 prompt:
-  provider: local
-  name: general_assistant
+  provider: langfuse
+  name: general-assistant
   label: production
 
 model:
@@ -68,19 +68,12 @@ resources:
   mcp:
     - ragatool
     - pullini
-  skills: []
+  skills:
+    - haiku
+    - artefact
 
 execution:
   max_iterations: 5
-  timeout_seconds: 300
+  timeout_seconds: 120
   allow_delegation: false
   citations: "off"
-  tool_protocol: native
-  stop_on_duplicate_tool_call: true
-  tool_selection:
-    mode: lexical
-    top_k: 3
-    min_similarity: 0.25
-    always_include: []
-    meta_tool: false
-    meta_tool_k: 8
