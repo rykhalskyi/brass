@@ -34,4 +34,3 @@ execution:
   timeout_seconds: 120
   allow_delegation: false
   citations: "off"
-  tool_protocol: native

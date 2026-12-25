@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import (
@@ -54,7 +54,6 @@ from ..services.sandbox import (
     sandbox_mcp_tool,
     sandbox_tool_specs,
 )
-from ..services.tool_selection import ToolEntry, ToolSelector
 from ..services.tracing import generation, span
 from .registry import AgentCard
 from .resolver import ResourceBundle
@@ -68,29 +67,8 @@ _EMPTY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
 # local tool to pull a body into context only when it needs it (D-33).
 _SKILL_SERVER_ID = "brass"
 _SKILL_TOOL = "load_skill"
-_SEARCH_TOOL = "search_tools"
-_SEARCH_TOOL_NAME = f"{_SKILL_SERVER_ID}__{_SEARCH_TOOL}"
 _MAX_SKILL_CHARS = 4_000
 _SANDBOX_SERVER_ID = "sandbox"
-
-
-def _latest_user_text(messages: list[dict[str, Any]]) -> str:
-    for message in reversed(messages):
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        content = message.get("content")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for item in content:
-                if isinstance(item, dict) and isinstance(item.get("text"), str):
-                    parts.append(item["text"])
-            if parts:
-                return "\n".join(parts)
-        if content is not None:
-            return json.dumps(content, ensure_ascii=False, default=str)
-    return ""
 
 
 def _usage_details(usage: Any) -> dict[str, int] | None:
@@ -257,7 +235,6 @@ class GenericAgent:
         node_id: str | None = None,
         resume_state: dict[str, Any] | None = None,
         progress_callback: Callable[[str, str], None] | None = None,
-        tool_selector: ToolSelector | None = None,
     ) -> None:
         self.card = card
         self._client = client
@@ -268,7 +245,6 @@ class GenericAgent:
         self._request_id = request_id
         self._conversation_id = conversation_id
         self._progress_callback = progress_callback
-        self._tool_selector = tool_selector
         bundle_sandbox = bundle.sandbox if bundle is not None else None
         self._sandbox_id = sandbox_id or getattr(bundle_sandbox, "id", None)
         self._workflow_id = workflow_id
@@ -276,8 +252,6 @@ class GenericAgent:
         self._resume_state = resume_state or {}
         self._approval_cursor: dict[str, Any] | None = None
         self._tool_bindings: list[_ToolBinding] | None = None
-        self._active_tool_names: set[str] = set()
-        self._last_activation: tuple[str, ...] = ()
         skills = bundle.skills if bundle is not None else []
         self._skills_by_id = {skill.id: skill for skill in skills}
         self._loaded_skills: set[str] = set()
@@ -694,218 +668,9 @@ class GenericAgent:
                 for tool in tools
                 if self._tool_authorized(server.id, tool.name)
             )
-        selection = self.card.execution.tool_selection
-        if selection.meta_tool and any(binding.server is not None for binding in bindings):
-            meta_tool = McpTool(
-                name=_SEARCH_TOOL,
-                description=(
-                    "Find available MCP tools by describing what you need; matching "
-                    "tools become callable on the next turn."
-                ),
-                input_schema={
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "What you need to do",
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 12,
-                        },
-                    },
-                    "required": ["query"],
-                },
-            )
-            bindings.append(
-                _ToolBinding(
-                    tool=meta_tool,
-                    name=_expose_name(_SKILL_SERVER_ID, _SEARCH_TOOL, used),
-                    handler=self._search_tools,
-                    server_id=_SKILL_SERVER_ID,
-                )
-            )
         if bindings or not failed:
             self._tool_bindings = bindings
         return bindings
-
-    def _tool_entry(self, binding: _ToolBinding) -> ToolEntry:
-        return ToolEntry(
-            name=binding.name,
-            server_id=self._binding_server_id(binding),
-            description=binding.tool.description,
-            input_schema=binding.tool.input_schema or _EMPTY_SCHEMA,
-        )
-
-    @staticmethod
-    def _bindings_for_names(
-        all_bindings: list[_ToolBinding], names: set[str]
-    ) -> list[_ToolBinding]:
-        return [binding for binding in all_bindings if binding.name in names]
-
-    async def _initial_active_bindings(
-        self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
-    ) -> list[_ToolBinding]:
-        selection = self.card.execution.tool_selection
-        cursor = self._agent_resume_cursor()
-        if cursor is not None and isinstance(cursor.get("active_tool_names"), list):
-            restored_names = {
-                name for name in cursor["active_tool_names"] if isinstance(name, str)
-            }
-            restored = self._bindings_for_names(bindings, restored_names)
-            if restored:
-                self._active_tool_names = {binding.name for binding in restored}
-                return restored
-        if selection.mode == "off":
-            self._active_tool_names = {binding.name for binding in bindings}
-            return list(bindings)
-
-        always_names: set[str] = set()
-        selectable: list[_ToolBinding] = []
-        for binding in bindings:
-            server_id = self._binding_server_id(binding)
-            if binding.server is None:
-                always_names.add(binding.name)
-                continue
-            spec = f"{server_id}:{binding.tool.name}"
-            if any(
-                fnmatchcase(spec, pattern) for pattern in selection.always_include
-            ):
-                always_names.add(binding.name)
-            else:
-                selectable.append(binding)
-
-        selected_names: set[str] = set()
-        if selectable:
-            query = _latest_user_text(messages)
-            if self._tool_selector is None:
-                emit_event(
-                    "tool_selection_failed",
-                    agent_id=self.card.id,
-                    reason="selector_unavailable",
-                )
-                selected_names = {binding.name for binding in selectable}
-            else:
-                mode: Literal["embedding", "hybrid"] = (
-                    "hybrid" if selection.mode == "hybrid" else "embedding"
-                )
-                try:
-                    hits = await self._tool_selector.select(
-                        query,
-                        [self._tool_entry(binding) for binding in selectable],
-                        mode=mode,
-                        top_k=selection.top_k,
-                        min_similarity=selection.min_similarity,
-                    )
-                    selected_names = {hit.entry.name for hit in hits}
-                except Exception as exc:  # noqa: BLE001 - fail open to all tools
-                    emit_event(
-                        "tool_selection_failed",
-                        agent_id=self.card.id,
-                        reason=type(exc).__name__,
-                        detail=str(exc)[:200],
-                    )
-                    selected_names = {binding.name for binding in selectable}
-
-        active_names = always_names | selected_names
-        emit_event(
-            "tool_selection",
-            agent_id=self.card.id,
-            mode=selection.mode,
-            candidates=len(selectable),
-            selected=sorted(selected_names),
-            top_k=selection.top_k,
-        )
-        self._active_tool_names = set(active_names)
-        return self._bindings_for_names(bindings, active_names)
-
-    async def _search_tools(self, arguments: dict[str, Any]) -> McpToolResult:
-        query = arguments.get("query")
-        if not isinstance(query, str) or not query.strip():
-            return McpToolResult("Tool error: query must be a non-empty string.", is_error=True)
-        selection = self.card.execution.tool_selection
-        raw_limit = arguments.get("limit", selection.meta_tool_k)
-        try:
-            limit = int(raw_limit)
-        except (TypeError, ValueError):
-            limit = selection.meta_tool_k
-        limit = max(1, min(12, limit))
-        all_bindings = await self._catalog()
-        candidates = [
-            binding
-            for binding in all_bindings
-            if binding.server is not None
-            and binding.name not in self._active_tool_names
-        ]
-        if not candidates:
-            return McpToolResult("No additional MCP tools are available.")
-        if self._tool_selector is None:
-            emit_event(
-                "tool_selection_failed",
-                agent_id=self.card.id,
-                reason="selector_unavailable",
-            )
-            chosen = candidates[:limit]
-        else:
-            try:
-                hits = await self._tool_selector.search(
-                    query,
-                    [self._tool_entry(binding) for binding in candidates],
-                    limit=limit,
-                )
-            except Exception as exc:  # noqa: BLE001 - fail open to catalog order
-                emit_event(
-                    "tool_selection_failed",
-                    agent_id=self.card.id,
-                    reason=type(exc).__name__,
-                    detail=str(exc)[:200],
-                )
-                chosen = candidates[:limit]
-            else:
-                by_name = {binding.name: binding for binding in candidates}
-                chosen = [
-                    by_name[hit.entry.name]
-                    for hit in hits
-                    if hit.entry.name in by_name
-                ]
-        if not chosen:
-            return McpToolResult("No matching MCP tools found.")
-        lines: list[str] = []
-        for binding in chosen:
-            description = " ".join((binding.tool.description or "").split())[:160]
-            lines.append(
-                f"{binding.name} — {description}" if description else binding.name
-            )
-        names = tuple(binding.name for binding in chosen)
-        emit_event(
-            "tool_search",
-            agent_id=self.card.id,
-            query_chars=len(query),
-            candidates=len(candidates),
-            activated=list(names),
-        )
-        return McpToolResult("\n".join(lines), activate_tools=names)
-
-    def _sync_tool_system_message(
-        self,
-        chat_messages: list[Any],
-        bindings: list[_ToolBinding],
-    ) -> None:
-        system = self._system_prompt
-        section = self._tool_system_section(bindings) if bindings else ""
-        if section:
-            system = f"{system}\n\n{section}" if system else section
-        if not system:
-            return
-        if (
-            chat_messages
-            and isinstance(chat_messages[0], dict)
-            and chat_messages[0].get("role") == "system"
-        ):
-            chat_messages[0]["content"] = system
-        else:
-            chat_messages.insert(0, {"role": "system", "content": system})
 
     def _tool_authorized(self, server_id: str, tool_name: str) -> bool:
         allowlist = self.card.resources.tools
@@ -973,10 +738,7 @@ class GenericAgent:
         bindings = await self._catalog()
         if not bindings:
             return await self._run_plain(messages)
-        active_bindings = await self._initial_active_bindings(messages, bindings)
-        if not active_bindings:
-            return await self._run_plain(messages)
-        return await self._run_with_tools(messages, bindings, active_bindings)
+        return await self._run_with_tools(messages, bindings)
 
     async def _run_plain(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         chat_messages = self._fit_context(self._chat_messages(messages))
@@ -999,21 +761,14 @@ class GenericAgent:
         }
 
     async def _run_with_tools(
-        self,
-        messages: list[dict[str, Any]],
-        bindings: list[_ToolBinding],
-        active_bindings: list[_ToolBinding],
+        self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
     ) -> dict[str, Any]:
-        chat_messages = self._fit_context(
-            self._chat_messages(messages, active_bindings), active_bindings
-        )
+        chat_messages = self._fit_context(self._chat_messages(messages, bindings), bindings)
         usage: dict[str, int] = {}
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
         ) as generation_span:
-            output, status = await self._tool_loop(
-                chat_messages, bindings, active_bindings, usage
-            )
+            output, status = await self._tool_loop(chat_messages, bindings, usage)
             output = self._append_sources_footer(output)
             generation_span.update(output=output, usage_details=_usage_details(usage))
         return {
@@ -1028,12 +783,11 @@ class GenericAgent:
         self,
         chat_messages: list[ChatCompletionMessageParam],
         bindings: list[_ToolBinding],
-        active_bindings: list[_ToolBinding],
         usage: dict[str, int],
     ) -> tuple[str, str]:
         text_protocol = self._uses_text_tools()
-        active_names = {binding.name for binding in active_bindings}
-        self._active_tool_names = set(active_names)
+        schemas = None if text_protocol else self._tool_schemas(bindings)
+        by_name = {binding.name: binding for binding in bindings}
         max_steps = max(1, self.card.execution.max_iterations)
         start_step = 0
         cursor = self._agent_resume_cursor()
@@ -1055,17 +809,9 @@ class GenericAgent:
                 start_step = step + 1
             pending_call = self._restore_tool_call(cursor.get("pending_call"))
             if pending_call is not None:
-                current_active = self._bindings_for_names(bindings, active_names)
-                pending_by_name = {binding.name: binding for binding in current_active}
-                self._active_tool_names = set(active_names)
                 self._approval_cursor = cursor
                 try:
-                    result_message = await self._execute_tool_call(
-                        pending_call, pending_by_name
-                    )
-                    if self._last_activation:
-                        active_names.update(self._last_activation)
-                        self._active_tool_names = set(active_names)
+                    result_message = await self._execute_tool_call(pending_call, by_name)
                     if text_protocol:
                         result_message = self._text_tool_result_message(
                             pending_call, result_message
@@ -1073,14 +819,8 @@ class GenericAgent:
                     chat_messages.append(cast(ChatCompletionMessageParam, result_message))
                 finally:
                     self._approval_cursor = None
-        current_active = self._bindings_for_names(bindings, active_names)
         for step in range(start_step, max_steps):
-            current_active = self._bindings_for_names(bindings, active_names)
-            self._active_tool_names = set(active_names)
-            self._sync_tool_system_message(chat_messages, current_active)
-            chat_messages = self._fit_context(chat_messages, current_active)
-            schemas = None if text_protocol else self._tool_schemas(current_active)
-            by_name = {binding.name: binding for binding in current_active}
+            chat_messages = self._fit_context(chat_messages, bindings)
             if text_protocol:
                 response = await self._client.chat.completions.create(
                     model=self._model(),
@@ -1157,9 +897,6 @@ class GenericAgent:
                 )
                 try:
                     result_message = await self._execute_tool_call(tool_call, by_name)
-                    if self._last_activation:
-                        active_names.update(self._last_activation)
-                        self._active_tool_names = set(active_names)
                 finally:
                     self._approval_cursor = None
                 if text_protocol:
@@ -1178,7 +915,7 @@ class GenericAgent:
                 },
             )
         )
-        chat_messages = self._fit_context(chat_messages, current_active)
+        chat_messages = self._fit_context(chat_messages, bindings)
         response = await self._client.chat.completions.create(
             model=self._model(),
             messages=chat_messages,
@@ -1265,7 +1002,6 @@ class GenericAgent:
             "usage": dict(usage),
             "max_steps": max_steps,
             "output_parts": list(output_parts or []),
-            "active_tool_names": sorted(self._active_tool_names),
             "citations": [citation.to_dict() for citation in self._citations],
         }
 
@@ -1300,7 +1036,6 @@ class GenericAgent:
         self, tool_call: Any, by_name: dict[str, _ToolBinding]
     ) -> dict[str, Any]:
         started = time.perf_counter()
-        self._last_activation = ()
         name = tool_call.function.name
         raw_arguments = getattr(tool_call.function, "arguments", None) or "{}"
         call_id = getattr(tool_call, "id", None)
@@ -1354,15 +1089,7 @@ class GenericAgent:
             return _tool_message(call_id, f"Tool error: invalid arguments: {exc}")
 
         server_id = self._binding_server_id(binding)
-        is_internal_search = (
-            getattr(binding, "server_id", None) == _SKILL_SERVER_ID
-            and binding.tool.name == _SEARCH_TOOL
-        )
-        if (
-            server_id is not None
-            and not is_internal_search
-            and not self._tool_authorized(server_id, binding.tool.name)
-        ):
+        if server_id is not None and not self._tool_authorized(server_id, binding.tool.name):
             self._audit(
                 binding=binding,
                 server=None,
@@ -1524,7 +1251,6 @@ class GenericAgent:
             return _tool_message(call_id, f"Tool error: {exc}")
 
         citations = [] if result.is_error else self._register_citations(result.citations)
-        self._last_activation = result.activate_tools
         self._audit(
             binding=binding,
             server=None,
@@ -1583,28 +1309,16 @@ class GenericAgent:
             async for chunk in self._astream_plain(messages):
                 yield chunk
             return
-        active_bindings = await self._initial_active_bindings(messages, bindings)
-        if not active_bindings:
-            async for chunk in self._astream_plain(messages):
-                yield chunk
-            return
-        async for chunk in self._astream_with_tools(
-            messages, bindings, active_bindings
-        ):
+        async for chunk in self._astream_with_tools(messages, bindings):
             yield chunk
 
     async def _astream_with_tools(
-        self,
-        messages: list[dict[str, Any]],
-        bindings: list[_ToolBinding],
-        active_bindings: list[_ToolBinding],
+        self, messages: list[dict[str, Any]], bindings: list[_ToolBinding]
     ):
-        chat_messages = self._fit_context(
-            self._chat_messages(messages, active_bindings), active_bindings
-        )
+        chat_messages = self._fit_context(self._chat_messages(messages, bindings), bindings)
         text_protocol = self._uses_text_tools()
-        active_names = {binding.name for binding in active_bindings}
-        self._active_tool_names = set(active_names)
+        schemas = None if text_protocol else self._tool_schemas(bindings)
+        by_name = {binding.name: binding for binding in bindings}
         usage: dict[str, int] = {}
         max_steps = max(1, self.card.execution.max_iterations)
         start_step = 0
@@ -1631,17 +1345,9 @@ class GenericAgent:
                 start_step = step + 1
             pending_call = self._restore_tool_call(cursor.get("pending_call"))
             if pending_call is not None:
-                current_active = self._bindings_for_names(bindings, active_names)
-                pending_by_name = {binding.name: binding for binding in current_active}
-                self._active_tool_names = set(active_names)
                 self._approval_cursor = cursor
                 try:
-                    result_message = await self._execute_tool_call(
-                        pending_call, pending_by_name
-                    )
-                    if self._last_activation:
-                        active_names.update(self._last_activation)
-                        self._active_tool_names = set(active_names)
+                    result_message = await self._execute_tool_call(pending_call, by_name)
                     if text_protocol:
                         result_message = self._text_tool_result_message(
                             pending_call, result_message
@@ -1649,18 +1355,12 @@ class GenericAgent:
                 finally:
                     self._approval_cursor = None
                 chat_messages.append(cast(ChatCompletionMessageParam, result_message))
-        current_active = self._bindings_for_names(bindings, active_names)
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
         ) as generation_span:
             output_parts: list[str] = list(resumed_output_parts)
             for step in range(start_step, max_steps):
-                current_active = self._bindings_for_names(bindings, active_names)
-                self._active_tool_names = set(active_names)
-                self._sync_tool_system_message(chat_messages, current_active)
-                chat_messages = self._fit_context(chat_messages, current_active)
-                schemas = None if text_protocol else self._tool_schemas(current_active)
-                by_name = {binding.name: binding for binding in current_active}
+                chat_messages = self._fit_context(chat_messages, bindings)
                 sink: dict[str, Any] = {}
                 content_parts: list[str] = []
                 if text_protocol:
@@ -1760,9 +1460,6 @@ class GenericAgent:
                     )
                     try:
                         result_message = await self._execute_tool_call(tool_call, by_name)
-                        if self._last_activation:
-                            active_names.update(self._last_activation)
-                            self._active_tool_names = set(active_names)
                     finally:
                         self._approval_cursor = None
                     if text_protocol:
@@ -1780,9 +1477,7 @@ class GenericAgent:
                     },
                 )
             )
-            current_active = self._bindings_for_names(bindings, active_names)
-            self._sync_tool_system_message(chat_messages, current_active)
-            chat_messages = self._fit_context(chat_messages, current_active)
+            chat_messages = self._fit_context(chat_messages, bindings)
             sink = {}
             async for content in self._astream_turn(chat_messages, tools=None, sink=sink):
                 output_parts.append(content)

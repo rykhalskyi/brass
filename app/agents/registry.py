@@ -1,4 +1,3 @@
-import math
 import re
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -32,79 +31,15 @@ class ModelRef(BaseModel):
     max_output_tokens: int | None = None
 
 
-_TOOL_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]-]+:[A-Za-z0-9_.*?\[\]-]+$")
-
-
-def _validate_tool_patterns(
-    value: list[str] | None, *, field_name: str = "tool"
-) -> list[str] | None:
-    if value is None:
-        return None
-    sandbox_tools: list[str] | None = None
-    for pattern in value:
-        if not isinstance(pattern, str) or not _TOOL_PATTERN_RE.fullmatch(pattern):
-            raise ValueError(
-                f"invalid {field_name} pattern {pattern!r}; expected 'server:tool' "
-                "(glob patterns are allowed)"
-            )
-        server, tool = pattern.split(":", 1)
-        if server == "sandbox":
-            if sandbox_tools is None:
-                from ..services.sandbox import SANDBOX_TOOLS
-
-                sandbox_tools = [spec.name for spec in SANDBOX_TOOLS]
-            if not any(fnmatchcase(name, tool) for name in sandbox_tools):
-                raise ValueError(
-                    f"invalid sandbox {field_name} pattern {pattern!r}; "
-                    f"known tools: {', '.join(sorted(sandbox_tools))}"
-                )
-        elif server == "brass" and not any(
-            fnmatchcase(name, tool) for name in ("load_skill", "search_tools")
-        ):
-            raise ValueError(
-                f"invalid brass {field_name} pattern {pattern!r}; "
-                "known tools: load_skill, search_tools"
-            )
-    return value
-
-
-class ToolSelection(BaseModel):
-    """Per-request dynamic MCP tool selection and optional search meta-tool."""
-
-    mode: Literal["off", "embedding", "hybrid"] = "off"
-    top_k: int = 6
-    min_similarity: float = 0.0
-    always_include: list[str] = Field(default_factory=list)
-    meta_tool: bool = False
-    meta_tool_k: int = 8
-
-    @field_validator("top_k", "meta_tool_k")
-    @classmethod
-    def _validate_positive(cls, value: int) -> int:
-        if value < 1:
-            raise ValueError("must be >= 1")
-        return value
-
-    @field_validator("min_similarity")
-    @classmethod
-    def _validate_similarity(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("must be a finite number")
-        return value
-
-    @field_validator("always_include")
-    @classmethod
-    def _validate_always_include(cls, value: list[str]) -> list[str]:
-        return _validate_tool_patterns(value, field_name="always_include") or []
-
-
 class Execution(BaseModel):
     max_iterations: int = 5
     timeout_seconds: int = 120
     allow_delegation: bool = False
     citations: Literal["inline", "footer", "off"] = "inline"
     tool_protocol: Literal["native", "text_json"] = "native"
-    tool_selection: ToolSelection = Field(default_factory=ToolSelection)
+
+
+_TOOL_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]-]+:[A-Za-z0-9_.*?\[\]-]+$")
 
 
 class Resources(BaseModel):
@@ -126,7 +61,31 @@ class Resources(BaseModel):
     @field_validator("tools")
     @classmethod
     def _validate_tools(cls, value: list[str] | None) -> list[str] | None:
-        return _validate_tool_patterns(value)
+        if value is None:
+            return None
+        sandbox_tools: list[str] | None = None
+        for pattern in value:
+            if not isinstance(pattern, str) or not _TOOL_PATTERN_RE.fullmatch(pattern):
+                raise ValueError(
+                    f"invalid tool pattern {pattern!r}; expected 'server:tool' "
+                    "(glob patterns are allowed)"
+                )
+            server, tool = pattern.split(":", 1)
+            if server == "sandbox":
+                if sandbox_tools is None:
+                    from ..services.sandbox import SANDBOX_TOOLS
+
+                    sandbox_tools = [spec.name for spec in SANDBOX_TOOLS]
+                if not any(fnmatchcase(name, tool) for name in sandbox_tools):
+                    raise ValueError(
+                        f"invalid sandbox tool pattern {pattern!r}; "
+                        f"known tools: {', '.join(sorted(sandbox_tools))}"
+                    )
+            elif server == "brass" and not fnmatchcase("load_skill", tool):
+                raise ValueError(
+                    f"invalid brass tool pattern {pattern!r}; known tools: load_skill"
+                )
+        return value
 
 
 class AgentCard(BaseModel):
@@ -232,10 +191,7 @@ class AgentRegistry:
                 if skill_registry.get(sid) is None
             )
         if mcp_registry is not None:
-            for pattern in [
-                *(card.resources.tools or []),
-                *card.execution.tool_selection.always_include,
-            ]:
+            for pattern in card.resources.tools or []:
                 server = pattern.split(":", 1)[0]
                 if any(char in server for char in "*?["):
                     continue

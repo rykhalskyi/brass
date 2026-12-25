@@ -5,12 +5,13 @@ matched by cosine similarity. Phase B swaps in a pgvector-backed implementation
 of the same ``EmbeddingIndex`` protocol (no caller changes).
 """
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from ..agents.registry import AgentCard, AgentRegistry
-from ..services.embeddings import Embeddings, cosine_similarity
+from ..services.embeddings import Embeddings
 from .workflows import WorkflowCard, WorkflowRegistry
 
 
@@ -38,7 +39,12 @@ def activation_text(card: AgentCard | WorkflowCard) -> str:
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    return cosine_similarity(a, b)
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
 
 
 class InMemoryIndex:

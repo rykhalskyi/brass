@@ -419,11 +419,7 @@ def _validate_agents(
                 raise AdminValidationError(
                     "enabled agent references disabled sandbox profile"
                 )
-        tool_patterns = [
-            *(card.resources.tools or []),
-            *card.execution.tool_selection.always_include,
-        ]
-        for pattern in tool_patterns:
+        for pattern in card.resources.tools or []:
             server = pattern.split(":", 1)[0]
             if any(char in server for char in "*?["):
                 continue

@@ -41,7 +41,6 @@ from .services.registry_runtime import (
 )
 from .services.runs import RunManager
 from .services.sandbox import SandboxConfig, SandboxManager
-from .services.tool_selection import ToolSelector
 from .services.tracing import shutdown_tracing
 
 logger = logging.getLogger(__name__)
@@ -196,8 +195,6 @@ async def lifespan(app: FastAPI):
     app.state.factory = factory
     app.state.sandbox_manager = sandbox_manager
     app.state.workflow_registry = workflow_manager
-    tool_selector = ToolSelector(Embeddings(client, routing_settings))
-    factory.set_tool_selector(tool_selector)
     run_manager = RunManager(sandbox_manager, approval_store)
     app.state.run_manager = run_manager
 
@@ -225,7 +222,6 @@ async def lifespan(app: FastAPI):
     if embeddings is not None and index is not None:
 
         def _reindex() -> None:
-            tool_selector.clear()
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -250,8 +246,6 @@ async def lifespan(app: FastAPI):
         workflow_manager.on_reload = lambda _updated: _reindex()
         if registry_manager is not None:
             registry_manager.on_reload = lambda _snapshot: _reindex()
-    elif registry_manager is not None:
-        registry_manager.on_reload = lambda _snapshot: tool_selector.clear()
 
     async with make_checkpointer() as checkpointer:
         app.state.graph = build_graph(

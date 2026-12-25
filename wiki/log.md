@@ -103,7 +103,5 @@
 ## [2026-12-24] update | Reframed Brass Section Web UI as Chat-first: three-service shell (Chat/Config/Monitor), local-only BFF cookie auth design, Chat API gaps, and reordered roadmap
 ## [2026-12-24] update | Reordered Web UI roadmap Config-first (left component pane + right list/tabs/settings), Monitor next, Chat last; added Scripts to core kinds
 ## [2026-12-24] docs | Added Brass Section Web UI implementation plan (Config-first phases, local BFF auth, Monitor, Chat last) and decisions D-56/D-57
-## [2026-12-25] plan | Dynamic tool selection and search_tools meta-tool for large MCP catalogs: embedding/hybrid top-K selection, lazy tool activation, config and rollout plan
-## [2026-12-25] implementation | Implemented dynamic MCP tool selection (hybrid embedding/lexical top-K, per-request active tool set, brass__search_tools meta-tool activation, fail-open fallback, registry/prompt updates); 556 tests pass, ruff/mypy green; live deployment pending image roll
 ## [2026-12-25] release | Bump Brass to 0.5.3 for lexical 3B tool selection and compact MCP catalog
 ## [2026-12-25] release | Bump Brass to 0.5.4 for repeated tool-call guard and general assistant prompt stabilization
