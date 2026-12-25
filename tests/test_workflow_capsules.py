@@ -35,6 +35,17 @@ ROOT = Path(__file__).resolve().parents[1]
 CAPSULE_SCRIPT_PATH = ROOT / "config" / "scripts" / "capsule_build.yaml"
 
 
+@pytest.fixture
+def capture_events(monkeypatch):
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        workflows_module,
+        "emit_event",
+        lambda name, **fields: events.append((name, fields)),
+    )
+    return events
+
+
 class _Agent:
     def __init__(self, card: AgentCard, result: Any) -> None:
         self.card = card
@@ -449,10 +460,11 @@ async def test_workflow_repairs_invalid_planner_json_escape_and_continues(monkey
     assert "FIND_START" in handoff
 
 
-async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
+async def test_workflow_invalid_planner_output_fails_closed(monkeypatch, capture_events):
     monkeypatch.setenv(
         "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
     )
+    events = capture_events
     invalid = json.dumps(
         {
             "root_cause": "Validate returns True when empty.",
@@ -487,13 +499,26 @@ async def test_workflow_invalid_planner_output_fails_closed(monkeypatch):
     assert planner_result["raw_output_sha256"] == hashlib.sha256(
         invalid.encode("utf-8")
     ).hexdigest()
+    invalid_event = next(
+        fields for name, fields in events if name == "capsule_output_invalid"
+    )
+    assert "evidence id 'E99'" in invalid_event["reason"]
+    assert "raw_output_preview" not in invalid_event
+    assert "raw_output_preview_truncated" not in invalid_event
+    assert invalid_event["raw_output_chars"] == len(invalid)
+    assert invalid_event["raw_output_sha256"] == hashlib.sha256(
+        invalid.encode("utf-8")
+    ).hexdigest()
     assert "Capsule output rejected" in result["final"]
 
 
-async def test_workflow_rejected_raw_output_is_gated_by_debug_setting(monkeypatch):
+async def test_workflow_rejected_raw_output_is_gated_by_debug_setting(
+    monkeypatch, capture_events
+):
     monkeypatch.setenv(
         "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
     )
+    events = capture_events
     monkeypatch.setattr(
         workflows_module,
         "get_settings",
@@ -510,6 +535,133 @@ async def test_workflow_rejected_raw_output_is_gated_by_debug_setting(monkeypatc
     assert planner_result["raw_output"] == invalid[:20]
     assert planner_result["raw_output_truncated"] is True
     assert planner_result["raw_output_chars"] == len(invalid)
+    invalid_event = next(
+        fields for name, fields in events if name == "capsule_output_invalid"
+    )
+    assert invalid_event["raw_output_preview"] == invalid[:20]
+    assert invalid_event["raw_output_preview_truncated"] is True
+    assert "raw_output_truncated" not in invalid_event
+
+
+async def test_capsule_invalid_event_omits_preview_when_debug_disabled(
+    monkeypatch, capture_events
+):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    monkeypatch.setattr(
+        workflows_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            capsule_debug_raw_output=False,
+            capsule_raw_output_chars=4000,
+        ),
+    )
+    invalid = "{not json " + "x" * 2500
+    result = await _run(_capsule_workflow(), _Factory({"planner": invalid}))
+    assert result["status"] == "failed"
+    assert "raw_output" not in result["agent_results"][0]
+
+    invalid_event = next(
+        fields for name, fields in capture_events if name == "capsule_output_invalid"
+    )
+    assert "raw_output_preview" not in invalid_event
+    assert "raw_output_preview_truncated" not in invalid_event
+    assert invalid_event["raw_output_chars"] == len(invalid)
+    assert invalid_event["raw_output_sha256"] == hashlib.sha256(
+        invalid.encode("utf-8")
+    ).hexdigest()
+
+
+async def test_capsule_invalid_event_preview_cap_differs_from_result_truncation(
+    monkeypatch, capture_events
+):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    monkeypatch.setattr(
+        workflows_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            capsule_debug_raw_output=True,
+            capsule_raw_output_chars=4000,
+        ),
+    )
+    invalid = "{not json " + "x" * 2500
+    result = await _run(_capsule_workflow(), _Factory({"planner": invalid}))
+    assert result["status"] == "failed"
+    planner_result = result["agent_results"][0]
+    assert planner_result["raw_output"] == invalid
+    assert planner_result["raw_output_truncated"] is False
+    assert planner_result["raw_output_chars"] == len(invalid)
+
+    invalid_event = next(
+        fields for name, fields in capture_events if name == "capsule_output_invalid"
+    )
+    preview = invalid_event["raw_output_preview"]
+    assert len(preview) == 2000
+    assert invalid_event["raw_output_preview_truncated"] is True
+    assert invalid_event["raw_output_chars"] == len(invalid)
+
+
+async def test_capsule_invalid_event_preview_empty_when_limit_zero(
+    monkeypatch, capture_events
+):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    monkeypatch.setattr(
+        workflows_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            capsule_debug_raw_output=True,
+            capsule_raw_output_chars=0,
+        ),
+    )
+    invalid = "{not json"
+    result = await _run(_capsule_workflow(), _Factory({"planner": invalid}))
+    assert result["status"] == "failed"
+    planner_result = result["agent_results"][0]
+    assert planner_result["raw_output"] == ""
+    assert planner_result["raw_output_truncated"] is True
+
+    invalid_event = next(
+        fields for name, fields in capture_events if name == "capsule_output_invalid"
+    )
+    assert invalid_event["raw_output_preview"] == ""
+    assert invalid_event["raw_output_preview_truncated"] is True
+
+
+async def test_capsule_invalid_event_preview_is_redacted_before_emit(
+    monkeypatch, capture_events
+):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    monkeypatch.setattr(
+        workflows_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            capsule_debug_raw_output=True,
+            capsule_raw_output_chars=4000,
+        ),
+    )
+    token = "ghp_" + "A" * 24
+    invalid = (
+        '{"note": "Authorization: Bearer supersecrettoken", '
+        f'"token": "{token}"}}'
+    )
+    result = await _run(_capsule_workflow(), _Factory({"planner": invalid}))
+    assert result["status"] == "failed"
+
+    invalid_event = next(
+        fields for name, fields in capture_events if name == "capsule_output_invalid"
+    )
+    preview = invalid_event["raw_output_preview"]
+    assert "supersecrettoken" not in preview
+    assert token not in preview
+    assert "[REDACTED]" in preview
+    assert invalid_event["raw_output_preview_truncated"] is False
 
 
 async def test_workflow_generic_context_when_capsule_mode_off_or_auto_without_binding():

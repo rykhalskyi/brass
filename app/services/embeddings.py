@@ -4,6 +4,7 @@ The embedding backend is the dedicated llama.cpp bge-m3 server exposed as the
 LiteLLM alias ``embedding-default`` (1024-dim, CLS pooling, no prefixes).
 """
 
+import math
 from collections.abc import Sequence
 
 from openai import AsyncOpenAI
@@ -12,6 +13,16 @@ from ..config import RoutingSettings
 from .tracing import generation
 
 _BATCH_SIZE = 32
+
+
+def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
+    """Cosine similarity of two equal-length vectors."""
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
 
 
 class EmbeddingDimensionError(RuntimeError):
