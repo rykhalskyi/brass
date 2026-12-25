@@ -536,7 +536,7 @@ async def test_skill_tool_coexists_with_mcp():
     assert names == ["brass__load_skill", "ragatool__ping"]
     system = first_call["messages"][0]["content"]
     assert "## Skills" in system
-    available = system.split("Available tools (callable now):", 1)[1].splitlines()[0]
+    available = system.split("Available tools:", 1)[1].splitlines()[0]
     assert "brass__load_skill" not in available
     assert "ragatool__ping" in available
 
@@ -1242,11 +1242,10 @@ async def test_dynamic_tool_selection_sends_only_selected_schemas():
     names = [tool["function"]["name"] for tool in first["tools"]]
     assert names == ["ragatool__save_artifact"]
     system = first["messages"][0]["content"]
-    assert "Available tools (callable now): ragatool__save_artifact" in system
-    assert "## MCP tool catalog" in system
-    assert "ragatool__ping" in system
-    assert "ragatool__get_wiki_page" in system
-    assert embeddings.document_calls <= 1
+    assert "ragatool__save_artifact" in system
+    assert "ragatool__ping" not in system
+    assert "ragatool__get_wiki_page" not in system
+    assert embeddings.document_calls == 1
 
 
 @pytest.mark.asyncio
@@ -1287,7 +1286,7 @@ async def test_search_meta_tool_activates_tools_for_next_turn():
             AsyncMock(return_value=McpToolResult("saved")),
         ) as call,
     ):
-        result = await agent.run([{"role": "user", "content": "ping"}])
+        result = await agent.run([{"role": "user", "content": "hello"}])
 
     assert result["output"] == "Saved."
     calls = agent._client.chat.completions.calls
@@ -1313,41 +1312,7 @@ async def test_search_meta_tool_activates_tools_for_next_turn():
 
 
 @pytest.mark.asyncio
-async def test_lexical_selection_list_request_uses_plain_path_with_catalog():
-    agent = _agent(
-        [_response(content="ragatool__ping, ragatool__save_artifact")],
-        tool_selection={"mode": "lexical", "top_k": 3, "min_similarity": 0.25},
-        tool_selector=ToolSelector(None),
-    )
-    with patch(
-        "app.agents.generic.list_tools_cached",
-        AsyncMock(return_value=_selection_tools()),
-    ):
-        result = await agent.run(
-            [
-                {
-                    "role": "user",
-                    "content": (
-                        "tell me what mcp tools do you have. "
-                        "just give me a list. don't call tools"
-                    ),
-                }
-            ]
-        )
-
-    assert result["output"] == "ragatool__ping, ragatool__save_artifact"
-    call = agent._client.chat.completions.calls[0]
-    assert "tools" not in call
-    system = call["messages"][0]["content"]
-    assert "## MCP tool catalog" in system
-    assert "ragatool__ping" in system
-    assert "ragatool__save_artifact" in system
-    assert "ragatool__get_wiki_page" in system
-    assert "## Tools" not in system
-
-
-@pytest.mark.asyncio
-async def test_dynamic_tool_selection_uses_lexical_when_embeddings_fail(caplog):
+async def test_dynamic_tool_selection_fails_open_when_embeddings_fail(caplog):
     agent = _agent(
         [_response(content="done")],
         tool_selection={"mode": "hybrid", "top_k": 1},
@@ -1365,7 +1330,12 @@ async def test_dynamic_tool_selection_uses_lexical_when_embeddings_fail(caplog):
         tool["function"]["name"]
         for tool in agent._client.chat.completions.calls[0]["tools"]
     }
-    assert names == {"ragatool__save_artifact"}
+    assert names == {
+        "ragatool__ping",
+        "ragatool__save_artifact",
+        "ragatool__get_wiki_page",
+    }
+    assert "tool_selection_failed" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1399,13 +1369,9 @@ async def test_dynamic_tool_selection_text_json_uses_active_catalog():
     assert result["output"] == "done"
     first = agent._client.chat.completions.calls[0]
     system = first["messages"][0]["content"]
-    assert "## MCP tool catalog" in system
     assert "ragatool__save_artifact" in system
-    assert "ragatool__ping" in system
-    assert "ragatool__get_wiki_page" in system
-    assert "- `ragatool__save_artifact`" in system
-    assert "- `ragatool__ping`" not in system
-    assert "- `ragatool__get_wiki_page`" not in system
+    assert "ragatool__ping" not in system
+    assert "ragatool__get_wiki_page" not in system
 
 
 @pytest.mark.asyncio
@@ -1446,12 +1412,7 @@ async def test_streaming_dynamic_selection_and_meta_activation():
             AsyncMock(return_value=McpToolResult("saved")),
         ) as call,
     ):
-        frames = [
-            frame
-            async for frame in agent.astream_chunks(
-                [{"role": "user", "content": "ping"}]
-            )
-        ]
+        frames = [frame async for frame in agent.astream_chunks([])]
 
     text = "".join(
         frame["choices"][0]["delta"]["content"]

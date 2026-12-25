@@ -504,53 +504,6 @@ class GenericAgent:
     def _uses_text_tools(self) -> bool:
         return self.card.execution.tool_protocol == "text_json"
 
-    def _mcp_catalog_section(self, bindings: list[_ToolBinding]) -> str:
-        grouped: dict[str, list[str]] = {}
-        for binding in bindings:
-            if binding.server is None:
-                continue
-            grouped.setdefault(binding.server.id, []).append(binding.name)
-        if not grouped:
-            return ""
-        lines = [
-            "## MCP tool catalog",
-            "Names of all MCP tools you have access to. This catalog is for listing "
-            "only; only tools in the Available tools section are callable now:",
-        ]
-        for server_id in sorted(grouped):
-            names = ", ".join(sorted(grouped[server_id]))
-            lines.append(f"- {server_id}: {names}")
-        lines.append(
-            "This catalog is complete. When asked which MCP tools you have, list "
-            "these names without calling any tool."
-        )
-        return "\n".join(lines)
-
-    def _system_content(
-        self,
-        tool_bindings: list[_ToolBinding] | None = None,
-        catalog_bindings: list[_ToolBinding] | None = None,
-    ) -> str:
-        system = self._system_prompt
-        catalog = ""
-        if catalog_bindings:
-            all_mcp = [
-                binding for binding in catalog_bindings if binding.server is not None
-            ]
-            active_mcp = {
-                binding.name
-                for binding in (tool_bindings or [])
-                if binding.server is not None
-            }
-            if all_mcp and len(active_mcp) < len(all_mcp):
-                catalog = self._mcp_catalog_section(all_mcp)
-        tools_section = (
-            self._tool_system_section(tool_bindings) if tool_bindings else ""
-        )
-        return "\n\n".join(
-            part for part in (system, catalog, tools_section) if part
-        )
-
     def _tool_system_section(self, bindings: list[_ToolBinding]) -> str:
         servers: set[str] = set()
         names: list[str] = []
@@ -565,9 +518,9 @@ class GenericAgent:
             return ""
         if text_tools:
             heading = (
-                f"Servers: {', '.join(sorted(servers))}. Available tools (callable now):"
+                f"Servers: {', '.join(sorted(servers))}. Available tools:"
                 if servers
-                else "Available tools (callable now):"
+                else "Available tools:"
             )
             lines = [
                 "## Tools",
@@ -593,7 +546,7 @@ class GenericAgent:
                 "## Tools",
                 "You have external MCP tools available through function calling.",
                 f"Servers: {', '.join(sorted(servers))}. Tool names are `<server>__<tool>`.",
-                f"Available tools (callable now): {', '.join(names)}",
+                f"Available tools: {', '.join(names)}",
                 "Use a tool when the request needs external or current data (for example "
                 "ragatool collections or Pullini artifacts/wiki pages). Never claim that "
                 "you do not have access to these tools.",
@@ -616,10 +569,12 @@ class GenericAgent:
         self,
         messages: list[dict[str, Any]],
         tool_bindings: list[_ToolBinding] | None = None,
-        catalog_bindings: list[_ToolBinding] | None = None,
     ) -> list[ChatCompletionMessageParam]:
         base = cast(list[ChatCompletionMessageParam], list(messages))
-        system = self._system_content(tool_bindings, catalog_bindings)
+        system = self._system_prompt
+        section = self._tool_system_section(tool_bindings) if tool_bindings else ""
+        if section:
+            system = f"{system}\n\n{section}" if system else section
         if system:
             return [{"role": "system", "content": system}, *base]
         return base
@@ -744,9 +699,8 @@ class GenericAgent:
             meta_tool = McpTool(
                 name=_SEARCH_TOOL,
                 description=(
-                    "Activate additional MCP tools by describing the task; matching "
-                    "tools become callable on the next turn. Do not call this to "
-                    "list tools."
+                    "Find available MCP tools by describing what you need; matching "
+                    "tools become callable on the next turn."
                 ),
                 input_schema={
                     "type": "object",
@@ -833,14 +787,9 @@ class GenericAgent:
                 )
                 selected_names = {binding.name for binding in selectable}
             else:
-                selection_mode = selection.mode
-                mode: Literal["lexical", "embedding", "hybrid"]
-                if selection_mode == "lexical":
-                    mode = "lexical"
-                elif selection_mode == "hybrid":
-                    mode = "hybrid"
-                else:
-                    mode = "embedding"
+                mode: Literal["embedding", "hybrid"] = (
+                    "hybrid" if selection.mode == "hybrid" else "embedding"
+                )
                 try:
                     hits = await self._tool_selector.select(
                         query,
@@ -881,7 +830,7 @@ class GenericAgent:
             limit = int(raw_limit)
         except (TypeError, ValueError):
             limit = selection.meta_tool_k
-        limit = max(1, min(12, selection.meta_tool_k, limit))
+        limit = max(1, min(12, limit))
         all_bindings = await self._catalog()
         candidates = [
             binding
@@ -900,14 +849,10 @@ class GenericAgent:
             chosen = candidates[:limit]
         else:
             try:
-                search_mode: Literal["lexical", "embedding", "hybrid"] = (
-                    "lexical" if selection.mode == "lexical" else "hybrid"
-                )
                 hits = await self._tool_selector.search(
                     query,
                     [self._tool_entry(binding) for binding in candidates],
                     limit=limit,
-                    mode=search_mode,
                 )
             except Exception as exc:  # noqa: BLE001 - fail open to catalog order
                 emit_event(
@@ -947,9 +892,10 @@ class GenericAgent:
         chat_messages: list[Any],
         bindings: list[_ToolBinding],
     ) -> None:
-        system = self._system_content(
-            bindings, self._tool_bindings or bindings
-        )
+        system = self._system_prompt
+        section = self._tool_system_section(bindings) if bindings else ""
+        if section:
+            system = f"{system}\n\n{section}" if system else section
         if not system:
             return
         if (
@@ -1029,17 +975,11 @@ class GenericAgent:
             return await self._run_plain(messages)
         active_bindings = await self._initial_active_bindings(messages, bindings)
         if not active_bindings:
-            return await self._run_plain(messages, bindings)
+            return await self._run_plain(messages)
         return await self._run_with_tools(messages, bindings, active_bindings)
 
-    async def _run_plain(
-        self,
-        messages: list[dict[str, Any]],
-        catalog_bindings: list[_ToolBinding] | None = None,
-    ) -> dict[str, Any]:
-        chat_messages = self._fit_context(
-            self._chat_messages(messages, catalog_bindings=catalog_bindings)
-        )
+    async def _run_plain(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        chat_messages = self._fit_context(self._chat_messages(messages))
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
         ) as generation_span:
@@ -1065,7 +1005,7 @@ class GenericAgent:
         active_bindings: list[_ToolBinding],
     ) -> dict[str, Any]:
         chat_messages = self._fit_context(
-            self._chat_messages(messages, active_bindings, bindings), active_bindings
+            self._chat_messages(messages, active_bindings), active_bindings
         )
         usage: dict[str, int] = {}
         with generation(
@@ -1645,7 +1585,7 @@ class GenericAgent:
             return
         active_bindings = await self._initial_active_bindings(messages, bindings)
         if not active_bindings:
-            async for chunk in self._astream_plain(messages, bindings):
+            async for chunk in self._astream_plain(messages):
                 yield chunk
             return
         async for chunk in self._astream_with_tools(
@@ -1660,7 +1600,7 @@ class GenericAgent:
         active_bindings: list[_ToolBinding],
     ):
         chat_messages = self._fit_context(
-            self._chat_messages(messages, active_bindings, bindings), active_bindings
+            self._chat_messages(messages, active_bindings), active_bindings
         )
         text_protocol = self._uses_text_tools()
         active_names = {binding.name for binding in active_bindings}
@@ -1908,14 +1848,8 @@ class GenericAgent:
             if close is not None:
                 await close()
 
-    async def _astream_plain(
-        self,
-        messages: list[dict[str, Any]],
-        catalog_bindings: list[_ToolBinding] | None = None,
-    ):
-        chat_messages = self._fit_context(
-            self._chat_messages(messages, catalog_bindings=catalog_bindings)
-        )
+    async def _astream_plain(self, messages: list[dict[str, Any]]):
+        chat_messages = self._fit_context(self._chat_messages(messages))
         parts: list[str] = []
         usage: dict[str, Any] | None = None
         with generation(

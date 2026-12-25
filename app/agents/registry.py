@@ -71,7 +71,7 @@ def _validate_tool_patterns(
 class ToolSelection(BaseModel):
     """Per-request dynamic MCP tool selection and optional search meta-tool."""
 
-    mode: Literal["off", "lexical", "embedding", "hybrid"] = "off"
+    mode: Literal["off", "embedding", "hybrid"] = "off"
     top_k: int = 6
     min_similarity: float = 0.0
     always_include: list[str] = Field(default_factory=list)

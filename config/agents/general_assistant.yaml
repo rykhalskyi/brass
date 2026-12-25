@@ -77,9 +77,9 @@ execution:
   citations: "off"
   tool_protocol: native
   tool_selection:
-    mode: lexical
-    top_k: 3
-    min_similarity: 0.25
+    mode: hybrid
+    top_k: 6
+    min_similarity: 0.0
     always_include: []
-    meta_tool: false
+    meta_tool: true
     meta_tool_k: 8
