@@ -39,6 +39,9 @@ class McpToolResult:
     text: str
     is_error: bool = False
     citations: list[Citation] = field(default_factory=list)
+    # Internal meta-tools (e.g. brass__search_tools) can ask the agent loop to
+    # make matching tools active for the next model turn.
+    activate_tools: tuple[str, ...] = ()
 
 
 _TOOL_CACHE: dict[str, list[McpTool]] = {}
