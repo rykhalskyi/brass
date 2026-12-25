@@ -60,14 +60,13 @@ prompt:
 
 model:
   provider: litellm
-  name: llama3.2-3b-cpp
+  name: tencent/Hy4.1-flash
   context_tokens: 4096
   max_output_tokens: 600
 
 resources:
   mcp:
     - ragatool
-    - pullini
   skills:
     - haiku
     - artefact
