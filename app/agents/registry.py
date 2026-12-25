@@ -104,7 +104,6 @@ class Execution(BaseModel):
     allow_delegation: bool = False
     citations: Literal["inline", "footer", "off"] = "inline"
     tool_protocol: Literal["native", "text_json"] = "native"
-    stop_on_duplicate_tool_call: bool = False
     tool_selection: ToolSelection = Field(default_factory=ToolSelection)
 
 
