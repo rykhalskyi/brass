@@ -54,8 +54,8 @@ activation:
   priority: 10
 
 prompt:
-  provider: langfuse
-  name: general-assistant
+  provider: local
+  name: general_assistant
   label: production
 
 model:
