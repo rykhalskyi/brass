@@ -61,8 +61,8 @@ prompt:
 model:
   provider: litellm
   name: tencent/Hy4.1-flash
-  context_tokens: 4096
-  max_output_tokens: 600
+  context_tokens: 32768
+  max_output_tokens: 4096
 
 resources:
   mcp:
