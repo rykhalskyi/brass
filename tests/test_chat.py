@@ -323,7 +323,9 @@ def test_chat_completion_returns_source_citations():
                 "/v1/chat/completions",
                 json={
                     "model": "general_assistant",
-                    "messages": [{"role": "user", "content": "pod crash"}],
+                    "messages": [
+                        {"role": "user", "content": "query collection for pod crash"}
+                    ],
                 },
             )
 

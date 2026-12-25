@@ -12,6 +12,12 @@ Target branch: current branch (`feat/capsule-output-logging`).
 > **Status (2026-12-25):** code, tests and repo config implemented on this branch.
 > Live deployment/prompt apply is pending the new Brass image roll; keep live
 > `general_assistant` on the safe toolless config until then.
+>
+> **Follow-up (2026-12-25):** embedding tool selection was slow on Talos CPU and
+> noisy for 3B models, so `general_assistant` now uses deterministic
+> `mode: lexical` (no embedding calls), a compact full MCP tool catalog in the
+> system prompt for tool-listing requests, and `meta_tool: false`. Embedding and
+> hybrid modes remain opt-in.
 
 Related: [`../workflows-and-sandboxes.md`](../workflows-and-sandboxes.md),
 [`../architecture.md`](../architecture.md),
