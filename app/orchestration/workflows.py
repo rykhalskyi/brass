@@ -34,6 +34,7 @@ from ..capsules.artifacts import (
     SandboxArtifactAccessor,
     parse_capsule_ref,
 )
+from ..capsules.redaction import redact_text as redact_capsule_text
 from ..capsules.renderer import render_capsule
 from ..capsules.schema import Capsule, CapsuleRef
 from ..capsules.validation import (
@@ -1472,23 +1473,18 @@ def _compile_workflow(
                         )
                     except CapsuleOutputError as exc:
                         settings = get_settings()
-                        preview_limit = max(
-                            0,
-                            min(
-                                settings.capsule_raw_output_chars,
-                                MAX_EVENT_RAW_OUTPUT_CHARS,
-                            ),
-                        )
+                        raw_output_chars = len(raw_output)
+                        raw_output_sha256 = hashlib.sha256(
+                            raw_output.encode("utf-8")
+                        ).hexdigest()
                         result = {
                             **result,
                             "status": "failed",
                             "output": (
                                 f"Capsule output rejected for node {node.id!r}: {exc}"
                             ),
-                            "raw_output_chars": len(raw_output),
-                            "raw_output_sha256": hashlib.sha256(
-                                raw_output.encode("utf-8")
-                            ).hexdigest(),
+                            "raw_output_chars": raw_output_chars,
+                            "raw_output_sha256": raw_output_sha256,
                             "structured": {
                                 "error": str(exc),
                                 "contract": capsule.task.output_contract,
@@ -1497,16 +1493,29 @@ def _compile_workflow(
                         if settings.capsule_debug_raw_output:
                             limit = max(0, settings.capsule_raw_output_chars)
                             result["raw_output"] = raw_output[:limit]
-                            result["raw_output_truncated"] = len(raw_output) > limit
-                        emit_event(
-                            "capsule_output_invalid",
-                            workflow_id=card.id,
-                            node_id=node.id,
-                            reason=str(exc),
-                            raw_output_preview=raw_output[:preview_limit],
-                            raw_output_truncated=len(raw_output) > preview_limit,
-                            raw_output_chars=len(raw_output),
-                        )
+                            result["raw_output_truncated"] = raw_output_chars > limit
+                        event_fields: dict[str, Any] = {
+                            "workflow_id": card.id,
+                            "node_id": node.id,
+                            "reason": str(exc),
+                            "raw_output_chars": raw_output_chars,
+                            "raw_output_sha256": raw_output_sha256,
+                        }
+                        if settings.capsule_debug_raw_output:
+                            preview_limit = max(
+                                0,
+                                min(
+                                    settings.capsule_raw_output_chars,
+                                    MAX_EVENT_RAW_OUTPUT_CHARS,
+                                ),
+                            )
+                            event_fields["raw_output_preview"] = redact_capsule_text(
+                                raw_output[:preview_limit]
+                            )
+                            event_fields["raw_output_preview_truncated"] = (
+                                raw_output_chars > preview_limit
+                            )
+                        emit_event("capsule_output_invalid", **event_fields)
                     else:
                         result = {
                             **result,
