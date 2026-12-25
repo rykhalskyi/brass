@@ -106,3 +106,4 @@
 ## [2026-12-25] plan | Dynamic tool selection and search_tools meta-tool for large MCP catalogs: embedding/hybrid top-K selection, lazy tool activation, config and rollout plan
 ## [2026-12-25] implementation | Implemented dynamic MCP tool selection (hybrid embedding/lexical top-K, per-request active tool set, brass__search_tools meta-tool activation, fail-open fallback, registry/prompt updates); 556 tests pass, ruff/mypy green; live deployment pending image roll
 ## [2026-12-25] fix | Replaced default general_assistant embedding tool selection with deterministic lexical mode, added full compact MCP catalog to system prompt for no-call tool listing, disabled search_tools meta-tool for 3B, and added lexical ranking/listing tests
+## [2026-12-25] release | Bump Brass to 0.5.3 for lexical 3B tool selection and compact MCP catalog
