@@ -181,6 +181,21 @@ class _TextToolParseError(ValueError):
     """A response clearly attempted a text tool call but was malformed."""
 
 
+def _tool_call_signature(tool_call: Any) -> tuple[str, str]:
+    function = getattr(tool_call, "function", None)
+    name = str(getattr(function, "name", "") or "")
+    raw_arguments = getattr(function, "arguments", None) or "{}"
+    if not isinstance(raw_arguments, str):
+        return name, json.dumps(
+            raw_arguments, sort_keys=True, ensure_ascii=False, default=str
+        )
+    try:
+        parsed = json.loads(raw_arguments)
+    except (TypeError, ValueError):
+        return name, raw_arguments.strip()
+    return name, json.dumps(parsed, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def _parse_text_tool_call(content: str, *, step: int) -> Any | None:
     """Parse one tool call from model text without llama.cpp tool parsing.
 
@@ -1134,6 +1149,9 @@ class GenericAgent:
                 finally:
                     self._approval_cursor = None
         current_active = self._bindings_for_names(bindings, active_names)
+        seen_tool_calls: set[tuple[str, str]] = set()
+        duplicate_tool_call = False
+        guard_duplicates = self.card.execution.stop_on_duplicate_tool_call
         for step in range(start_step, max_steps):
             current_active = self._bindings_for_names(bindings, active_names)
             self._active_tool_names = set(active_names)
@@ -1207,6 +1225,37 @@ class GenericAgent:
                     )
                 )
             for tool_call in tool_calls:
+                signature = _tool_call_signature(tool_call)
+                if guard_duplicates and signature in seen_tool_calls:
+                    duplicate_tool_call = True
+                    emit_event(
+                        "tool_call_duplicate",
+                        agent_id=self.card.id,
+                        tool=signature[0],
+                    )
+                    if text_protocol:
+                        duplicate_message: dict[str, Any] = {
+                            "role": "user",
+                            "content": (
+                                f"Tool {signature[0]} was already called with the "
+                                "same arguments; its result is above. Answer using "
+                                "that result without calling tools."
+                            ),
+                        }
+                    else:
+                        duplicate_message = {
+                            "role": "tool",
+                            "tool_call_id": getattr(tool_call, "id", None),
+                            "content": (
+                                f"Tool {signature[0]} was already called with the "
+                                "same arguments; its result is above. Do not call it again."
+                            ),
+                        }
+                    chat_messages.append(
+                        cast(ChatCompletionMessageParam, duplicate_message)
+                    )
+                    break
+                seen_tool_calls.add(signature)
                 self._approval_cursor = self._build_agent_cursor(
                     mode="run",
                     step=step,
@@ -1227,15 +1276,20 @@ class GenericAgent:
                         tool_call, result_message
                     )
                 chat_messages.append(cast(ChatCompletionMessageParam, result_message))
-        # Budget exhausted: one final call without tools so the last tool result
-        # still reaches the model.
+            if duplicate_tool_call:
+                break
+        # Budget exhausted or duplicate call skipped: one final call without
+        # tools so the latest tool result still reaches the model.
+        final_notice = (
+            "The repeated tool call was skipped because its result is already "
+            "above. Answer using that result without calling tools."
+            if duplicate_tool_call
+            else "Tool budget exhausted. Answer using the tool results above."
+        )
         chat_messages.append(
             cast(
                 ChatCompletionMessageParam,
-                {
-                    "role": "system",
-                    "content": "Tool budget exhausted. Answer using the tool results above.",
-                },
+                {"role": "system", "content": final_notice},
             )
         )
         chat_messages = self._fit_context(chat_messages, current_active)
@@ -1246,7 +1300,7 @@ class GenericAgent:
         )
         _merge_usage(usage, response.usage)
         output = response.choices[0].message.content or "Reached the tool iteration limit."
-        return output, "max_iterations"
+        return output, "ok" if duplicate_tool_call else "max_iterations"
 
     def _approval_resume(self) -> dict[str, Any]:
         resume = dict(self._resume_state or {})
@@ -1710,6 +1764,9 @@ class GenericAgent:
                     self._approval_cursor = None
                 chat_messages.append(cast(ChatCompletionMessageParam, result_message))
         current_active = self._bindings_for_names(bindings, active_names)
+        seen_tool_calls: set[tuple[str, str]] = set()
+        duplicate_tool_call = False
+        guard_duplicates = self.card.execution.stop_on_duplicate_tool_call
         with generation(
             "litellm.chat", model=self._model(), input=chat_messages
         ) as generation_span:
@@ -1809,6 +1866,37 @@ class GenericAgent:
                 if not text_protocol:
                     _merge_usage(usage, sink.get("usage"))
                 for tool_call in tool_calls:
+                    signature = _tool_call_signature(tool_call)
+                    if guard_duplicates and signature in seen_tool_calls:
+                        duplicate_tool_call = True
+                        emit_event(
+                            "tool_call_duplicate",
+                            agent_id=self.card.id,
+                            tool=signature[0],
+                        )
+                        if text_protocol:
+                            duplicate_message: dict[str, Any] = {
+                                "role": "user",
+                                "content": (
+                                    f"Tool {signature[0]} was already called with the "
+                                    "same arguments; its result is above. Answer using "
+                                    "that result without calling tools."
+                                ),
+                            }
+                        else:
+                            duplicate_message = {
+                                "role": "tool",
+                                "tool_call_id": getattr(tool_call, "id", None),
+                                "content": (
+                                    f"Tool {signature[0]} was already called with the "
+                                    "same arguments; its result is above. Do not call it again."
+                                ),
+                            }
+                        chat_messages.append(
+                            cast(ChatCompletionMessageParam, duplicate_message)
+                        )
+                        break
+                    seen_tool_calls.add(signature)
                     self._approval_cursor = self._build_agent_cursor(
                         mode="stream",
                         step=step,
@@ -1830,14 +1918,20 @@ class GenericAgent:
                             tool_call, result_message
                         )
                     chat_messages.append(cast(ChatCompletionMessageParam, result_message))
-            # Budget exhausted: stream one final answer without tools.
+                if duplicate_tool_call:
+                    break
+            # Budget exhausted or duplicate call skipped: stream one final
+            # answer without tools.
+            final_notice = (
+                "The repeated tool call was skipped because its result is already "
+                "above. Answer using that result without calling tools."
+                if duplicate_tool_call
+                else "Tool budget exhausted. Answer using the tool results above."
+            )
             chat_messages.append(
                 cast(
                     ChatCompletionMessageParam,
-                    {
-                        "role": "system",
-                        "content": "Tool budget exhausted. Answer using the tool results above.",
-                    },
+                    {"role": "system", "content": final_notice},
                 )
             )
             current_active = self._bindings_for_names(bindings, active_names)

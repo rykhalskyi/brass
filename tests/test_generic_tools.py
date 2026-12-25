@@ -111,6 +111,7 @@ def _agent(
     resources: dict | None = None,
     tool_selection: dict | None = None,
     tool_selector: ToolSelector | None = None,
+    stop_on_duplicate_tool_call: bool = False,
 ) -> GenericAgent:
     card = AgentCard(
         id="general_assistant",
@@ -120,6 +121,7 @@ def _agent(
             max_iterations=max_iterations,
             citations=citations,
             tool_protocol=tool_protocol,
+            stop_on_duplicate_tool_call=stop_on_duplicate_tool_call,
             tool_selection=tool_selection or {},
         ),
     )
@@ -1222,6 +1224,47 @@ def _selection_tools() -> list[McpTool]:
         _named_tool("save_artifact", "Save an artifact to Pullini"),
         _named_tool("get_wiki_page", "Read a wiki page"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_tool_call_is_skipped_and_final_answer_streamed():
+    agent = _agent(
+        [
+            _response(tool_calls=[_tool_call(name="ragatool__ping", call_id="call-1")]),
+            _response(tool_calls=[_tool_call(name="ragatool__ping", call_id="call-2")]),
+            _response(content="Pong result."),
+        ],
+        tool_selection={"mode": "off"},
+        stop_on_duplicate_tool_call=True,
+    )
+    with (
+        patch(
+            "app.agents.generic.list_tools_cached",
+            AsyncMock(return_value=_selection_tools()),
+        ),
+        patch(
+            "app.agents.generic.call_tool",
+            AsyncMock(return_value=McpToolResult("pong")),
+        ) as call,
+    ):
+        frames = [
+            frame
+            async for frame in agent.astream_chunks(
+                [{"role": "user", "content": "ping"}]
+            )
+        ]
+
+    text = "".join(
+        frame["choices"][0]["delta"]["content"]
+        for frame in frames
+        if frame["choices"] and frame["choices"][0]["delta"].get("content")
+    )
+    assert text == "Pong result."
+    assert call.await_count == 1
+    calls = agent._client.chat.completions.calls
+    assert "tools" in calls[0]
+    assert "tools" in calls[1]
+    assert "tools" not in calls[2]
 
 
 @pytest.mark.asyncio

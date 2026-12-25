@@ -76,6 +76,7 @@ execution:
   allow_delegation: false
   citations: "off"
   tool_protocol: native
+  stop_on_duplicate_tool_call: true
   tool_selection:
     mode: lexical
     top_k: 3
