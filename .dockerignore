@@ -14,3 +14,7 @@ docs
 presentation
 tests
 integrations
+web/node_modules
+web/dist
+web/.angular
+**/__pycache__

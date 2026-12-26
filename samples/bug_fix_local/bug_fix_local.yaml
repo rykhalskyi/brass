@@ -2,14 +2,14 @@
 id: bug_fix_local
 kind: workflow
 name: Bug Fix (Local)
-description: Plan from a deterministic context capsule, implement, publish, and review a repository fix with a local llama3.2 model and deterministic git script nodes.
+description: Plan from a deterministic context capsule, implement, publish, and review a repository fix with a local qwen2.5-7b model and deterministic git script nodes.
 enabled: true
 labels:
   brass.io/flow: bug_fix_local
 
 activation:
   description: >-
-    Fix a bug in a repository using a local llama3.2-3b model with the
+    Fix a bug in a repository using a local qwen2.5-7b model with the
     text_json tool protocol: intake extracts the repository URL and branch
     name; a deterministic git_prep script clones and creates the branch; a
     deterministic capsule_build script builds a bounded Brass Context Capsule

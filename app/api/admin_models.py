@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 
 from ..persistence.registry import RegistryKind
+from ..security.admin import AdminRole
 
 
 def _normalize_utc(value: datetime) -> datetime:
@@ -38,6 +39,31 @@ class RegistryRecordView(BaseModel):
     @classmethod
     def _ensure_utc(cls, value: datetime) -> datetime:
         return _normalize_utc(value)
+
+
+class AdminMeResponse(BaseModel):
+    id: str
+    role: AdminRole
+    actor: str
+
+
+class RegistryHistoryItemView(RegistryRecordView):
+    deleted: bool = False
+
+
+class RegistryHistoryResponse(BaseModel):
+    kind: RegistryKind
+    items: list[RegistryHistoryItemView]
+    total: int
+
+
+class RegistryValidateResponse(BaseModel):
+    valid: bool = True
+    kind: RegistryKind
+    id: str
+    spec: dict[str, Any]
+    enabled: bool | None = None
+    labels: dict[str, str] | None = None
 
 
 class RegistryListResponse(BaseModel):

@@ -1,0 +1,232 @@
+@if (item(); as current) {
+  <div class="config-content">
+    <header class="page-head">
+      <div class="page-heading">
+        <p class="page-kicker">
+          <a routerLink="/config">Config</a> / {{ current.group === 'core' ? 'Core' : 'Settings' }}
+        </p>
+        <h1>{{ current.label }}</h1>
+        <p class="page-copy">{{ current.description }}</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn" type="button" (click)="refresh()" [disabled]="loading()">
+          <svg lucideRefreshCw [size]="15" [strokeWidth]="1.5" [class.spin]="loading()"></svg>
+          <span>Refresh</span>
+        </button>
+        @if (current.creatable && canWrite()) {
+          <button class="btn btn-primary" type="button" (click)="createRecord()">
+            <svg lucidePlus [size]="15" [strokeWidth]="1.5"></svg>
+            <span>New {{ current.singular }}</span>
+          </button>
+        }
+      </div>
+    </header>
+
+    @if (error()) {
+      <div class="banner" data-tone="error" role="alert">
+        <span>{{ error() }}</span>
+        <div class="banner-actions">
+          <button class="btn btn-ghost" type="button" (click)="error.set(null)">Dismiss</button>
+        </div>
+      </div>
+    }
+
+    <section class="panel records-panel">
+      <div class="panel-heading">
+        <h2 class="panel-title">Records</h2>
+        <span class="panel-meta">{{ list()?.total ?? 0 }} total</span>
+      </div>
+
+      <div class="records-toolbar">
+        <label class="search-box">
+          <svg lucideSearch [size]="15" [strokeWidth]="1.5"></svg>
+          <input
+            type="search"
+            placeholder="Search by ID, name or actor"
+            [value]="search()"
+            (input)="setSearch($any($event.target).value)"
+          />
+        </label>
+        <select
+          class="filter-select"
+          aria-label="Filter by enabled state"
+          [value]="enabledFilter()"
+          (change)="setEnabledFilter($any($event.target).value)"
+        >
+          <option value="all">All states</option>
+          <option value="enabled">Enabled</option>
+          <option value="disabled">Disabled</option>
+        </select>
+        <span class="records-count mono">
+          {{ filtered().length }} shown · page {{ safePage() }} / {{ totalPages() }}
+        </span>
+      </div>
+
+      @if (loading() && !list()) {
+        <p class="state-text">Loading records…</p>
+      } @else if (filtered().length === 0) {
+        <p class="state-text">
+          @if ((list()?.items?.length ?? 0) === 0) {
+            No records in this registry.
+          } @else {
+            No records match the current filters.
+          }
+        </p>
+      } @else {
+        <div class="table-wrap">
+          <table class="record-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Name</th>
+                <th>Status</th>
+                <th class="num">Version</th>
+                <th>Updated</th>
+                <th>Updated by</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (record of paged(); track record.id) {
+                <tr>
+                  <td class="mono record-id">
+                    <button class="record-id-button" type="button" (click)="openRecord(record)">
+                      {{ record.id }}
+                    </button>
+                  </td>
+                  <td [class.record-disabled]="!record.enabled">{{ nameOf(record) }}</td>
+                  <td>
+                    <span class="record-state">
+                      <span class="status-lamp" [class.is-ok]="record.enabled"></span>
+                      <span [class.record-disabled]="!record.enabled">
+                        {{ record.enabled ? 'Enabled' : 'Disabled' }}
+                      </span>
+                    </span>
+                  </td>
+                  <td class="mono num">{{ record.version }}</td>
+                  <td class="mono record-date">{{ formatDate(record.updated_at) }}</td>
+                  <td class="mono record-actor">{{ record.updated_by }}</td>
+                  <td class="actions-cell">
+                    <button
+                      class="actions-button"
+                      type="button"
+                      (click)="toggleMenu(record, $event)"
+                      [attr.aria-expanded]="openMenuId() === record.id"
+                      aria-haspopup="menu"
+                    >
+                      <span>Actions</span>
+                      <svg lucideChevronDown [size]="13" [strokeWidth]="1.5"></svg>
+                    </button>
+                    @if (openMenuId() === record.id) {
+                      @if (menuPosition(); as menuPos) {
+                        <div
+                          class="actions-menu"
+                          role="menu"
+                          [style.top.px]="menuPos.top"
+                          [style.right.px]="menuPos.right"
+                        >
+                        <button class="action-item" type="button" role="menuitem" (click)="openRecord(record)">
+                          {{ canWrite() ? 'Edit' : 'View' }}
+                        </button>
+                        @if (current.toggleable && canToggle()) {
+                          <div class="menu-rule"></div>
+                          @if (record.enabled) {
+                            <button
+                              class="action-item"
+                              type="button"
+                              role="menuitem"
+                              (click)="requestDisable(record)"
+                            >
+                              Disable
+                            </button>
+                          } @else {
+                            <button
+                              class="action-item"
+                              type="button"
+                              role="menuitem"
+                              (click)="requestEnable(record)"
+                            >
+                              Enable
+                            </button>
+                          }
+                        }
+                        @if (!current.fixed && canWrite()) {
+                          <div class="menu-rule"></div>
+                          <button
+                            class="action-item is-danger"
+                            type="button"
+                            role="menuitem"
+                            (click)="requestDelete(record)"
+                          >
+                            Delete
+                          </button>
+                        }
+                        </div>
+                      }
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <footer class="pagination">
+          <span class="pagination-range mono">
+            {{ rangeStart() }}–{{ rangeEnd() }} of {{ filtered().length }}
+          </span>
+          <div class="pagination-controls">
+            <button
+              class="page-button"
+              type="button"
+              (click)="previousPage()"
+              [disabled]="safePage() <= 1"
+            >
+              Previous
+            </button>
+            <span class="mono pagination-range">{{ safePage() }} / {{ totalPages() }}</span>
+            <button
+              class="page-button"
+              type="button"
+              (click)="nextPage()"
+              [disabled]="safePage() >= totalPages()"
+            >
+              Next
+            </button>
+          </div>
+        </footer>
+      }
+    </section>
+
+    @if (current.fixed) {
+      <p class="phase-note">
+        This fixed configuration record has one editable target, <span class="mono">default</span>.
+      </p>
+    } @else if (!canWrite()) {
+      <p class="phase-note">
+        Your {{ role() }} role can inspect records{{ canToggle() ? ' and enable or disable them' : '' }}.
+      </p>
+    }
+  </div>
+
+  @if (deleteTarget(); as target) {
+    <app-confirm-delete-dialog
+      [kindLabel]="current.singular"
+      [recordId]="target.id"
+      [busy]="busy()"
+      (confirmed)="confirmDelete()"
+      (cancelled)="deleteTarget.set(null)"
+    ></app-confirm-delete-dialog>
+  }
+
+  @if (disableTarget(); as target) {
+    <app-confirm-disable-dialog
+      [kindLabel]="current.singular"
+      [recordId]="target.record.id"
+      [referrers]="target.referrers"
+      [busy]="busy()"
+      (confirmed)="confirmDisable()"
+      (cancelled)="disableTarget.set(null)"
+    ></app-confirm-disable-dialog>
+  }
+}

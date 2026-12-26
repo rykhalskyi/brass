@@ -1,14 +1,14 @@
 ---
 created: 2026-12-24
 type: plan
-status: proposed
+status: in-progress
 summary: Phase 5 / A6 Brass Section Web UI implementation plan — Angular SPA + local Talos BFF, AWS-Console-style Config/Monitor/Chat service shell, delivered Config Console first, Monitor next, native Chat last.
 ---
 
 # Brass Section Web UI (Phase 5 / A6) — implementation plan
 
-Status: proposed. Architecture analysis, stack choices, open-question answers and
-API gap details live in
+Status: in-progress (Phase 0 foundations and Phase 1 Config Console MVP implemented locally; Talos deploy pending).
+Architecture analysis, stack choices, open-question answers and API gap details live in
 [`../research/brass-section-web-ui.md`](../research/brass-section-web-ui.md).
 
 Implements the Web UI concept from [`../../raw/02-brass-section.md`](../../raw/02-brass-section.md)

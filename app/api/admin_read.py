@@ -13,6 +13,7 @@ from ..persistence.registry import RegistryKind, RegistryStore
 from ..security.admin import AdminPrincipal, AdminRole, require_admin_identity
 from ..services.registry_read import (
     get_admin_status,
+    get_registry_history,
     get_registry_record,
     list_registry_records,
     parse_registry_kind,
@@ -22,7 +23,9 @@ from ..services.registry_runtime import RegistryManager
 from .admin_models import (
     AdminApiError,
     AdminErrorResponse,
+    AdminMeResponse,
     AdminStatusResponse,
+    RegistryHistoryResponse,
     RegistryListResponse,
     RegistryRecordView,
     RegistrySummaryResponse,
@@ -118,8 +121,23 @@ def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKin
             )
         )
 
+    async def get_kind_history(
+        id: str,
+        request: Request,
+        principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+    ) -> RegistryHistoryResponse | JSONResponse:
+        return await _handle_read(
+            get_registry_history(
+                _registry_store(request),
+                kind,
+                id,
+                principal=principal,
+            )
+        )
+
     list_kind_records.__name__ = f"list_{kind.value}_records"
     get_kind_record.__name__ = f"get_{kind.value}_record"
+    get_kind_history.__name__ = f"get_{kind.value}_history"
 
     admin_route(
         router,
@@ -137,6 +155,14 @@ def _register_kind_read_routes(router: AdminRouter, path: str, kind: RegistryKin
         response_model=RegistryRecordView,
         responses=_DETAIL_ERROR_RESPONSES,
     )(get_kind_record)
+    admin_route(
+        router,
+        f"{path}/{{id}}/history",
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=RegistryHistoryResponse,
+        responses=_DETAIL_ERROR_RESPONSES,
+    )(get_kind_history)
 
 
 def register_read_routes(router: AdminRouter) -> None:
@@ -145,6 +171,22 @@ def register_read_routes(router: AdminRouter) -> None:
 
     for path, kind in (*CORE_KIND_ROUTES, *EXTENDED_ENTITY_ROUTES):
         _register_kind_read_routes(router, path, kind)
+
+    @admin_route(
+        router,
+        "/me",
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=AdminMeResponse,
+    )
+    async def admin_me(
+        principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+    ) -> AdminMeResponse:
+        return AdminMeResponse(
+            id=principal.id,
+            role=principal.role,
+            actor=principal.actor,
+        )
 
     @admin_route(
         router,
