@@ -110,8 +110,13 @@ export class ApiClient {
   validateRecord(
     item: RegistryCatalogueItem,
     payload: Record<string, unknown>,
+    mode: 'auto' | 'create' | 'update' = 'auto',
   ): Promise<RegistryValidate> {
-    return this.request<RegistryValidate>('POST', `${item.writePath}/validate`, payload);
+    return this.request<RegistryValidate>(
+      'POST',
+      `${item.writePath}/validate?mode=${mode}`,
+      payload,
+    );
   }
 
   reloadRegistry(): Promise<ReloadResponse> {
@@ -138,6 +143,7 @@ export class ApiClient {
       response = await fetch(path, {
         method,
         credentials: 'same-origin',
+        cache: 'no-store',
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });

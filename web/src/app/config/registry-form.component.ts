@@ -123,10 +123,13 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
     this.handleChange();
   }
 
-  jsonError(control: unknown): string | null {
+  controlError(control: unknown): string | null {
     const errors = (control as FormControl | null)?.errors;
-    if (errors && typeof errors['json'] === 'string') {
-      return errors['json'];
+    if (!errors) return null;
+    for (const key of ['json', 'number']) {
+      if (typeof errors[key] === 'string') {
+        return errors[key];
+      }
     }
     return null;
   }
@@ -275,12 +278,19 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
         return { valid: true, value: Boolean(raw) };
       case 'number': {
         if (raw === '' || raw === null || raw === undefined) {
-          return { valid: true, value: field.emptyAsNull ? null : null };
+          if (field.emptyAsNull) {
+            clearControlError(control, 'number');
+            return { valid: true, value: null };
+          }
+          control.setErrors({ ...(control.errors ?? {}), number: 'Enter a number' });
+          return { valid: false, value: null };
         }
         const numeric = Number(raw);
-        if (Number.isNaN(numeric)) {
-          return { valid: true, value: null };
+        if (!Number.isFinite(numeric)) {
+          control.setErrors({ ...(control.errors ?? {}), number: 'Enter a valid number' });
+          return { valid: false, value: null };
         }
+        clearControlError(control, 'number');
         return { valid: true, value: numeric };
       }
       case 'list': {
@@ -314,7 +324,7 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
       case 'json': {
         try {
           const parsed = JSON.parse(String(raw ?? ''));
-          clearJsonError(control);
+          clearControlError(control, 'json');
           return { valid: true, value: parsed };
         } catch {
           control.setErrors({ ...(control.errors ?? {}), json: 'Invalid JSON' });
@@ -372,11 +382,11 @@ function isEmptyObject(value: unknown): boolean {
   );
 }
 
-function clearJsonError(control: FormControl): void {
-  if (!control.errors || !('json' in control.errors)) {
+function clearControlError(control: FormControl, key: string): void {
+  if (!control.errors || !(key in control.errors)) {
     return;
   }
   const rest = { ...control.errors };
-  delete rest['json'];
+  delete rest[key];
   control.setErrors(Object.keys(rest).length > 0 ? rest : null);
 }

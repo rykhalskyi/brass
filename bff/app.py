@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -14,6 +15,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from .config import Account, WebSettings, load_accounts
 from .passwords import verify_password
@@ -55,6 +57,12 @@ class Session:
 
 
 class SessionStore:
+    """Process-local session store for the single-replica brass-web pod (D-56).
+
+    Scaling brass-web to multiple workers or replicas requires moving sessions
+    to shared storage; a restart invalidates active sessions.
+    """
+
     def __init__(self) -> None:
         self._sessions: dict[str, Session] = {}
 
@@ -91,11 +99,54 @@ class SessionStore:
             self._sessions.pop(key, None)
 
 
-def _error(status_code: int, error: str, detail: str | None = None) -> JSONResponse:
+class LoginThrottle:
+    """Small in-memory fixed-window failure limiter for local login attempts."""
+
+    def __init__(self, *, max_failures: int = 5, window_seconds: float = 60.0) -> None:
+        self._max_failures = max_failures
+        self._window_seconds = window_seconds
+        self._failures: dict[str, list[float]] = {}
+
+    def _recent(self, key: str, now: float) -> list[float]:
+        cutoff = now - self._window_seconds
+        recent = [stamp for stamp in self._failures.get(key, []) if stamp > cutoff]
+        if recent:
+            self._failures[key] = recent
+        else:
+            self._failures.pop(key, None)
+        return recent
+
+    def retry_after(self, key: str) -> int:
+        now = time.monotonic()
+        recent = self._recent(key, now)
+        if len(recent) < self._max_failures:
+            return 0
+        return max(1, math.ceil(self._window_seconds - (now - recent[0])))
+
+    def record_failure(self, key: str) -> None:
+        now = time.monotonic()
+        recent = self._recent(key, now)
+        recent.append(now)
+        self._failures[key] = recent
+
+    def clear(self, key: str) -> None:
+        self._failures.pop(key, None)
+
+
+def _error(
+    status_code: int,
+    error: str,
+    detail: str | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
     payload: dict[str, Any] = {"error": error}
     if detail is not None:
         payload["detail"] = detail
-    return JSONResponse(status_code=status_code, content=payload)
+    response_headers = {"Cache-Control": "no-store"}
+    if headers:
+        response_headers.update(headers)
+    return JSONResponse(status_code=status_code, content=payload, headers=response_headers)
 
 
 def _session_payload(session: Session) -> dict[str, Any]:
@@ -144,9 +195,11 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         redoc_url=None,
         lifespan=lifespan,
     )
+    throttle = LoginThrottle()
     app.state.settings = resolved
     app.state.sessions = sessions
     app.state.accounts = accounts_by_name
+    app.state.login_throttle = throttle
 
     def current_session(request: Request) -> Session | None:
         return sessions.get(request.cookies.get(resolved.cookie_name))
@@ -162,20 +215,42 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     @app.get("/bff/session")
     async def get_session(request: Request) -> JSONResponse:
         session = current_session(request)
+        headers = {"Cache-Control": "no-store"}
         if session is None:
-            return JSONResponse(content={"authenticated": False})
-        return JSONResponse(content=_session_payload(session))
+            return JSONResponse(content={"authenticated": False}, headers=headers)
+        return JSONResponse(content=_session_payload(session), headers=headers)
 
     @app.post("/bff/login")
     async def login(payload: LoginPayload, request: Request) -> JSONResponse:
-        account = accounts_by_name.get(payload.username.strip())
-        if account is None or not verify_password(payload.password, account.password_hash):
+        username = payload.username.strip()
+        client_host = request.client.host if request.client else "unknown"
+        throttle_key = f"{client_host}:{username.lower()}"
+        retry_after = throttle.retry_after(throttle_key)
+        if retry_after > 0:
+            return _error(
+                429,
+                "too_many_attempts",
+                "too many failed login attempts",
+                headers={"Retry-After": str(retry_after)},
+            )
+        account = accounts_by_name.get(username)
+        valid = False
+        if account is not None:
+            valid = await run_in_threadpool(
+                verify_password, payload.password, account.password_hash
+            )
+        if account is None or not valid:
+            throttle.record_failure(throttle_key)
             return _error(401, "invalid_credentials", "invalid username or password")
+        throttle.clear(throttle_key)
         existing = current_session(request)
         if existing is not None:
             sessions.delete(existing.session_id)
         session = sessions.create(account, resolved.session_ttl_seconds)
-        response = JSONResponse(content=_session_payload(session))
+        response = JSONResponse(
+            content=_session_payload(session),
+            headers={"Cache-Control": "no-store"},
+        )
         response.set_cookie(
             key=resolved.cookie_name,
             value=session.session_id,
@@ -191,13 +266,19 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     async def logout(request: Request) -> JSONResponse:
         session = current_session(request)
         if session is None:
-            response = JSONResponse(content={"authenticated": False})
+            response = JSONResponse(
+                content={"authenticated": False},
+                headers={"Cache-Control": "no-store"},
+            )
             response.delete_cookie(key=resolved.cookie_name, path="/")
             return response
         if not check_csrf(request, session):
             return _error(403, "csrf_failed", "missing or invalid CSRF token")
         sessions.delete(session.session_id)
-        response = JSONResponse(content={"authenticated": False})
+        response = JSONResponse(
+            content={"authenticated": False},
+            headers={"Cache-Control": "no-store"},
+        )
         response.delete_cookie(
             key=resolved.cookie_name,
             path="/",

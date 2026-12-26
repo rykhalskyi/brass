@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable
-from typing import TYPE_CHECKING, Annotated, Any, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
 
-from fastapi import Depends, Request
+from fastapi import Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from ..persistence.registry import RegistryKind, RegistryStore
@@ -170,11 +170,13 @@ def _register_entity_routes(
         payload: dict[str, Any],
         request: Request,
         principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+        mode: Annotated[Literal["auto", "create", "update"], Query()] = "auto",
     ) -> RegistryValidateResponse | JSONResponse:
         return await _handle_write(
             _service(request).validate(
                 kind,
                 payload,
+                mode=mode,
                 principal=principal,
                 method=request.method,
                 path=request.url.path,
@@ -266,11 +268,13 @@ def _register_fixed_config_routes(
         payload: dict[str, Any],
         request: Request,
         principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+        mode: Annotated[Literal["auto", "create", "update"], Query()] = "auto",
     ) -> RegistryValidateResponse | JSONResponse:
         return await _handle_write(
             _service(request).validate(
                 kind,
                 payload,
+                mode=mode,
                 principal=principal,
                 method=request.method,
                 path=request.url.path,

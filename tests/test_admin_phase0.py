@@ -175,3 +175,59 @@ def test_validate_is_dry_run_role_gated_and_audited(monkeypatch, caplog):
 
     assert store.records == before_records
     assert store._history == before_history
+
+
+def test_validate_modes_match_create_update_semantics(monkeypatch):
+    store = _seed_store()
+    _configure_postgres_app(monkeypatch, store)
+
+    valid_payload = {
+        "id": "agent-new",
+        "name": "Agent New",
+        "resources": {"mcp": ["mcp-a"], "skills": ["skill-1"], "sandbox": "default"},
+    }
+    existing_payload = {
+        "id": "agent-a",
+        "name": "Agent A",
+        "resources": {"mcp": ["mcp-a"], "skills": ["skill-1"], "sandbox": "default"},
+    }
+
+    with TestClient(brass_app) as client:
+        collision = client.post(
+            "/api/agents/validate?mode=create",
+            json=existing_payload,
+            headers=_auth("admin-token"),
+        )
+        assert collision.status_code == 409
+        assert collision.json()["error"] == "conflict"
+
+        missing_update = client.post(
+            "/api/agents/validate?mode=update",
+            json=valid_payload,
+            headers=_auth("admin-token"),
+        )
+        assert missing_update.status_code == 404
+        assert missing_update.json()["error"] == "not_found"
+
+        existing_update = client.post(
+            "/api/agents/validate?mode=update",
+            json=existing_payload,
+            headers=_auth("admin-token"),
+        )
+        assert existing_update.status_code == 200
+
+        fixed_create = client.post(
+            "/api/config/routing-settings/validate?mode=create",
+            json={"enabled": False},
+            headers=_auth("admin-token"),
+        )
+        assert fixed_create.status_code == 422
+
+        before_locks = store.lock_entries
+        valid = client.post(
+            "/api/agents/validate",
+            json=valid_payload,
+            headers=_auth("admin-token"),
+        )
+        assert valid.status_code == 200
+        assert store.lock_entries == before_locks + 1

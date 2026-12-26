@@ -103,6 +103,7 @@ export class ConfigListPage implements OnInit, OnDestroy {
   );
 
   private routeSubscription: Subscription | null = null;
+  private listToken = 0;
 
   ngOnInit(): void {
     void this.workspace.ensureLoaded();
@@ -116,6 +117,7 @@ export class ConfigListPage implements OnInit, OnDestroy {
         this.openMenuId.set(null);
         this.error.set(null);
         void this.loadRecords();
+        void this.workspace.refresh();
       }
     });
   }
@@ -193,21 +195,28 @@ export class ConfigListPage implements OnInit, OnDestroy {
   }
 
   async loadRecords(): Promise<void> {
+    const token = ++this.listToken;
+    const expectedKind = this.kindKey();
     const item = this.item();
     if (!item) {
       this.list.set(null);
+      this.loading.set(false);
       return;
     }
     this.loading.set(true);
     this.error.set(null);
     try {
       const result = await this.api.getRegistryRecords(item.path);
+      if (token !== this.listToken || this.kindKey() !== expectedKind) return;
       this.list.set(result);
     } catch (error) {
+      if (token !== this.listToken || this.kindKey() !== expectedKind) return;
       this.list.set(null);
       this.error.set(this.describeError(error, 'Could not load records'));
     } finally {
-      this.loading.set(false);
+      if (token === this.listToken) {
+        this.loading.set(false);
+      }
     }
   }
 

@@ -3,6 +3,7 @@ import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angula
 import { Router } from '@angular/router';
 import { LucideArrowRight } from '@lucide/angular';
 
+import { WorkspaceService } from '../api/workspace.service';
 import { SessionService } from '../auth/session.service';
 
 @Component({
@@ -14,6 +15,7 @@ import { SessionService } from '../auth/session.service';
 export class LoginPage implements OnInit {
   private readonly formBuilder = inject(NonNullableFormBuilder);
   private readonly session = inject(SessionService);
+  private readonly workspace = inject(WorkspaceService);
   private readonly router = inject(Router);
 
   readonly submitting = signal(false);
@@ -44,6 +46,7 @@ export class LoginPage implements OnInit {
     const { username, password } = this.form.getRawValue();
     try {
       await this.session.login(username, password);
+      this.workspace.reset();
       await this.router.navigateByUrl('/config');
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : 'Sign in failed');

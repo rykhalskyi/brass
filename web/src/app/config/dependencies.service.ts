@@ -44,6 +44,16 @@ export class DependenciesService {
   async referrersFor(kind: RegistryKind, recordId: string): Promise<Referrer[]> {
     const recordsByKind = await this.loadAll();
     const referrers: Referrer[] = [];
+    const targetPromptNames = new Set<string>([recordId]);
+    if (kind === 'prompt') {
+      const targetPrompt = (recordsByKind.get('prompt') ?? []).find(
+        (candidate) => candidate.id === recordId,
+      );
+      const targetName = targetPrompt?.spec['name'];
+      if (typeof targetName === 'string' && targetName.trim()) {
+        targetPromptNames.add(targetName);
+      }
+    }
     const add = (sourceKind: RegistryKind, record: RegistryRecord) => {
       if (kind === sourceKind && record.id === recordId) {
         return;
@@ -83,7 +93,9 @@ export class DependenciesService {
       if (kind === 'prompt') {
         const promptNames = new Set([record.id]);
         if (spec.prompt?.name) promptNames.add(spec.prompt.name);
-        if (promptNames.has(recordId)) add('agent', record);
+        if ([...promptNames].some((name) => targetPromptNames.has(name))) {
+          add('agent', record);
+        }
       }
       if (kind === 'model_alias' && spec.model?.name === recordId) {
         add('agent', record);

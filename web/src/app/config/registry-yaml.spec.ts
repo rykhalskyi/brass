@@ -46,6 +46,20 @@ describe('registry YAML helpers', () => {
     expect(payload['labels']).toEqual({ team: 'platform' });
   });
 
+  it('preserves routing settings spec.enabled for fixed configs', () => {
+    const item = findCatalogueItem('routing-settings')!;
+    const payload = recordToPayload(
+      item,
+      record({
+        kind: 'routing_settings',
+        id: 'default',
+        spec: { enabled: true, k: 3, sim_threshold: 0.35 },
+      }),
+    );
+    expect(payload['enabled']).toBe(true);
+    expect(payload['id']).toBeUndefined();
+  });
+
   it('normalizes workflow edge from_ aliases to from', () => {
     const item = findCatalogueItem('workflows')!;
     const payload = recordToPayload(

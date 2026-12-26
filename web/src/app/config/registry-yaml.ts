@@ -43,7 +43,9 @@ export function recordToPayload(
   }
   if (item.fixed) {
     delete payload['id'];
-    delete payload['enabled'];
+    if (item.kind !== 'routing_settings') {
+      delete payload['enabled'];
+    }
     delete payload['labels'];
     return payload;
   }

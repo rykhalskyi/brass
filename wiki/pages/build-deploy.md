@@ -49,9 +49,10 @@ in `config/web/accounts.local.yaml`:
 
 The BFF injects the matching Brass admin token server-side, strips browser
 cookies/authorization headers, enforces CSRF on state-changing requests and
-passes SSE through unbuffered. In the cluster, mount the accounts file from a
-Kubernetes Secret and keep Brass behind a NetworkPolicy; set
-`BRASS_WEB_COOKIE_SECURE=true` behind LAN TLS.
+passes SSE through unbuffered. Sessions are held in memory, so run `brass-web`
+as a single replica; scaling out needs shared session storage. In the cluster,
+mount the accounts file from a Kubernetes Secret and keep Brass behind a
+NetworkPolicy; set `BRASS_WEB_COOKIE_SECURE=true` behind LAN TLS.
 
 ```
 uv run python -m bff.passwords <password>   # hash an account password

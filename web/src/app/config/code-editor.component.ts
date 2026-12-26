@@ -9,7 +9,6 @@ import {
   EventEmitter,
   SimpleChanges,
   ViewChild,
-  signal,
 } from '@angular/core';
 import { tags } from '@lezer/highlight';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
@@ -85,9 +84,6 @@ const editorTheme = EditorView.theme(
         border-radius: 10px;
       }
 
-      .editor-host :global(.cm-editor) {
-        height: 100%;
-      }
     `,
   ],
 })
@@ -99,7 +95,6 @@ export class CodeEditorComponent implements AfterViewInit, OnChanges, OnDestroy 
   @ViewChild('host', { static: true }) private host!: ElementRef<HTMLDivElement>;
   private view: EditorView | null = null;
   private syncing = false;
-  readonly ready = signal(false);
 
   ngAfterViewInit(): void {
     this.view = new EditorView({
@@ -125,7 +120,6 @@ export class CodeEditorComponent implements AfterViewInit, OnChanges, OnDestroy 
         ],
       }),
     });
-    this.ready.set(true);
   }
 
   ngOnChanges(changes: SimpleChanges): void {

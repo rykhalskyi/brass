@@ -214,6 +214,27 @@ def test_secure_cookie_flag_and_role_token_mapping():
         assert seen[-1]["authorization"] == "Bearer operator-token"
 
 
+def test_login_throttle_after_repeated_failures():
+    seen: list[dict] = []
+    app = create_app(_settings(seen))
+
+    with TestClient(app) as client:
+        for _ in range(5):
+            response = client.post("/bff/login", json={"username": "admin", "password": "wrong"})
+            assert response.status_code == 401
+        blocked = client.post("/bff/login", json={"username": "admin", "password": "admin-pass"})
+        assert blocked.status_code == 429
+        assert blocked.json()["error"] == "too_many_attempts"
+        assert int(blocked.headers["retry-after"]) > 0
+        # A different username has its own bucket.
+        assert (
+            client.post(
+                "/bff/login", json={"username": "operator", "password": "operator-pass"}
+            ).status_code
+            == 200
+        )
+
+
 def test_static_spa_fallback_and_traversal(tmp_path):
     static = tmp_path / "dist"
     static.mkdir()

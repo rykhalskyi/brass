@@ -224,6 +224,7 @@ class RegistryAdminService:
         kind: RegistryKind,
         payload: dict[str, Any],
         *,
+        mode: str = "auto",
         principal: AdminPrincipal,
         method: str,
         path: str,
@@ -242,59 +243,70 @@ class RegistryAdminService:
             record_id = raw_id
         resource = _resource_name(kind, record_id)
 
+        if mode not in {"auto", "create", "update"}:
+            raise AdminValidationError("mode must be auto, create or update")
+
         async def _action() -> RegistryValidateResponse:
             store, manager = self._require_runtime()
-            candidate = self._index_records(await self._load_records(store))
-            key = (kind, record_id)
-            existing = candidate.get(key)
-            creating = existing is None
-            spec, enabled_override, labels_override = parse_write_payload(
-                kind,
-                payload,
-                record_id=record_id,
-                creating=creating,
-            )
-            if kind in ENABLED_KINDS:
-                if enabled_override is None:
-                    effective_enabled = existing.enabled if existing is not None else True
-                else:
-                    effective_enabled = bool(enabled_override)
-                spec["enabled"] = effective_enabled
-            else:
-                effective_enabled = (
-                    existing.enabled
-                    if existing is not None and enabled_override is None
-                    else (True if enabled_override is None else bool(enabled_override))
+            async with store.write_lock():
+                candidate = self._index_records(await self._load_records(store))
+                key = (kind, record_id)
+                existing = candidate.get(key)
+                if mode == "create":
+                    if kind in FIXED_CONFIG_KINDS:
+                        raise AdminValidationError("fixed configuration records cannot be created")
+                    if existing is not None:
+                        raise AdminConflictError(f"{kind.value} {record_id!r} already exists")
+                elif mode == "update" and existing is None:
+                    raise AdminNotFoundError("record not found")
+                creating = existing is None
+                spec, enabled_override, labels_override = parse_write_payload(
+                    kind,
+                    payload,
+                    record_id=record_id,
+                    creating=creating,
                 )
-            if labels_override is None:
-                effective_labels = dict(existing.labels) if existing is not None else {}
-            else:
-                effective_labels = labels_override
-            candidate[key] = RegistryRecord(
-                kind=kind,
-                id=record_id,
-                spec=spec,
-                enabled=effective_enabled,
-                labels=effective_labels,
-                version=(existing.version + 1) if existing is not None else 1,
-                source="api",
-                updated_by=principal.actor,
-                created_at=existing.created_at if existing is not None else utcnow(),
-                updated_at=utcnow(),
-            )
-            validate_candidate_records(
-                list(candidate.values()),
-                base_sandbox_config=manager.base_sandbox_config,
-                build_snapshot=manager.build_candidate_snapshot,
-            )
-            return RegistryValidateResponse(
-                valid=True,
-                kind=kind,
-                id=record_id,
-                spec=spec,
-                enabled=effective_enabled,
-                labels=None if kind in FIXED_CONFIG_KINDS else effective_labels,
-            )
+                if kind in ENABLED_KINDS:
+                    if enabled_override is None:
+                        effective_enabled = existing.enabled if existing is not None else True
+                    else:
+                        effective_enabled = bool(enabled_override)
+                    spec["enabled"] = effective_enabled
+                else:
+                    effective_enabled = (
+                        existing.enabled
+                        if existing is not None and enabled_override is None
+                        else (True if enabled_override is None else bool(enabled_override))
+                    )
+                if labels_override is None:
+                    effective_labels = dict(existing.labels) if existing is not None else {}
+                else:
+                    effective_labels = labels_override
+                candidate[key] = RegistryRecord(
+                    kind=kind,
+                    id=record_id,
+                    spec=spec,
+                    enabled=effective_enabled,
+                    labels=effective_labels,
+                    version=(existing.version + 1) if existing is not None else 1,
+                    source="api",
+                    updated_by=principal.actor,
+                    created_at=existing.created_at if existing is not None else utcnow(),
+                    updated_at=utcnow(),
+                )
+                validate_candidate_records(
+                    list(candidate.values()),
+                    base_sandbox_config=manager.base_sandbox_config,
+                    build_snapshot=manager.build_candidate_snapshot,
+                )
+                return RegistryValidateResponse(
+                    valid=True,
+                    kind=kind,
+                    id=record_id,
+                    spec=spec,
+                    enabled=effective_enabled,
+                    labels=None if kind in FIXED_CONFIG_KINDS else effective_labels,
+                )
 
         return await self._audited(
             principal=principal,

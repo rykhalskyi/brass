@@ -73,7 +73,11 @@ export class ShellComponent implements OnInit {
 
   async logout(): Promise<void> {
     this.menuOpen.set(false);
-    await this.session.logout();
-    await this.router.navigateByUrl('/login');
+    try {
+      await this.session.logout();
+    } finally {
+      this.workspace.reset();
+      await this.router.navigateByUrl('/login');
+    }
   }
 }

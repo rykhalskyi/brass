@@ -225,16 +225,28 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
     this.validating.set(true);
     this.validationResult.set(null);
     try {
-      const result = await this.api.validateRecord(item, this.payload());
+      const result = await this.api.validateRecord(
+        item,
+        this.payload(),
+        this.isNew() ? 'create' : 'update',
+      );
       this.validationResult.set({
         valid: true,
         message: `Candidate is valid against the current registry snapshot (${result.kind}:${result.id})`,
       });
     } catch (error) {
-      this.validationResult.set({
-        valid: false,
-        message: this.describeError(error, 'Validation failed'),
-      });
+      if (error instanceof ApiError && error.status === 404) {
+        this.validationResult.set({
+          valid: false,
+          message:
+            'This Brass instance does not expose the validate endpoint yet; saving still validates on the server.',
+        });
+      } else {
+        this.validationResult.set({
+          valid: false,
+          message: this.describeError(error, 'Validation failed'),
+        });
+      }
     } finally {
       this.validating.set(false);
     }
