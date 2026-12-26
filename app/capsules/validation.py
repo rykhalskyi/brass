@@ -245,7 +245,12 @@ def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[s
                 )
         normalized_find = find.replace("\r\n", "\n").strip("\n")
         expected_find = "\n".join(expected_lines).replace("\r\n", "\n").strip("\n")
-        if normalized_find != expected_find:
+        # Trailing whitespace is invisible and routinely dropped by models when
+        # copying evidence. Accept it, but keep the canonical source text in the
+        # plan so the developer patch still matches the repository exactly.
+        comparable_find = "\n".join(line.rstrip() for line in normalized_find.split("\n"))
+        comparable_expected = "\n".join(line.rstrip() for line in expected_find.split("\n"))
+        if comparable_find != comparable_expected:
             raise CapsuleOutputError(
                 f"{context}.find does not match capsule evidence for lines {start}-{end}"
             )
@@ -270,7 +275,7 @@ def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[s
         edit: dict[str, Any] = {
             "file": file_name,
             "lines": f"{start}-{end}",
-            "find": normalized_find,
+            "find": expected_find,
             "replace": replace.replace("\r\n", "\n"),
         }
         if symbol:
