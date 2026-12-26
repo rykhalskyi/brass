@@ -1,0 +1,169 @@
+import { Injectable, inject } from '@angular/core';
+
+import type { RegistryCatalogueItem } from '../config/registry-catalogue';
+import { SessionService } from '../auth/session.service';
+import type { components } from './schema';
+
+export type AdminMe = components['schemas']['AdminMeResponse'];
+export type AdminRole = components['schemas']['AdminRole'];
+export type AdminStatus = components['schemas']['AdminStatusResponse'];
+export type RegistryKind = components['schemas']['RegistryKind'];
+export type RegistryKindCount = components['schemas']['RegistryKindCount'];
+export type RegistryKindSummary = components['schemas']['RegistryKindSummary'];
+export type RegistryList = components['schemas']['RegistryListResponse'];
+export type RegistryRecord = components['schemas']['RegistryRecordView'];
+export type RegistrySummary = components['schemas']['RegistrySummaryResponse'];
+export type RegistryHistory = components['schemas']['RegistryHistoryResponse'];
+export type RegistryValidate = components['schemas']['RegistryValidateResponse'];
+export type ReloadResponse = components['schemas']['ReloadResponse'];
+export type DeletedResponse = components['schemas']['DeletedResponse'];
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly persisted?: boolean,
+    readonly applied?: boolean,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+@Injectable({ providedIn: 'root' })
+export class ApiClient {
+  private readonly session = inject(SessionService);
+
+  getMe(): Promise<AdminMe> {
+    return this.request<AdminMe>('GET', '/api/me');
+  }
+
+  getStatus(): Promise<AdminStatus> {
+    return this.request<AdminStatus>('GET', '/api/status');
+  }
+
+  getRegistries(): Promise<RegistrySummary> {
+    return this.request<RegistrySummary>('GET', '/api/registries');
+  }
+
+  getRegistryRecords(path: string): Promise<RegistryList> {
+    return this.request<RegistryList>('GET', path);
+  }
+
+  getRegistryRecord(item: RegistryCatalogueItem, recordId: string): Promise<RegistryRecord> {
+    if (item.fixed) {
+      return this.getRegistryRecords(item.path).then((list) => {
+        const record = list.items.find((candidate) => candidate.id === recordId);
+        if (!record) {
+          throw new ApiError(404, 'not_found', `${item.kind} '${recordId}' not found`);
+        }
+        return record;
+      });
+    }
+    return this.request<RegistryRecord>(
+      'GET',
+      `${item.path}/${encodeURIComponent(recordId)}`,
+    );
+  }
+
+  getRegistryHistory(path: string): Promise<RegistryHistory> {
+    return this.request<RegistryHistory>('GET', path);
+  }
+
+  createRecord(
+    item: RegistryCatalogueItem,
+    payload: Record<string, unknown>,
+  ): Promise<RegistryRecord> {
+    return this.request<RegistryRecord>('POST', item.writePath, payload);
+  }
+
+  updateRecord(
+    item: RegistryCatalogueItem,
+    recordId: string,
+    payload: Record<string, unknown>,
+  ): Promise<RegistryRecord> {
+    const path = item.fixed
+      ? item.writePath
+      : `${item.writePath}/${encodeURIComponent(recordId)}`;
+    return this.request<RegistryRecord>('PUT', path, payload);
+  }
+
+  deleteRecord(item: RegistryCatalogueItem, recordId: string): Promise<DeletedResponse> {
+    return this.request<DeletedResponse>(
+      'DELETE',
+      `${item.writePath}/${encodeURIComponent(recordId)}`,
+    );
+  }
+
+  setRecordEnabled(
+    item: RegistryCatalogueItem,
+    recordId: string,
+    enabled: boolean,
+  ): Promise<RegistryRecord> {
+    return this.request<RegistryRecord>(
+      'POST',
+      `${item.writePath}/${encodeURIComponent(recordId)}/${enabled ? 'enable' : 'disable'}`,
+    );
+  }
+
+  validateRecord(
+    item: RegistryCatalogueItem,
+    payload: Record<string, unknown>,
+  ): Promise<RegistryValidate> {
+    return this.request<RegistryValidate>('POST', `${item.writePath}/validate`, payload);
+  }
+
+  reloadRegistry(): Promise<ReloadResponse> {
+    return this.request<ReloadResponse>('POST', '/api/registry/reload');
+  }
+
+  async request<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    path: string,
+    body?: unknown,
+  ): Promise<T> {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (method !== 'GET') {
+      const csrf = this.session.csrfToken();
+      if (csrf) {
+        headers['X-Brass-CSRF'] = csrf;
+      }
+    }
+    let response: Response;
+    try {
+      response = await fetch(path, {
+        method,
+        credentials: 'same-origin',
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      throw new ApiError(0, 'network_error', 'Brass backend is not reachable');
+    }
+    return this.parse<T>(response);
+  }
+
+  private async parse<T>(response: Response): Promise<T> {
+    let payload: unknown = null;
+    const contentType = response.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      payload = await response.json();
+    }
+    if (!response.ok) {
+      const body = (payload ?? {}) as {
+        error?: string;
+        detail?: string;
+        persisted?: boolean;
+        applied?: boolean;
+      };
+      const code = body.error ?? 'request_failed';
+      const message = body.detail ?? body.error ?? `Request failed (${response.status})`;
+      throw new ApiError(response.status, code, message, body.persisted, body.applied);
+    }
+    return payload as T;
+  }
+}

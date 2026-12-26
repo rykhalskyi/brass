@@ -22,6 +22,7 @@ from ..api.admin_models import (
     AdminStoreUnavailableError,
     AdminValidationError,
     RegistryRecordView,
+    RegistryValidateResponse,
 )
 from ..persistence.registry import (
     RegistryConflict,
@@ -176,9 +177,7 @@ class RegistryAdminService:
                 effective_enabled = (
                     existing.enabled if enabled_override is None else bool(enabled_override)
                 )
-                effective_labels = (
-                    existing.labels if labels_override is None else labels_override
-                )
+                effective_labels = existing.labels if labels_override is None else labels_override
                 if kind in ENABLED_KINDS:
                     spec["enabled"] = effective_enabled
                 candidate[key] = RegistryRecord(
@@ -211,6 +210,91 @@ class RegistryAdminService:
                 )
                 await self._apply_reload(manager, persisted=True)
                 return to_record_view(record, role=principal.role)
+
+        return await self._audited(
+            principal=principal,
+            method=method,
+            path=path,
+            resource=resource,
+            action=_action,
+        )
+
+    async def validate(
+        self,
+        kind: RegistryKind,
+        payload: dict[str, Any],
+        *,
+        principal: AdminPrincipal,
+        method: str,
+        path: str,
+    ) -> RegistryValidateResponse:
+        """Dry-run write validation against the current candidate store snapshot."""
+        if not isinstance(payload, dict):
+            raise AdminValidationError("invalid request body")
+        raw_id = payload.get("id")
+        if kind in FIXED_CONFIG_KINDS:
+            if raw_id not in (None, "default"):
+                raise AdminValidationError("body id does not match path id")
+            record_id = "default"
+        else:
+            if not isinstance(raw_id, str) or not valid_id(raw_id):
+                raise AdminValidationError("id must be a valid slug")
+            record_id = raw_id
+        resource = _resource_name(kind, record_id)
+
+        async def _action() -> RegistryValidateResponse:
+            store, manager = self._require_runtime()
+            candidate = self._index_records(await self._load_records(store))
+            key = (kind, record_id)
+            existing = candidate.get(key)
+            creating = existing is None
+            spec, enabled_override, labels_override = parse_write_payload(
+                kind,
+                payload,
+                record_id=record_id,
+                creating=creating,
+            )
+            if kind in ENABLED_KINDS:
+                if enabled_override is None:
+                    effective_enabled = existing.enabled if existing is not None else True
+                else:
+                    effective_enabled = bool(enabled_override)
+                spec["enabled"] = effective_enabled
+            else:
+                effective_enabled = (
+                    existing.enabled
+                    if existing is not None and enabled_override is None
+                    else (True if enabled_override is None else bool(enabled_override))
+                )
+            if labels_override is None:
+                effective_labels = dict(existing.labels) if existing is not None else {}
+            else:
+                effective_labels = labels_override
+            candidate[key] = RegistryRecord(
+                kind=kind,
+                id=record_id,
+                spec=spec,
+                enabled=effective_enabled,
+                labels=effective_labels,
+                version=(existing.version + 1) if existing is not None else 1,
+                source="api",
+                updated_by=principal.actor,
+                created_at=existing.created_at if existing is not None else utcnow(),
+                updated_at=utcnow(),
+            )
+            validate_candidate_records(
+                list(candidate.values()),
+                base_sandbox_config=manager.base_sandbox_config,
+                build_snapshot=manager.build_candidate_snapshot,
+            )
+            return RegistryValidateResponse(
+                valid=True,
+                kind=kind,
+                id=record_id,
+                spec=spec,
+                enabled=effective_enabled,
+                labels=None if kind in FIXED_CONFIG_KINDS else effective_labels,
+            )
 
         return await self._audited(
             principal=principal,
@@ -481,9 +565,7 @@ class RegistryAdminService:
     ) -> dict[tuple[RegistryKind, str], RegistryRecord]:
         return {(record.kind, record.id): record for record in records}
 
-    async def _apply_reload(
-        self, manager: RegistryManager, *, persisted: bool
-    ) -> None:
+    async def _apply_reload(self, manager: RegistryManager, *, persisted: bool) -> None:
         error: Exception | None = None
         try:
             await manager.reload()

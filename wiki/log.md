@@ -105,3 +105,5 @@
 ## [2026-12-24] docs | Added Brass Section Web UI implementation plan (Config-first phases, local BFF auth, Monitor, Chat last) and decisions D-56/D-57
 ## [2026-12-25] release | Bump Brass to 0.5.3 for lexical 3B tool selection and compact MCP catalog
 ## [2026-12-25] release | Bump Brass to 0.5.4 for repeated tool-call guard and general assistant prompt stabilization
+## [2026-12-26] update | Started Brass Section Web UI Phase 0: /api/me, record history, dry-run validate, Angular shell + typed OpenAPI client, brass-web BFF and local docker compose stack
+## [2026-12-26] update | Implemented Web UI Phase 1 Config Console MVP locally: generic searchable/filtered/paginated table with role-gated actions, per-kind structured forms, live-synced CodeMirror YAML tab with candidate validation, typed delete confirmation, disable referrer warnings, persisted/applied reload handling and global Reload Registry

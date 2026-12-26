@@ -33,8 +33,33 @@ Required backing services: PostgreSQL (with pgvector), LiteLLM, MCP servers (too
 and RAG), Langfuse.
 
 ```
-docker compose up -d                 # local stack
-docker build -t brass-section .      # image
+docker compose up -d                 # postgres + brass + brass-web (local console)
+docker build -t brass-section .      # Brass image
+docker build -f Dockerfile.web -t brass-web .  # SPA + BFF image
+```
+
+### Local Web Console (Phase 5 / A6)
+
+`docker compose up --build -d` starts PostgreSQL, Brass on `:8000` and the
+`brass-web` SPA/BFF on `http://localhost:8080`. Local development accounts live
+in `config/web/accounts.local.yaml`:
+
+- `admin` / `admin` (`admin` role)
+- `operator` / `operator` (`operator` role)
+
+The BFF injects the matching Brass admin token server-side, strips browser
+cookies/authorization headers, enforces CSRF on state-changing requests and
+passes SSE through unbuffered. In the cluster, mount the accounts file from a
+Kubernetes Secret and keep Brass behind a NetworkPolicy; set
+`BRASS_WEB_COOKIE_SECURE=true` behind LAN TLS.
+
+```
+uv run python -m bff.passwords <password>   # hash an account password
+cd web && npm ci && npm run build           # build Angular SPA
+cd web && npm test                          # Angular unit tests
+uv run pytest tests/test_web_bff.py         # BFF tests
+uv run python scripts/export_openapi.py web/openapi.json
+cd web && npm run generate:api              # typed OpenAPI client
 ```
 
 Initial deployment: one container / Kubernetes Pod. Scale later by running multiple

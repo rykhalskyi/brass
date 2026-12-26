@@ -1,0 +1,251 @@
+@if (item(); as current) {
+  <div class="config-content">
+    @if (loading()) {
+      <p class="state-text">Loading record…</p>
+    } @else if (loadError()) {
+      <div class="banner" data-tone="error" role="alert">
+        <span>{{ loadError() }}</span>
+        <div class="banner-actions">
+          <a class="btn btn-ghost" [routerLink]="['/config', current.key]">Back to {{ current.label }}</a>
+        </div>
+      </div>
+    } @else {
+      <header class="page-head">
+        <div class="page-heading">
+          <p class="page-kicker">
+            <a routerLink="/config">Config</a> /
+            <a [routerLink]="['/config', current.key]">{{ current.label }}</a>
+            @if (!isNew()) {
+              / {{ recordId() }}
+            }
+          </p>
+          <div class="detail-title-row">
+            <h1>{{ heading() }}</h1>
+            @if (!isNew() && record(); as activeRecord) {
+              <span class="detail-badge">
+                <span class="status-lamp" [class.is-ok]="activeRecord.enabled"></span>
+                {{ activeRecord.enabled ? 'Enabled' : 'Disabled' }}
+              </span>
+              <span class="detail-badge">v{{ activeRecord.version }}</span>
+            }
+          </div>
+          @if (!isNew() && record(); as activeRecord) {
+            <div class="detail-meta">
+              <span>Updated by <span class="mono">{{ activeRecord.updated_by }}</span></span>
+              <span class="mono">{{ formatDate(activeRecord.updated_at) }}</span>
+            </div>
+          } @else {
+            <p class="page-copy">
+              Create a new {{ current.singular }} record. It validates against the live registry
+              before persisting and applying.
+            </p>
+          }
+        </div>
+
+        <div class="head-actions">
+          <a class="btn btn-ghost" [routerLink]="['/config', current.key]">Back</a>
+          @if (canWrite()) {
+            <button
+              class="btn btn-primary"
+              type="button"
+              (click)="save()"
+              [disabled]="!canSave()"
+            >
+              <svg lucideSave [size]="15" [strokeWidth]="1.5"></svg>
+              <span>
+                @if (saving()) {
+                  Saving…
+                } @else if (isNew()) {
+                  Create {{ current.singular }}
+                } @else {
+                  Save
+                }
+              </span>
+            </button>
+          }
+          @if (!isNew() && current.toggleable && canToggle()) {
+            @if (record()?.enabled) {
+              <button
+                class="btn btn-warn"
+                type="button"
+                (click)="requestDisable()"
+                [disabled]="actionBusy()"
+              >
+                <svg lucidePower [size]="15" [strokeWidth]="1.5"></svg>
+                <span>Disable</span>
+              </button>
+            } @else {
+              <button
+                class="btn"
+                type="button"
+                (click)="requestEnable()"
+                [disabled]="actionBusy()"
+              >
+                <svg lucidePower [size]="15" [strokeWidth]="1.5"></svg>
+                <span>Enable</span>
+              </button>
+            }
+          }
+          @if (!isNew() && !current.fixed && canWrite()) {
+            <button
+              class="btn btn-danger"
+              type="button"
+              (click)="openDelete()"
+              [disabled]="actionBusy()"
+            >
+              <svg lucideTrash2 [size]="15" [strokeWidth]="1.5"></svg>
+              <span>Delete</span>
+            </button>
+          }
+        </div>
+      </header>
+
+      @if (saveError()) {
+        <div class="banner" data-tone="error" role="alert">
+          <span>{{ saveError() }}</span>
+          <div class="banner-actions">
+            <button class="btn btn-ghost" type="button" (click)="saveError.set(null)">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      }
+
+      @if (banner(); as activeBanner) {
+        <div class="banner" [attr.data-tone]="activeBanner.tone" role="status">
+          <div>
+            <span>{{ activeBanner.text }}</span>
+            @if (activeBanner.detail) {
+              <span class="banner-detail mono">{{ activeBanner.detail }}</span>
+            }
+          </div>
+          <div class="banner-actions">
+            @if (activeBanner.reloadFailed) {
+              <button class="btn" type="button" (click)="retryReload()" [disabled]="saving()">
+                Reload registry
+              </button>
+            }
+            <button class="btn btn-ghost" type="button" (click)="banner.set(null)">Dismiss</button>
+          </div>
+        </div>
+      }
+
+      @if (current.redactedEnv && !canWrite() && !isNew()) {
+        <div class="banner" data-tone="info">
+          <span>
+            Environment values are masked for the {{ role() }} role. Admin access can edit raw
+            values; prefer auth and secret references.
+          </span>
+        </div>
+      }
+
+      @if (!canWrite() && !isNew()) {
+        <div class="banner" data-tone="info">
+          <span>
+            Read-only for {{ role() }} role{{ current.toggleable && canToggle() ? '; enable and disable are available from the header actions' : '' }}.
+          </span>
+        </div>
+      }
+
+      <div class="detail-tabs" role="tablist" aria-label="Record editor">
+        <button
+          class="detail-tab"
+          type="button"
+          role="tab"
+          [class.is-active]="activeTab() === 'form'"
+          [attr.aria-selected]="activeTab() === 'form'"
+          (click)="showForm()"
+        >
+          Form
+        </button>
+        <button
+          class="detail-tab"
+          type="button"
+          role="tab"
+          [class.is-active]="activeTab() === 'yaml'"
+          [attr.aria-selected]="activeTab() === 'yaml'"
+          (click)="showYaml()"
+        >
+          YAML
+        </button>
+      </div>
+
+      @if (activeTab() === 'form') {
+        @if (schema(); as formSchema) {
+          <app-registry-form
+            [schema]="formSchema"
+            [payload]="payload()"
+            [disabled]="!canWrite()"
+            (payloadChange)="onFormPayload($event)"
+            (invalidChange)="formInvalid.set($event)"
+          ></app-registry-form>
+        }
+      } @else {
+        <section class="panel yaml-pane">
+          <div class="yaml-toolbar">
+            <p class="yaml-copy">
+              YAML candidate payload. Edits parse live and update the form when valid.
+            </p>
+            @if (canWrite()) {
+              <button
+                class="btn"
+                type="button"
+                (click)="validateCandidate()"
+                [disabled]="validating() || !!yamlError() || formInvalid()"
+              >
+                {{ validating() ? 'Validating…' : 'Validate candidate' }}
+              </button>
+            }
+          </div>
+          <div class="editor-frame">
+            <app-code-editor
+              [value]="yamlText()"
+              [readOnly]="!canWrite()"
+              (valueChange)="onYamlChange($event)"
+            ></app-code-editor>
+          </div>
+          @if (yamlError()) {
+            <p class="yaml-msg is-error" role="alert">YAML error: {{ yamlError() }}</p>
+          }
+          @if (validationResult(); as result) {
+            <p
+              class="yaml-msg"
+              [class.is-error]="!result.valid"
+              [class.is-valid]="result.valid"
+            >
+              {{ result.message }}
+            </p>
+          }
+          @if (!canWrite()) {
+            <p class="yaml-msg toolbar-note">Read-only for {{ role() }} role.</p>
+          }
+        </section>
+      }
+
+      @if (dirty() && canWrite()) {
+        <p class="phase-note">You have unsaved changes.</p>
+      }
+    }
+  </div>
+
+  @if (deleteDialogOpen() && !isNew()) {
+    <app-confirm-delete-dialog
+      [kindLabel]="current.singular"
+      [recordId]="recordId()"
+      [busy]="actionBusy()"
+      (confirmed)="confirmDelete()"
+      (cancelled)="deleteDialogOpen.set(false)"
+    ></app-confirm-delete-dialog>
+  }
+
+  @if (disableTarget(); as referrers) {
+    <app-confirm-disable-dialog
+      [kindLabel]="current.singular"
+      [recordId]="recordId()"
+      [referrers]="referrers"
+      [busy]="actionBusy()"
+      (confirmed)="confirmDisable()"
+      (cancelled)="disableTarget.set(null)"
+    ></app-confirm-disable-dialog>
+  }
+}

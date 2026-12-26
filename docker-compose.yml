@@ -1,10 +1,61 @@
-# Local dev: Brass only. LiteLLM and Langfuse are the existing LAN services
-# (see .env / .env.example); PostgreSQL + pgvector are added in M3.
+# Local dev stack: PostgreSQL + Brass + brass-web BFF/SPA.
+# brass-web serves the Angular console at http://localhost:8080 and proxies
+# /api and /v1 to the cluster-internal-style Brass service.
 services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: brass
+      POSTGRES_PASSWORD: brass
+      POSTGRES_DB: brass
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U brass -d brass"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - brass-pgdata:/var/lib/postgresql/data
+
   brass:
     build: .
     env_file: .env
+    environment:
+      DATABASE_URL: postgresql://brass:brass@postgres:5432/brass
+      REGISTRY_BACKEND: postgres
+      LANGFUSE_BASE_URL: ""
+      LANGFUSE_PUBLIC_KEY: ""
+      LANGFUSE_SECRET_KEY: ""
+      ROUTING_ENABLED: "false"
+      APPROVAL_BACKEND: durable
+      BRASS_AUTH_ENABLED: "true"
+      BRASS_API_TOKENS: brass-web:local-chat-token
+      BRASS_FORWARDED_IDENTITY_CLIENTS: brass-web
+      BRASS_ADMIN_TOKENS: admin:admin:local-admin-token,operator:operator:local-operator-token
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8000:8000"
     volumes:
       - ./config:/app/config:ro
+
+  brass-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment:
+      BRASS_WEB_BACKEND_URL: http://brass:8000
+      BRASS_WEB_ACCOUNTS_FILE: /app/config/web/accounts.local.yaml
+      BRASS_WEB_ADMIN_TOKENS: admin:admin:local-admin-token,operator:operator:local-operator-token
+      BRASS_WEB_CHAT_TOKEN: local-chat-token
+      BRASS_WEB_FORWARD_IDENTITY: "true"
+      BRASS_WEB_COOKIE_SECURE: "false"
+    depends_on:
+      - brass
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config/web:/app/config/web:ro
+
+volumes:
+  brass-pgdata:

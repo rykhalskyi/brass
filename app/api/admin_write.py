@@ -17,6 +17,7 @@ from .admin_models import (
     AdminErrorResponse,
     DeletedResponse,
     RegistryRecordView,
+    RegistryValidateResponse,
     ReloadResponse,
     admin_error_response_from_exc,
 )
@@ -165,12 +166,36 @@ def _register_entity_routes(
             )
         )
 
+    async def validate_record(
+        payload: dict[str, Any],
+        request: Request,
+        principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+    ) -> RegistryValidateResponse | JSONResponse:
+        return await _handle_write(
+            _service(request).validate(
+                kind,
+                payload,
+                principal=principal,
+                method=request.method,
+                path=request.url.path,
+            )
+        )
+
     create_record.__name__ = f"create_{kind.value}_record"
     update_record.__name__ = f"update_{kind.value}_record"
     delete_record.__name__ = f"delete_{kind.value}_record"
     enable_record.__name__ = f"enable_{kind.value}_record"
     disable_record.__name__ = f"disable_{kind.value}_record"
+    validate_record.__name__ = f"validate_{kind.value}_record"
 
+    admin_route(
+        router,
+        f"{path}/validate",
+        methods=["POST"],
+        role=AdminRole.ADMIN,
+        response_model=RegistryValidateResponse,
+        responses=_WRITE_ERROR_RESPONSES,
+    )(validate_record)
     admin_route(
         router,
         path,
@@ -237,7 +262,31 @@ def _register_fixed_config_routes(
             )
         )
 
+    async def validate_config(
+        payload: dict[str, Any],
+        request: Request,
+        principal: Annotated[AdminPrincipal, Depends(require_admin_identity)],
+    ) -> RegistryValidateResponse | JSONResponse:
+        return await _handle_write(
+            _service(request).validate(
+                kind,
+                payload,
+                principal=principal,
+                method=request.method,
+                path=request.url.path,
+            )
+        )
+
     update_config.__name__ = f"update_{kind.value}_config"
+    validate_config.__name__ = f"validate_{kind.value}_config"
+    admin_route(
+        router,
+        f"{path}/validate",
+        methods=["POST"],
+        role=AdminRole.ADMIN,
+        response_model=RegistryValidateResponse,
+        responses=_WRITE_ERROR_RESPONSES,
+    )(validate_config)
     admin_route(
         router,
         path,

@@ -1,0 +1,95 @@
+<div class="login-shell">
+  <main class="login-main">
+    <div class="brand-row">
+      <img class="brand-mark" src="logo.svg" width="28" height="28" alt="">
+      <span class="brand-name">Brass Section</span>
+      <span class="brand-context">Console</span>
+    </div>
+
+    <section class="login-card" aria-labelledby="login-title">
+      <div class="login-heading">
+        <p class="eyebrow">Local console</p>
+        <h1 id="login-title">Sign in</h1>
+        <p class="login-copy">
+          Configure and inspect Brass agents, workflows and registries from the Talos cluster.
+        </p>
+      </div>
+
+      <form class="login-form" [formGroup]="form" (ngSubmit)="submit()" novalidate>
+        <label class="field">
+          <span class="field-label">Username</span>
+          <input
+            type="text"
+            formControlName="username"
+            autocomplete="username"
+            spellcheck="false"
+            autofocus
+            [attr.aria-invalid]="form.controls.username.touched && form.controls.username.invalid"
+          >
+          @if (form.controls.username.touched && form.controls.username.invalid) {
+            <span class="field-error">Enter your username</span>
+          }
+        </label>
+
+        <label class="field">
+          <span class="field-label">Password</span>
+          <input
+            type="password"
+            formControlName="password"
+            autocomplete="current-password"
+            [attr.aria-invalid]="form.controls.password.touched && form.controls.password.invalid"
+          >
+          @if (form.controls.password.touched && form.controls.password.invalid) {
+            <span class="field-error">Enter your password</span>
+          }
+        </label>
+
+        @if (error()) {
+          <p class="error-banner" role="alert">{{ error() }}</p>
+        }
+
+        <button class="btn btn-primary submit-button" type="submit" [disabled]="submitting()">
+          <span>{{ submitting() ? 'Signing in' : 'Sign in' }}</span>
+          <svg lucideArrowRight [size]="16" [strokeWidth]="1.5"></svg>
+        </button>
+      </form>
+
+      <p class="login-footnote">
+        Accounts and session tokens are held by the local <span class="mono">brass-web</span> BFF.
+      </p>
+    </section>
+  </main>
+
+  <aside class="login-visual" aria-hidden="true">
+    <div class="instrument-plate">
+      <div class="plate-head">
+        <span class="mono plate-label">brass-web · local</span>
+        <span class="status-lamp is-ok"></span>
+      </div>
+
+      <div class="plate-mark">
+        <img src="logo.svg" alt="">
+      </div>
+
+      <div class="plate-services">
+        <div class="plate-service is-current">
+          <span class="service-index mono">01</span>
+          <span class="service-name">Config</span>
+          <span class="service-state mono">views</span>
+        </div>
+        <div class="plate-service">
+          <span class="service-index mono">02</span>
+          <span class="service-name">Monitor</span>
+          <span class="service-state mono">next</span>
+        </div>
+        <div class="plate-service">
+          <span class="service-index mono">03</span>
+          <span class="service-name">Chat</span>
+          <span class="service-state mono">later</span>
+        </div>
+      </div>
+
+      <p class="plate-note">One backend, three services. Tokens stay behind the proxy.</p>
+    </div>
+  </aside>
+</div>

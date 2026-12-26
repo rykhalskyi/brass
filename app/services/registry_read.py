@@ -18,6 +18,8 @@ from ..api.admin_models import (
     AdminStatusResponse,
     AdminStoreUnavailableError,
     AdminValidationError,
+    RegistryHistoryItemView,
+    RegistryHistoryResponse,
     RegistryKindCount,
     RegistryKindSummary,
     RegistryListResponse,
@@ -92,6 +94,18 @@ def to_record_view(
         updated_by=record.updated_by,
         created_at=record.created_at,
         updated_at=record.updated_at,
+    )
+
+
+def to_history_item_view(
+    record: RegistryRecord,
+    *,
+    role: AdminRole,
+) -> RegistryHistoryItemView:
+    """Project a stored version/tombstone into the history response item."""
+    return RegistryHistoryItemView(
+        **to_record_view(record, role=role).model_dump(),
+        deleted=record.deleted,
     )
 
 
@@ -175,6 +189,22 @@ async def get_registry_record(
     if record is None:
         raise AdminNotFoundError(f"{kind.value} {record_id!r} not found")
     return to_record_view(record, role=principal.role)
+
+
+async def get_registry_history(
+    store: RegistryStore | None,
+    kind: RegistryKind,
+    record_id: str,
+    *,
+    principal: AdminPrincipal,
+) -> RegistryHistoryResponse:
+    """Fetch the version history (including tombstones) for a single record."""
+    active_store = _require_store(store)
+    records = await _call_store(lambda: active_store.history(kind, record_id))
+    if not records:
+        raise AdminNotFoundError(f"{kind.value} {record_id!r} not found")
+    items = [to_history_item_view(record, role=principal.role) for record in records]
+    return RegistryHistoryResponse(kind=kind, items=items, total=len(items))
 
 
 async def summarize_registries(

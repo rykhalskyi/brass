@@ -1,0 +1,71 @@
+<section class="config-shell">
+  <aside class="registry-pane" aria-label="Registry navigation">
+    <div class="pane-section">
+      <a
+        class="pane-item"
+        routerLink="/config"
+        routerLinkActive="is-active"
+        [routerLinkActiveOptions]="{ exact: true }"
+      >
+        <span>Overview</span>
+      </a>
+    </div>
+
+    <div class="pane-section">
+      <h2 class="pane-label">Core</h2>
+      <nav class="pane-list">
+        @for (item of coreItems; track item.key) {
+          <a
+            class="pane-item"
+            [routerLink]="['/config', item.key]"
+            routerLinkActive="is-active"
+          >
+            <span class="pane-item-label">{{ item.label }}</span>
+            <span class="pane-count mono">{{ countFor(item.kind) }}</span>
+          </a>
+        }
+      </nav>
+    </div>
+
+    <div class="pane-section">
+      <h2 class="pane-label">Settings</h2>
+      <nav class="pane-list">
+        @for (item of settingItems; track item.key) {
+          <a
+            class="pane-item"
+            [routerLink]="['/config', item.key]"
+            routerLinkActive="is-active"
+          >
+            <span class="pane-item-label">{{ item.label }}</span>
+            <span class="pane-count mono">{{ countFor(item.kind) }}</span>
+          </a>
+        }
+      </nav>
+    </div>
+
+    <div class="pane-foot">
+      @if (canReload()) {
+        <button
+          class="reload-button"
+          type="button"
+          (click)="reloadRegistry()"
+          [disabled]="reloading()"
+        >
+          <svg lucideRefreshCw [size]="14" [strokeWidth]="1.5"></svg>
+          <span>{{ reloading() ? 'Reloading…' : 'Reload registry' }}</span>
+        </button>
+        @if (reloadError()) {
+          <p class="reload-error">{{ reloadError() }}</p>
+        }
+      }
+      <div class="pane-meta mono">
+        <span>Brass {{ version() }}</span>
+        <span>{{ backend() }}</span>
+      </div>
+    </div>
+  </aside>
+
+  <div class="config-main">
+    <router-outlet></router-outlet>
+  </div>
+</section>
