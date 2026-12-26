@@ -434,6 +434,364 @@ def write_file(path: str, content: str, *, root: Path | None = None) -> str:
     return redact(f"Wrote {len(content.encode())} bytes to {relative_path(target, root)}")
 
 
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_LINE_PREFIX_RE = re.compile(r"^(\d+): ?(.*)$")
+
+
+def _strip_line_number_prefixes(lines: list[str]) -> list[str]:
+    """Strip ``N: `` prefixes from read_file output only when lines are sequential."""
+    if len(lines) < 2:
+        return lines
+    parsed: list[tuple[int, str]] = []
+    for line in lines:
+        match = _LINE_PREFIX_RE.match(line)
+        if not match:
+            return lines
+        parsed.append((int(match.group(1)), match.group(2)))
+    if all(parsed[i + 1][0] == parsed[i][0] + 1 for i in range(len(parsed) - 1)):
+        return [text for _, text in parsed]
+    return lines
+
+
+def _match_line_block(
+    lines: list[str],
+    old_lines: list[str],
+    *,
+    win_start: int,
+    win_end: int,
+) -> tuple[int, int] | None:
+    """Find a unique block match in lines[win_start:win_end]; returns (index, tier) or None."""
+    count = len(old_lines)
+    if count == 0 or win_end - win_start < count:
+        return None
+    comparators = (
+        lambda s: s,
+        lambda s: s.rstrip(),
+        lambda s: s.strip(),
+    )
+    for tier, norm in enumerate(comparators, start=1):
+        target = [norm(line) for line in old_lines]
+        if tier == 3 and not any(target):
+            continue
+        hits = [
+            idx
+            for idx in range(win_start, win_end - count + 1)
+            if [norm(line) for line in lines[idx : idx + count]] == target
+        ]
+        if len(hits) == 1:
+            return hits[0], tier
+        if len(hits) > 1:
+            raise RunnerError(
+                f"old_text matched {len(hits)} locations (lines "
+                f"{', '.join(str(idx + 1) for idx in hits[:5])}); "
+                "include more lines or set start_line/end_line"
+            )
+    return None
+
+
+def _leading_indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _shift_new_lines_indent(
+    old_lines: list[str],
+    matched_lines: list[str],
+    new_lines: list[str],
+) -> list[str]:
+    """Preserve matched file indentation when unindented old_text matched via strip()."""
+    if any(_leading_indent(line) for line in old_lines if line.strip()):
+        return new_lines
+    base_indent = next(
+        (_leading_indent(line) for line in matched_lines if line.strip()),
+        "",
+    )
+    if not base_indent:
+        return new_lines
+    shifted: list[str] = []
+    for line in new_lines:
+        if line.strip() and not line.startswith(base_indent):
+            shifted.append(base_indent + line.lstrip(" \t"))
+        else:
+            shifted.append(line)
+    return shifted
+
+
+def _format_window_snippet(
+    lines: list[str], *, start_line: int | None, end_line: int | None
+) -> str:
+    if not lines:
+        return "(empty file)"
+    center = max(1, start_line or 1)
+    lo = max(1, center - 3)
+    hi = min(len(lines), max(end_line or center + 5, lo + 8))
+    return "\n".join(f"{num}: {lines[num - 1]}" for num in range(lo, hi + 1))
+
+
+def _split_file_lines(raw: str) -> tuple[list[str], str, bool]:
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    text = raw.replace("\r\n", "\n")
+    had_trailing_nl = text.endswith("\n")
+    lines = text[:-1].split("\n") if had_trailing_nl else (text.split("\n") if text else [])
+    return lines, newline, had_trailing_nl
+
+
+def _join_file_lines(lines: list[str], newline: str, had_trailing_nl: bool) -> str:
+    body = "\n".join(lines)
+    if had_trailing_nl and lines:
+        body += "\n"
+    return body.replace("\n", newline)
+
+
+def edit_file(
+    path: str,
+    old_text: str,
+    new_text: str,
+    *,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    max_chars: int | None = None,
+    root: Path | None = None,
+) -> str:
+    if not isinstance(old_text, str) or not old_text:
+        raise RunnerError("old_text is required")
+    if not isinstance(new_text, str):
+        raise RunnerError("new_text must be a string")
+    limit = max_chars or max_file_chars()
+    if len(old_text) > limit or len(new_text) > limit:
+        raise RunnerError(f"edit text too large (max {limit} chars)")
+    root = (root or workdir_root()).resolve()
+    target = resolve_path(path, root)
+    try:
+        info = target.lstat()
+    except OSError as exc:
+        raise RunnerError(f"file not found: {path}") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise RunnerError(f"file not found: {path}")
+    if info.st_size > limit * 4:
+        raise RunnerError(f"file too large to edit: {path}")
+    lines, newline, had_trailing_nl = _split_file_lines(
+        target.read_text(encoding="utf-8", errors="replace")
+    )
+
+    old_norm = old_text.replace("\r\n", "\n")
+    if old_norm.endswith("\n"):
+        old_norm = old_norm[:-1]
+    new_norm = new_text.replace("\r\n", "\n")
+    if new_norm.endswith("\n"):
+        new_norm = new_norm[:-1]
+
+    old_lines = _strip_line_number_prefixes(old_norm.split("\n"))
+    if new_text == "":
+        new_lines: list[str] = []
+    else:
+        new_lines = _strip_line_number_prefixes(new_norm.split("\n"))
+
+    windows: list[tuple[int, int]] = []
+    if start_line is not None or end_line is not None:
+        s = max(1, int(start_line or 1))
+        e = max(s, int(end_line or (s + len(old_lines) - 1)))
+        exact_win = (max(0, s - 1), min(len(lines), e))
+        padded_win = (max(0, s - 6), min(len(lines), e + 5))
+        windows.append(exact_win)
+        if padded_win != exact_win:
+            windows.append(padded_win)
+    windows.append((0, len(lines)))
+
+    matched: tuple[int, int] | None = None
+    for win_start, win_end in windows:
+        matched = _match_line_block(
+            lines, old_lines, win_start=win_start, win_end=win_end
+        )
+        if matched is not None:
+            break
+
+    if matched is not None:
+        idx, tier = matched
+        count = len(old_lines)
+        applied_new = (
+            _shift_new_lines_indent(old_lines, lines[idx : idx + count], new_lines)
+            if tier == 3
+            else new_lines
+        )
+        updated_lines = [*lines[:idx], *applied_new, *lines[idx + count :]]
+        edited_start = idx + 1
+        edited_end = idx + max(1, len(applied_new))
+    elif len(old_lines) == 1:
+        # Support inline single-line substring replacement when unique.
+        needle = old_lines[0]
+        replacement = "\n".join(new_lines)
+        inline_updated: list[str] | None = None
+        for win_start, win_end in windows:
+            chunk = "\n".join(lines[win_start:win_end])
+            occurrences = chunk.count(needle)
+            if occurrences == 1:
+                replaced_chunk = chunk.replace(needle, replacement, 1)
+                before = lines[:win_start]
+                after = lines[win_end:]
+                mid = replaced_chunk.split("\n") if replaced_chunk or (win_end > win_start) else []
+                inline_updated = [*before, *mid, *after]
+                line_offset = chunk[: chunk.index(needle)].count("\n")
+                edited_start = win_start + line_offset + 1
+                edited_end = edited_start + max(0, len(new_lines) - 1)
+                break
+            if occurrences > 1:
+                raise RunnerError(
+                    f"old_text matched {occurrences} places; "
+                    "pass start_line/end_line or more context"
+                )
+        if inline_updated is None:
+            snippet = _format_window_snippet(lines, start_line=start_line, end_line=end_line)
+            raise RunnerError(
+                f"old_text not found in {relative_path(target, root)}. Current lines:\n{snippet}"
+            )
+        updated_lines = inline_updated
+    else:
+        snippet = _format_window_snippet(lines, start_line=start_line, end_line=end_line)
+        raise RunnerError(
+            f"old_text not found in {relative_path(target, root)}. Current lines:\n{snippet}"
+        )
+
+    target.write_text(
+        _join_file_lines(updated_lines, newline, had_trailing_nl), encoding="utf-8"
+    )
+    return redact(
+        f"Edited {relative_path(target, root)} (lines {edited_start}-{edited_end})"
+    )
+
+
+def _strip_diff_prefix(raw_path: str) -> str:
+    value = raw_path.strip()
+    if value.startswith(("a/", "b/")):
+        return value[2:]
+    return value
+
+
+def _parse_unified_diff(
+    patch: str,
+) -> list[tuple[str, list[tuple[int, list[str], list[str]]]]] | None:
+    lines = patch.replace("\r\n", "\n").splitlines()
+    files: list[tuple[str, list[tuple[int, list[str], list[str]]]]] = []
+    idx = 0
+    current_path: str | None = None
+    current_hunks: list[tuple[int, list[str], list[str]]] = []
+    while idx < len(lines):
+        line = lines[idx]
+        if line.startswith(("GIT binary patch", "rename from ", "copy from ")):
+            return None
+        if line.startswith("--- "):
+            old_p = line[4:].strip()
+            if idx + 1 >= len(lines) or not lines[idx + 1].startswith("+++ "):
+                return None
+            new_p = lines[idx + 1][4:].strip()
+            if old_p == "/dev/null" or new_p == "/dev/null":
+                return None
+            if current_path is not None:
+                if not current_hunks:
+                    return None
+                files.append((current_path, current_hunks))
+            current_path = _strip_diff_prefix(new_p)
+            current_hunks = []
+            idx += 2
+            continue
+        match = _HUNK_HEADER_RE.match(line)
+        if match:
+            if current_path is None:
+                return None
+            old_start = int(match.group(1))
+            idx += 1
+            old_block: list[str] = []
+            new_block: list[str] = []
+            while idx < len(lines):
+                hline = lines[idx]
+                if hline.startswith(("--- ", "@@ ", "diff --git ")):
+                    break
+                if hline.startswith("\\ No newline"):
+                    idx += 1
+                    continue
+                if hline == "":
+                    # Tolerate unprefixed blank context line inside a hunk if next line continues it
+                    if idx + 1 < len(lines) and lines[idx + 1].startswith((" ", "+", "-")):
+                        old_block.append("")
+                        new_block.append("")
+                        idx += 1
+                        continue
+                    break
+                tag = hline[0]
+                if tag == " ":
+                    old_block.append(hline[1:])
+                    new_block.append(hline[1:])
+                elif tag == "-":
+                    old_block.append(hline[1:])
+                elif tag == "+":
+                    new_block.append(hline[1:])
+                else:
+                    return None
+                idx += 1
+            if not old_block:
+                return None
+            current_hunks.append((old_start, old_block, new_block))
+            continue
+        idx += 1
+    if current_path is not None:
+        if not current_hunks:
+            return None
+        files.append((current_path, current_hunks))
+    return files or None
+
+
+def apply_patch_tolerant(patch: str, *, root: Path) -> tuple[bool, str]:
+    """Pure-Python whitespace-tolerant unified-diff fallback for existing files."""
+    parsed = _parse_unified_diff(patch)
+    if not parsed:
+        return False, ""
+    root = root.resolve()
+    pending_writes: list[tuple[Path, str]] = []
+    for rel_path, hunks in parsed:
+        try:
+            target = resolve_path(rel_path, root)
+            info = target.lstat()
+        except (RunnerError, OSError):
+            return False, f"file not found: {rel_path}"
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            return False, f"file not found: {rel_path}"
+        file_lines, newline, had_trailing_nl = _split_file_lines(
+            target.read_text(encoding="utf-8", errors="replace")
+        )
+        delta = 0
+        for old_start, old_block, new_block in hunks:
+            approx = max(0, old_start - 1 + delta)
+            matched: tuple[int, int] | None = None
+            for win_start, win_end in (
+                (max(0, approx - 15), min(len(file_lines), approx + len(old_block) + 15)),
+                (0, len(file_lines)),
+            ):
+                try:
+                    matched = _match_line_block(
+                        file_lines, old_block, win_start=win_start, win_end=win_end
+                    )
+                except RunnerError as exc:
+                    return False, str(exc)
+                if matched is not None and matched[1] <= 2:
+                    break
+                matched = None
+            if matched is None:
+                snippet = _format_window_snippet(
+                    file_lines, start_line=old_start, end_line=old_start + len(old_block) - 1
+                )
+                return False, (
+                    f"patch hunk at {rel_path}:{old_start} did not match. Current lines:\n{snippet}"
+                )
+            pos, _tier = matched
+            file_lines = [*file_lines[:pos], *new_block, *file_lines[pos + len(old_block) :]]
+            delta += len(new_block) - len(old_block)
+        pending_writes.append(
+            (target, _join_file_lines(file_lines, newline, had_trailing_nl))
+        )
+    for target, content in pending_writes:
+        target.write_text(content, encoding="utf-8")
+    return True, ""
+
+
 def apply_patch(patch: str, *, root: Path | None = None) -> dict[str, Any]:
     if not isinstance(patch, str) or not patch.strip():
         raise RunnerError("patch is required")
@@ -442,12 +800,27 @@ def apply_patch(patch: str, *, root: Path | None = None) -> dict[str, Any]:
             f"patch too large ({len(patch)} chars; max {max_patch_chars()})"
         )
     root = (root or workdir_root()).resolve()
-    return _run_process(
+    result = _run_process(
         ["git", "apply", "--whitespace=nowarn", "--recount", "-"],
         cwd=root,
         timeout_seconds=int(os.environ.get("SANDBOX_TIMEOUT_SECONDS", "30")),
         stdin=patch,
     )
+    if result["exit_code"] == 0 or result.get("timed_out"):
+        return result
+    applied, detail = apply_patch_tolerant(patch, root=root)
+    if applied:
+        return {
+            **result,
+            "exit_code": 0,
+            "stdout": "",
+            "stderr": "",
+        }
+    if detail:
+        stderr = (result.get("stderr") or "").strip()
+        combined = f"{stderr}\n{detail}".strip() if stderr else detail
+        result = {**result, "stderr": redact(truncate(combined, max_output_chars())[0])}
+    return result
 
 
 def list_dir(path: str = ".", *, root: Path | None = None) -> str:
@@ -697,6 +1070,27 @@ class SandboxRequestHandler(BaseHTTPRequestHandler):
                 if not isinstance(raw_content, str):
                     raise RunnerError("content must be a string")
                 message = write_file(str(body.get("path", "")), raw_content)
+                self._send(200, {"message": message})
+            elif self.path == "/edit_file":
+                old_text = body.get("old_text")
+                new_text = body.get("new_text")
+                if not isinstance(old_text, str):
+                    raise RunnerError("old_text must be a string")
+                if not isinstance(new_text, str):
+                    raise RunnerError("new_text must be a string")
+                start_line = body.get("start_line")
+                end_line = body.get("end_line")
+                message = edit_file(
+                    str(body.get("path", "")),
+                    old_text,
+                    new_text,
+                    start_line=start_line
+                    if isinstance(start_line, int) and not isinstance(start_line, bool)
+                    else None,
+                    end_line=end_line
+                    if isinstance(end_line, int) and not isinstance(end_line, bool)
+                    else None,
+                )
                 self._send(200, {"message": message})
             elif self.path == "/apply_patch":
                 result = apply_patch(str(body.get("patch", "")))

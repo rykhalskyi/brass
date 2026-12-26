@@ -515,6 +515,27 @@ class KubernetesSandboxSession(SandboxSession):
         )
         return str(data.get("message", ""))
 
+    async def edit_file(
+        self,
+        path: str | Path,
+        old_text: str,
+        new_text: str,
+        *,
+        start_line: int | None = None,
+        end_line: int | None = None,
+    ) -> str:
+        payload: dict[str, Any] = {
+            "path": str(path),
+            "old_text": old_text,
+            "new_text": new_text,
+        }
+        if start_line is not None:
+            payload["start_line"] = int(start_line)
+        if end_line is not None:
+            payload["end_line"] = int(end_line)
+        data = await self._post("/edit_file", payload)
+        return str(data.get("message", ""))
+
     async def apply_patch(self, patch: str) -> SandboxExecResult:
         if not isinstance(patch, str) or not patch.strip():
             raise SandboxError("patch is required")

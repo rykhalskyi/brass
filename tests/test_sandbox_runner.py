@@ -497,3 +497,128 @@ async def test_kubernetes_stop_is_exception_isolated(tmp_path, monkeypatch):
     await session.stop()
     assert any(path.endswith("/pods/brass-sbx-" + session.id) for path in deleted)
     assert any("/networkpolicies/" in path for path in deleted)
+
+
+def test_runner_edit_file_tolerant_and_diagnostics(tmp_path, monkeypatch):
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("SANDBOX_MAX_FILE_CHARS", "5000")
+    pascal_src = (
+        "function CheckSpaceShipCollision: Boolean;\n"
+        "begin\n"
+        "  for i:=0 to High(invader_projectiles) do\n"
+        "    if (invader_projectiles[i].Coord.X >= spaceShip.Coord.X) and \n"
+        "       (invader_projectiles[i].Coord.X <= spaceShip.Coord.X + 20) and\n"
+        "       (invader_projectiles[i].Coord.Y >= spaceShip.Coord.Y) then\n"
+        "         begin\n"
+        "           CheckSpaceShipCollision := true;\n"
+        "         end;\n"
+        "end;\n"
+    )
+    sandbox_runner.write_file("repo/space-invaders.pas", pascal_src)
+
+    # Trailing space dropped + line numbers accidentally copied + unindented
+    result = sandbox_runner.edit_file(
+        "repo/space-invaders.pas",
+        "3: for i:=0 to High(invader_projectiles) do\n"
+        "4: if (invader_projectiles[i].Coord.X >= spaceShip.Coord.X) and\n"
+        "5: (invader_projectiles[i].Coord.X <= spaceShip.Coord.X + 20) and\n"
+        "6: (invader_projectiles[i].Coord.Y >= spaceShip.Coord.Y) then",
+        "3: for i:=0 to High(invader_projectiles) do\n"
+        "4: if (invader_projectiles[i].Coord.X >= spaceShip.Coord.X) and\n"
+        "5: (invader_projectiles[i].Coord.X <= spaceShip.Coord.X + 20) and\n"
+        "6: (invader_projectiles[i].Coord.Y >= spaceShip.Coord.Y - 10) then",
+        start_line=3,
+        end_line=6,
+    )
+    assert "Edited repo/space-invaders.pas" in result
+    updated = sandbox_runner.read_text("repo/space-invaders.pas")
+    assert "  for i:=0 to High(invader_projectiles) do" in updated
+    assert "spaceShip.Coord.Y - 10) then" in updated
+
+    # Missing match surfaces current lines for retry
+    with pytest.raises(sandbox_runner.RunnerError) as exc_info:
+        sandbox_runner.edit_file(
+            "repo/space-invaders.pas",
+            "does_not_exist",
+            "x",
+            start_line=3,
+            end_line=6,
+        )
+    assert "Current lines:" in str(exc_info.value)
+    assert "CheckSpaceShipCollision" in str(exc_info.value)
+
+    # Ambiguous match asks for line range or more context
+    sandbox_runner.write_file("repo/dup.txt", "item = 1\nkeep\nitem = 1\n")
+    with pytest.raises(sandbox_runner.RunnerError) as dup_exc:
+        sandbox_runner.edit_file("repo/dup.txt", "item = 1", "item = 2")
+    assert "matched 2 locations" in str(dup_exc.value)
+    sandbox_runner.edit_file(
+        "repo/dup.txt", "item = 1", "item = 2", start_line=3, end_line=3
+    )
+    assert sandbox_runner.read_text("repo/dup.txt") == "item = 1\nkeep\nitem = 2\n"
+
+
+def test_runner_apply_patch_tolerant_fallback_and_http_edit(tmp_path, monkeypatch):
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("SANDBOX_MAX_FILE_CHARS", "5000")
+    sandbox_runner.write_file(
+        "repo/space-invaders.pas",
+        "begin\n"
+        "  for i:=0 to High(invader_projectiles) do\n"
+        "    if (invader_projectiles[i].Coord.X >= spaceShip.Coord.X) and \n"
+        "       (invader_projectiles[i].Coord.X <= spaceShip.Coord.X + 20) and\n"
+        "       (invader_projectiles[i].Coord.Y >= spaceShip.Coord.Y) then\n"
+        "         begin\n"
+        "           CheckSpaceShipCollision := true;\n"
+        "         end;\n"
+        "end;\n",
+    )
+    # Patch omits trailing space on line 3 and has 0 trailing context lines
+    patch = (
+        "--- a/repo/space-invaders.pas\n"
+        "+++ b/repo/space-invaders.pas\n"
+        "@@ -2,4 +2,4 @@\n"
+        "   for i:=0 to High(invader_projectiles) do\n"
+        "     if (invader_projectiles[i].Coord.X >= spaceShip.Coord.X) and\n"
+        "        (invader_projectiles[i].Coord.X <= spaceShip.Coord.X + 20) and\n"
+        "-       (invader_projectiles[i].Coord.Y >= spaceShip.Coord.Y) then\n"
+        "+       (invader_projectiles[i].Coord.Y >= spaceShip.Coord.Y - 10) then\n"
+    )
+    applied = sandbox_runner.apply_patch(patch)
+    assert applied["exit_code"] == 0
+    assert "spaceShip.Coord.Y - 10) then" in sandbox_runner.read_text(
+        "repo/space-invaders.pas"
+    )
+
+    bad_patch = (
+        "--- a/repo/space-invaders.pas\n"
+        "+++ b/repo/space-invaders.pas\n"
+        "@@ -2,1 +2,1 @@\n"
+        "-missing_line\n"
+        "+other_line\n"
+    )
+    failed = sandbox_runner.apply_patch(bad_patch)
+    assert failed["exit_code"] != 0
+    assert "Current lines:" in failed["stderr"]
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), sandbox_runner.SandboxRequestHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with httpx.Client(base_url=base, timeout=5) as client:
+            headers = {"Authorization": "Bearer secret-token"}
+            resp = client.post(
+                "/edit_file",
+                headers=headers,
+                json={
+                    "path": "repo/space-invaders.pas",
+                    "old_text": "CheckSpaceShipCollision := true;",
+                    "new_text": "CheckSpaceShipCollision := false;",
+                },
+            )
+            assert resp.status_code == 200
+            assert "Edited repo/space-invaders.pas" in resp.json()["message"]
+    finally:
+        server.shutdown()
+        server.server_close()

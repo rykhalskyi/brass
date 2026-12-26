@@ -55,6 +55,8 @@ def describe_tool_call(tool_name: str, arguments: Any) -> str:
         return f"applying patch to `{target}`{suffix}"
     if short == "write_file":
         return f"writing `{_short_path(args.get('path'))}`"
+    if short == "edit_file":
+        return f"editing `{_short_path(args.get('path'))}`"
     if short == "list_dir":
         return f"listing `{_short_path(args.get('path'), default='/workspace')}`"
     if short == "grep":

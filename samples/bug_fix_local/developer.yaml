@@ -28,9 +28,11 @@ model:
 resources:
   tools:
   - sandbox:read_file
-  - sandbox:apply_patch
+  - sandbox:edit_file
+  - sandbox:exec
   - sandbox:list_dir
   - sandbox:grep
+  - sandbox:git_diff
 execution:
   max_iterations: 20
   timeout_seconds: 900

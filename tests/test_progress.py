@@ -30,6 +30,10 @@ def test_describe_tool_call_formats_common_tools():
         describe_tool_call("sandbox__exec", {"command": "git status --short"})
         == "running `git status --short`"
     )
+    assert (
+        describe_tool_call("sandbox__edit_file", {"path": "/workspace/repo/app.py"})
+        == "editing `/workspace/repo/app.py`"
+    )
     assert describe_tool_call("sandbox__grep", {"pattern": "TODO", "path": "/workspace/repo"}) == (
         "searching `TODO` in `/workspace/repo`"
     )

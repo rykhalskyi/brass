@@ -14,10 +14,10 @@ activation:
     name; a deterministic git_prep script clones and creates the branch; a
     deterministic capsule_build script builds a bounded Brass Context Capsule
     from the checkout; the capsule-bound planner has no repository tools and
-    returns a validated root_cause_v1 plan; developer applies the validated
-    plan as a patch; deterministic git_publish commits, pushes and opens a pull
-    request; reviewer posts remarks on the pull request. The user checks and
-    merges manually.
+    returns a validated root_cause_v1 plan; developer explores, edits, and
+    verifies the fix in the repo; deterministic git_publish commits, pushes
+    and opens a pull request; reviewer posts remarks on the pull request. The
+    user checks and merges manually.
   keywords:
     - bug
     - bugfix
