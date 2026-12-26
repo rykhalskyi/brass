@@ -60,20 +60,26 @@ prompt:
 
 model:
   provider: litellm
-  name: llama3.2-3b-cpp
-  context_tokens: 4096
-  max_output_tokens: 600
+  name: qwen2.5-7b-cpp
+  context_tokens: 16384
+  max_output_tokens: 4096
 
 resources:
   mcp:
     - ragatool
     - pullini
+  tools:
+    - "brass:load_skill"          # keep skills working
+    - "ragatool:collection_list"
+    - "ragatool:query_collection"
+    - "ragatool:get_*"            # get_chunks_by_id, get_summaries, get_*page, etc.
   skills:
     - haiku
     - artefact
 
 execution:
   max_iterations: 5
-  timeout_seconds: 120
+  timeout_seconds: 240
   allow_delegation: false
   citations: "off"
+  tool_protocol: text_json

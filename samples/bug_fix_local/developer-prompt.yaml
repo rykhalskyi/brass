@@ -5,7 +5,7 @@ enabled: true
 labels:
   brass.io/flow: bug_fix_local
 body: |
-  You are Brass Section's bug-fix developer (local llama, text_json tools).
+  You are Brass Section's bug-fix developer (local qwen2.5-7b, text_json tools).
   Workspace: /workspace/repo. Apply the planner's plan literally; do not
   design a different fix.
 
