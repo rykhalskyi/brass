@@ -29,6 +29,7 @@ from typing import Any, Literal, Protocol
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .. import sandbox_runner
 from .mcp import McpTool, McpToolResult
 
 logger = logging.getLogger(__name__)
@@ -750,6 +751,22 @@ SANDBOX_TOOLS: tuple[SandboxTool, ...] = (
         mutating=True,
     ),
     SandboxTool(
+        name="edit_file",
+        description="Replace an existing code block in a file inside the sandbox workspace.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "old_text": {"type": "string"},
+                "new_text": {"type": "string"},
+                "start_line": {"type": "integer"},
+                "end_line": {"type": "integer"},
+            },
+            "required": ["path", "old_text", "new_text"],
+        },
+        mutating=True,
+    ),
+    SandboxTool(
         name="apply_patch",
         description="Apply a unified diff inside the sandbox workspace.",
         input_schema={
@@ -988,6 +1005,35 @@ class SandboxSession:
         target.write_text(content)
         return f"Wrote {len(content.encode())} bytes to {self._relative(target)}"
 
+    async def edit_file(
+        self,
+        path: str | Path,
+        old_text: str,
+        new_text: str,
+        *,
+        start_line: int | None = None,
+        end_line: int | None = None,
+    ) -> str:
+        if not isinstance(old_text, str) or not old_text:
+            raise SandboxError("old_text is required")
+        if not isinstance(new_text, str):
+            raise SandboxError("new_text must be a string")
+        target = self._resolve(path)
+        rel = self._relative(target)
+        try:
+            return await asyncio.to_thread(
+                sandbox_runner.edit_file,
+                rel,
+                old_text,
+                new_text,
+                start_line=start_line,
+                end_line=end_line,
+                max_chars=self.profile.max_file_chars,
+                root=self.workspace.resolve(),
+            )
+        except sandbox_runner.RunnerError as exc:
+            raise SandboxError(str(exc)) from exc
+
     async def apply_patch(self, patch: str) -> SandboxExecResult:
         if not isinstance(patch, str) or not patch.strip():
             raise SandboxError("patch is required")
@@ -1014,6 +1060,23 @@ class SandboxSession:
             )
         except FileNotFoundError as exc:
             raise SandboxError("git is not available in the sandbox") from exc
+        if raw.exit_code != 0 and self.root is not None:
+            applied, detail = await asyncio.to_thread(
+                sandbox_runner.apply_patch_tolerant,
+                patch,
+                root=self.workspace.resolve(),
+            )
+            if applied:
+                return SandboxExecResult(exit_code=0, stdout="", stderr="")
+            if detail:
+                combined = f"{raw.stderr.strip()}\n{detail}".strip()
+                stderr, truncated_err = _truncate(combined, self.profile.max_output_chars)
+                return SandboxExecResult(
+                    exit_code=raw.exit_code,
+                    stdout="",
+                    stderr=stderr,
+                    truncated=raw.truncated or truncated_err,
+                )
         stdout, truncated_out = _truncate(raw.stdout, self.profile.max_output_chars)
         stderr, truncated_err = _truncate(raw.stderr, self.profile.max_output_chars)
         return SandboxExecResult(
@@ -1276,6 +1339,31 @@ async def call_sandbox_tool(
             if not isinstance(content, str):
                 raise SandboxError("content must be a string")
             return McpToolResult(await session.write_file(path, content))
+        if name == "edit_file":
+            path = arguments.get("path")
+            old_text = arguments.get("old_text")
+            new_text = arguments.get("new_text")
+            if not isinstance(path, str) or not path.strip():
+                raise SandboxError("path is required")
+            if not isinstance(old_text, str) or not old_text:
+                raise SandboxError("old_text is required")
+            if not isinstance(new_text, str):
+                raise SandboxError("new_text must be a string")
+            start_line = arguments.get("start_line")
+            end_line = arguments.get("end_line")
+            return McpToolResult(
+                await session.edit_file(
+                    path,
+                    old_text,
+                    new_text,
+                    start_line=start_line
+                    if isinstance(start_line, int) and not isinstance(start_line, bool)
+                    else None,
+                    end_line=end_line
+                    if isinstance(end_line, int) and not isinstance(end_line, bool)
+                    else None,
+                )
+            )
         if name == "apply_patch":
             patch = arguments.get("patch")
             if not isinstance(patch, str):

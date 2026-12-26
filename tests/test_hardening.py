@@ -111,7 +111,7 @@ def test_runner_grep_skips_symlinks_and_reads_are_bounded(tmp_path, monkeypatch)
 def test_shipped_security_policy_requires_approval_for_destructive_sandbox_tools():
     policy = SecurityPolicy.load(get_settings().security_policy_file)
     authz = Authorizer(policy)
-    for tool in ("exec", "write_file", "apply_patch", "extract_patch"):
+    for tool in ("exec", "write_file", "edit_file", "apply_patch", "extract_patch"):
         assert authz.requires_approval("sandbox", tool)
     for tool in ("read_file", "list_dir", "grep", "git_status", "git_diff"):
         assert not authz.requires_approval("sandbox", tool)

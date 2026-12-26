@@ -566,3 +566,35 @@ def test_bug_fix_local_sample_wires_capsule_and_hardened_planner_card():
         sandbox_config=sandbox_config,
     )
     assert compiled.get("bug_fix_local") is not None
+
+
+def test_bug_fix_local_developer_uses_positive_experimental_prompt_and_edit_file():
+    developer_card = AgentCard.model_validate(
+        {
+            k: v
+            for k, v in yaml.safe_load((SAMPLES / "developer.yaml").read_text()).items()
+            if k != "labels"
+        }
+    )
+    assert developer_card.resources.tools == [
+        "sandbox:read_file",
+        "sandbox:edit_file",
+        "sandbox:exec",
+        "sandbox:list_dir",
+        "sandbox:grep",
+        "sandbox:git_diff",
+    ]
+    prompt = yaml.safe_load((SAMPLES / "developer-prompt.yaml").read_text())["body"]
+    lowered = prompt.lower()
+    for negative in ("don't", "do not", "never"):
+        assert negative not in lowered
+    for tool_name in (
+        "sandbox__read_file",
+        "sandbox__edit_file",
+        "sandbox__exec",
+        "sandbox__list_dir",
+        "sandbox__grep",
+        "sandbox__git_diff",
+    ):
+        assert tool_name in prompt
+    assert "sandbox__apply_patch" not in prompt

@@ -15,6 +15,7 @@ from app.services.sandbox import (
     SandboxConfig,
     SandboxError,
     SandboxManager,
+    call_sandbox_tool,
 )
 
 
@@ -307,6 +308,7 @@ async def test_read_only_sandbox_hides_mutating_tools():
         ]
         assert "sandbox__read_file" in names
         assert "sandbox__write_file" not in names
+        assert "sandbox__edit_file" not in names
         assert "sandbox__apply_patch" not in names
         assert "sandbox__exec" not in names
 
@@ -497,3 +499,41 @@ async def test_workflow_shares_one_sandbox_between_agents():
     assert first.id == second.id
     assert result["sandbox_id"] == first.id
     assert first.root is None
+
+
+@pytest.mark.asyncio
+async def test_local_sandbox_edit_file_and_tolerant_apply_patch():
+    manager = SandboxManager(SandboxConfig(allow_local_backend=True))
+    async with manager.session() as sandbox:
+        await sandbox.write_file(
+            "repo/app.py",
+            "def f(x): \n"
+            "    return x + 1\n"
+            "def g(x):\n"
+            "    return x + 2\n",
+        )
+        res = await call_sandbox_tool(
+            sandbox,
+            "edit_file",
+            {
+                "path": "/workspace/repo/app.py",
+                "old_text": "return x + 1",
+                "new_text": "return x + 10",
+                "start_line": 2,
+                "end_line": 2,
+            },
+        )
+        assert not res.is_error
+        assert "Edited repo/app.py" in res.text
+
+        patch = (
+            "--- a/repo/app.py\n"
+            "+++ b/repo/app.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def f(x):\n"
+            "-    return x + 10\n"
+            "+    return x + 20\n"
+        )
+        applied = await sandbox.apply_patch(patch)
+        assert applied.exit_code == 0
+        assert "return x + 20" in await sandbox.read_file("repo/app.py")
