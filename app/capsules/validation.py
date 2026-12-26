@@ -17,6 +17,17 @@ MAX_CONSTRAINTS = 10
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _LINE_RE = re.compile(r"^(\d+): (.*)$")
 _SPAN_RE = re.compile(r"^(\d+)\s*-\s*(\d+)$")
+_LINE_NUMBER_PREFIX_RE = re.compile(r"^\s*(\d+):[ \t]?(.*)$")
+_CODE_TOKEN_RE = re.compile(
+    r"""
+    (?P<string>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")
+  | (?P<number>\d+(?:\.\d+)?)
+  | (?P<ident>[A-Za-z_][A-Za-z0-9_]*)
+  | (?P<space>\s+)
+  | (?P<other>.)
+    """,
+    re.VERBOSE | re.DOTALL,
+)
 
 
 class CapsuleOutputError(ValueError):
@@ -101,6 +112,29 @@ def _capsule_source_lines(capsule: Capsule) -> dict[int, str]:
             if match:
                 lines[int(match.group(1))] = match.group(2)
     return lines
+
+
+def _code_tokens(text: str, line_numbers: set[int] | None = None) -> list[str]:
+    """Tokenize source text for whitespace-insensitive plan validation.
+
+    Whitespace and line boundaries are ignored; string literals remain exact.
+    Optional ``N: `` evidence prefixes are stripped when N is in the expected
+    line-number set.
+    """
+    lines: list[str] = []
+    for raw_line in text.replace("\r\n", "\n").split("\n"):
+        match = _LINE_NUMBER_PREFIX_RE.match(raw_line)
+        if match is not None and (
+            line_numbers is None or int(match.group(1)) in line_numbers
+        ):
+            raw_line = match.group(2)
+        lines.append(raw_line)
+    tokens: list[str] = []
+    for match in _CODE_TOKEN_RE.finditer("\n".join(lines)):
+        if match.lastgroup == "space":
+            continue
+        tokens.append(match.group(0))
+    return tokens
 
 
 def _capsule_symbols(capsule: Capsule) -> set[str]:
@@ -245,11 +279,13 @@ def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[s
                 )
         normalized_find = find.replace("\r\n", "\n").strip("\n")
         expected_find = "\n".join(expected_lines).replace("\r\n", "\n").strip("\n")
-        # Trailing whitespace is invisible and routinely dropped by models when
-        # copying evidence. Accept it, but keep the canonical source text in the
+        # Models routinely normalize whitespace, line breaks, indentation and
+        # optional evidence line-number prefixes when copying code. Compare the
+        # actual code tokens instead, but keep the canonical source text in the
         # plan so the developer patch still matches the repository exactly.
-        comparable_find = "\n".join(line.rstrip() for line in normalized_find.split("\n"))
-        comparable_expected = "\n".join(line.rstrip() for line in expected_find.split("\n"))
+        expected_line_numbers = set(range(start, end + 1))
+        comparable_find = _code_tokens(normalized_find, expected_line_numbers)
+        comparable_expected = _code_tokens(expected_find, expected_line_numbers)
         if comparable_find != comparable_expected:
             raise CapsuleOutputError(
                 f"{context}.find does not match capsule evidence for lines {start}-{end}"
