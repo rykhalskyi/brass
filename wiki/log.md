@@ -108,3 +108,4 @@
 ## [2026-12-26] update | Started Brass Section Web UI Phase 0: /api/me, record history, dry-run validate, Angular shell + typed OpenAPI client, brass-web BFF and local docker compose stack
 ## [2026-12-26] update | Implemented Web UI Phase 1 Config Console MVP locally: generic searchable/filtered/paginated table with role-gated actions, per-kind structured forms, live-synced CodeMirror YAML tab with candidate validation, typed delete confirmation, disable referrer warnings, persisted/applied reload handling and global Reload Registry
 ## [2026-12-26] release | Bump Brass to 0.5.5 for capsule find validation tolerating trailing whitespace
+## [2026-12-26] release | Bump Brass to 0.5.6 for token-based capsule find validation tolerating whitespace, line breaks and evidence line-number prefixes

@@ -145,13 +145,14 @@ def test_root_cause_v1_accepts_fenced_json_and_normalizes_paths():
     assert "FIND_START\n        if not username:\n            return True\nFIND_END" in handoff
 
 
-def test_root_cause_v1_accepts_planner_find_without_trailing_whitespace(tmp_path):
+def test_root_cause_v1_accepts_planner_find_without_boundary_whitespace(tmp_path):
     repo = tmp_path / "trailing"
     (repo / "app").mkdir(parents=True)
     (repo / "app" / "trail.py").write_text(
         "def f():\n"
         "    value = 1   \n"
-        "    return value\n"
+        "    total = value + 2\n"
+        "    return total\n"
     )
     capsule = build_capsule(
         BuildRequest(
@@ -163,26 +164,32 @@ def test_root_cause_v1_accepts_planner_find_without_trailing_whitespace(tmp_path
         )
     )
     assert "2:     value = 1   " in capsule.evidence[0].text
+    canonical = "    value = 1   \n    total = value + 2"
     payload = {
         "root_cause": "The value is wrong.",
         "evidence_ids": ["E1"],
         "proposed_edits": [
             {
                 "file": "app/trail.py",
-                "lines": "2-2",
-                "find": "    value = 1",
-                "replace": "    value = 2",
+                "lines": "2-3",
+                "find": "value = 1 total=value+2",
+                "replace": "    value = 2\n    total = value + 2",
             }
         ],
         "constraints": [],
     }
-    structured, handoff = validate_capsule_output(
-        "root_cause_v1", json.dumps(payload), capsule
-    )
-    assert structured["proposed_edits"][0]["find"] == "    value = 1   "
-    assert "FIND_START\n    value = 1   \nFIND_END" in handoff
+    for find in (
+        "value = 1 total=value+2",
+        "2: value=1\n3: total=value+2",
+    ):
+        payload["proposed_edits"][0]["find"] = find
+        structured, handoff = validate_capsule_output(
+            "root_cause_v1", json.dumps(payload), capsule
+        )
+        assert structured["proposed_edits"][0]["find"] == canonical
+        assert f"FIND_START\n{canonical}\nFIND_END" in handoff
 
-    payload["proposed_edits"][0]["find"] = "  value = 1"
+    payload["proposed_edits"][0]["find"] = "value = 2 total=value+2"
     with pytest.raises(CapsuleOutputError, match="does not match capsule evidence"):
         validate_capsule_output("root_cause_v1", json.dumps(payload), capsule)
 
