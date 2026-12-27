@@ -113,3 +113,4 @@
 ## [2026-12-27] plan | Phase 2 Rich Config Console implemented: workflow DAG, versions/rollback, used-by, markdown editors, agent resource insights
 ## [2026-12-27] plan | Phase 3 Monitor core implemented: runs cancellation, approvals queue with BFF identity bridge, health tab; audit/Langfuse APIs pending
 ## [2026-12-27] plan | Phase 3 API complete: admin approvals endpoints, audit feed ring buffer API, Langfuse trace metadata/links on runs
+## [2026-12-27] release | Bump Brass to 0.5.8 with Phase 2/3 Web UI Config Console and Monitor APIs
