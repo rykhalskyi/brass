@@ -36,6 +36,12 @@ export function activeRunCount(runs: RunList | null): number {
   return (runs?.items ?? []).filter((run) => active.has(run.status)).length;
 }
 
+export function formatApprovalPreview(preview: Record<string, unknown> | null | undefined): string {
+  if (preview === null || preview === undefined) return '';
+  if (typeof preview === 'string') return preview;
+  return JSON.stringify(preview, null, 2);
+}
+
 @Component({
   selector: 'app-monitor-page',
   standalone: true,
@@ -306,6 +312,10 @@ export class MonitorPage implements OnInit {
   async refreshHealth(): Promise<void> {
     await this.workspace.refresh();
     await this.loadAudit();
+  }
+
+  previewText(approval: ApprovalView): string {
+    return formatApprovalPreview(approval.preview);
   }
 
   auditDetail(event: AuditEvent): string {

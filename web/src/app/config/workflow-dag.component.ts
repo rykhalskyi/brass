@@ -1,4 +1,4 @@
-import { Component, Input } from '@angular/core';
+import { Component, Input, computed, signal } from '@angular/core';
 
 export interface DagNode {
   id: string;
@@ -412,11 +412,14 @@ function describeNode(entry: Record<string, unknown>, kind: string): string {
   `,
 })
 export class WorkflowDagComponent {
-  @Input() payload: Record<string, unknown> = {};
+  private readonly payloadState = signal<Record<string, unknown>>({});
 
-  layout(): DagLayout {
-    return layoutWorkflowGraph(this.payload ?? {});
+  @Input()
+  set payload(value: Record<string, unknown>) {
+    this.payloadState.set(value ?? {});
   }
+
+  readonly layout = computed<DagLayout>(() => layoutWorkflowGraph(this.payloadState()));
 
   truncate(value: string, limit: number): string {
     return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;

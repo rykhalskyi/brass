@@ -2067,10 +2067,7 @@ export interface components {
         };
         /** AdminApprovalDecisionResponse */
         AdminApprovalDecisionResponse: {
-            /** Approval */
-            approval: {
-                [key: string]: unknown;
-            };
+            approval: components["schemas"]["ApprovalView"];
             /** Decision */
             decision: string;
             /** Final */
@@ -2085,9 +2082,7 @@ export interface components {
         /** AdminApprovalListResponse */
         AdminApprovalListResponse: {
             /** Approvals */
-            approvals: {
-                [key: string]: unknown;
-            }[];
+            approvals: components["schemas"]["ApprovalView"][];
             /** Total */
             total: number;
         };
@@ -2138,6 +2133,55 @@ export interface components {
             status: string;
             /** Version */
             version: string;
+        };
+        /** ApprovalView */
+        ApprovalView: {
+            /** Actor */
+            actor: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Call Id */
+            call_id?: string | null;
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decided At */
+            decided_at?: string | null;
+            /** Decided By */
+            decided_by?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Id */
+            id: string;
+            /** Node Id */
+            node_id?: string | null;
+            /** Preview */
+            preview: {
+                [key: string]: unknown;
+            };
+            /** Reason */
+            reason: string;
+            /** Request Id */
+            request_id?: string | null;
+            /** Resume Status */
+            resume_status: string;
+            /** Sandbox Id */
+            sandbox_id?: string | null;
+            /** Server */
+            server: string;
+            /** Status */
+            status: string;
+            /** Tool */
+            tool: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
         };
         /** CancelResponse */
         CancelResponse: {
@@ -2484,9 +2528,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ApprovalView"];
                 };
             };
             /** @description Not Found */

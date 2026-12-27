@@ -87,6 +87,19 @@ class FakeApprovalStore:
         records.sort(key=lambda item: item.created_at, reverse=True)
         return records[:limit]
 
+    async def count(
+        self,
+        *,
+        status: str | None = None,
+        actor: str | None = None,
+    ) -> int:
+        return sum(
+            1
+            for record in self.records.values()
+            if (status is None or record.status == status)
+            and (actor is None or record.actor == actor)
+        )
+
     async def find_by_signature(
         self,
         *,

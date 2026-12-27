@@ -22,13 +22,14 @@ _recent_events: deque[dict[str, Any]] = deque(maxlen=_MAX_RECENT_EVENTS)
 
 def recent_audit_events(
     *, limit: int = 100, event: str | None = None
-) -> list[dict[str, Any]]:
-    """Return the most recent in-process audit records, newest first."""
+) -> tuple[list[dict[str, Any]], int]:
+    """Return the most recent in-process audit records (newest first) and total matching."""
     bounded = max(1, min(int(limit), _MAX_RECENT_EVENTS))
     records = list(_recent_events)
     if event:
         records = [record for record in records if record.get("event") == event]
-    return [copy.deepcopy(record) for record in reversed(records[-bounded:])]
+    total = len(records)
+    return [copy.deepcopy(record) for record in reversed(records[-bounded:])], total
 
 
 def clear_recent_audit_events() -> None:

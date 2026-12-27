@@ -203,6 +203,13 @@ class ApprovalStore(Protocol):
         limit: int = 100,
     ) -> list[ApprovalRecord]: ...
 
+    async def count(
+        self,
+        *,
+        status: str | None = None,
+        actor: str | None = None,
+    ) -> int: ...
+
     async def find_by_signature(
         self,
         *,
@@ -448,6 +455,32 @@ class PostgresApprovalStore:
                 rows = await cur.fetchall()
             await conn.commit()
         return [_row_to_record(row, self._cipher) for row in rows]
+
+    async def count(
+        self,
+        *,
+        status: str | None = None,
+        actor: str | None = None,
+    ) -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = %s")
+            params.append(status)
+        if actor is not None:
+            clauses.append("actor = %s")
+            params.append(actor)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        async with await self._connect() as conn:
+            await self._expire_stale(conn, utcnow())
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    f"SELECT count(*) FROM brass_approvals {where}",
+                    tuple(params),
+                )
+                row = await cur.fetchone()
+            await conn.commit()
+        return int(row[0]) if row else 0
 
     async def find_by_signature(
         self,

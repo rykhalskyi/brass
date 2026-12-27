@@ -25,6 +25,7 @@ from ..persistence.approvals import (
 from ..security.auth import require_user
 from ..security.context import UserContext, thread_id_for
 from ..services.audit import audit_security_event
+from ..services.tracing import request_trace
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -158,54 +159,68 @@ async def resume_record(
     result: dict[str, Any] = {}
     status = "failed"
     graph_task: asyncio.Task[Any] | None = None
-    try:
-        graph_task = asyncio.create_task(graph.ainvoke(state, config=config))
-        if run_manager is not None:
-            run_record = run_manager.start(
-                request_id,
-                conversation_id=conversation_id,
-                workflow_id=record.workflow_id or state.get("explicit_workflow_id"),
-                agent_id=record.agent_id or state.get("explicit_agent_id"),
-                actor=record.actor,
-                task=graph_task,
-            )
-            run_token = run_record.token
-            config["configurable"]["sandbox_callback"] = (
-                lambda sandbox_id: run_manager.update_sandbox(
-                    request_id, sandbox_id, token=run_token
-                )
-            )
+    trace_thread_id = thread_id_for(stored_user, conversation_id)
+    trace_user_id = stored_user.user_id or (
+        f"service:{stored_user.service_id}" if stored_user.service_id else None
+    )
+    with request_trace(
+        "approval.resume",
+        session_id=trace_thread_id,
+        input=state["messages"],
+        tags=["brass", "approval_resume"],
+        user_id=trace_user_id,
+    ) as trace:
         try:
-            result = await graph_task
-        except asyncio.CancelledError:
-            if _resume_cancel_requested(run_manager, request_id, run_token):
-                status = "cancelled"
-                result = _cancelled_resume(record)
-            else:
-                graph_task.cancel()
-                raise
-        else:
-            status = result.get("status") or "ok"
+            graph_task = asyncio.create_task(graph.ainvoke(state, config=config))
             if run_manager is not None:
-                run_manager.update_route(
+                run_record = run_manager.start(
                     request_id,
-                    workflow_id=result.get("workflow_id"),
-                    agent_id=result.get("agent_id"),
+                    conversation_id=conversation_id,
+                    workflow_id=record.workflow_id or state.get("explicit_workflow_id"),
+                    agent_id=record.agent_id or state.get("explicit_agent_id"),
+                    actor=record.actor,
+                    task=graph_task,
+                )
+                run_token = run_record.token
+                update_trace = getattr(run_manager, "update_trace", None)
+                if callable(update_trace):
+                    update_trace(request_id, trace.trace_id, token=run_token)
+                config["configurable"]["sandbox_callback"] = (
+                    lambda sandbox_id: run_manager.update_sandbox(
+                        request_id, sandbox_id, token=run_token
+                    )
+                )
+            try:
+                result = await graph_task
+            except asyncio.CancelledError:
+                if _resume_cancel_requested(run_manager, request_id, run_token):
+                    status = "cancelled"
+                    result = _cancelled_resume(record)
+                else:
+                    graph_task.cancel()
+                    raise
+            else:
+                status = result.get("status") or "ok"
+                if run_manager is not None:
+                    run_manager.update_route(
+                        request_id,
+                        workflow_id=result.get("workflow_id"),
+                        agent_id=result.get("agent_id"),
+                        token=run_token,
+                    )
+        except asyncio.CancelledError:
+            status = "cancelled"
+            if graph_task is not None and not graph_task.done():
+                graph_task.cancel()
+            raise
+        finally:
+            if run_manager is not None:
+                run_manager.finish(
+                    request_id,
+                    status,
+                    approval_id=result.get("approval_id"),
                     token=run_token,
                 )
-    except asyncio.CancelledError:
-        status = "cancelled"
-        if graph_task is not None and not graph_task.done():
-            graph_task.cancel()
-        raise
-    finally:
-        if run_manager is not None:
-            run_manager.finish(
-                request_id,
-                status,
-                approval_id=result.get("approval_id"),
-                token=run_token,
-            )
     return _result_summary(result)
 
 
@@ -291,6 +306,7 @@ async def _decide(
     reason: str,
     actor: str,
     user: UserContext | None = None,
+    auth_method: str | None = None,
 ) -> tuple[ApprovalRecord | None, dict[str, Any] | None, tuple[int, str] | None]:
     store = await _store(request)
     status = "approved" if decision == "approve" else "denied"
@@ -317,6 +333,7 @@ async def _decide(
         outcome=status,
         user=user,
         actor=actor,
+        auth_method=auth_method,
         reason=reason[:200] or status,
         agent_id=updated.agent_id,
         resource="approval",
@@ -344,6 +361,35 @@ def _decision_response(
         "final": resumed.get("final") if resumed else None,
         "result": resumed,
     }
+
+
+async def retry_failed_resume(
+    request: Request,
+    record: ApprovalRecord,
+    *,
+    decision: str,
+    user: UserContext | None = None,
+    actor: str | None = None,
+    auth_method: str | None = None,
+) -> dict[str, Any]:
+    """Retry a failed approval resume and emit the shared audit event."""
+    resumed, resume_status, resume_error = await _resume(request, record)
+    record.resume_status = resume_status
+    record.resume_error = resume_error
+    audit_security_event(
+        event="approval_resume_retried",
+        outcome=resume_status,
+        user=user,
+        actor=actor or (user.actor if user else None),
+        auth_method=auth_method,
+        reason=resume_error or "resume retry",
+        agent_id=record.agent_id,
+        resource="approval",
+        request_id=record.request_id,
+        conversation_id=record.conversation_id,
+        approval_id=record.id,
+    )
+    return _decision_response(record, decision, resumed)
 
 
 @router.get("/api/approvals")
@@ -424,22 +470,9 @@ async def decide_approval(
             and record.consumed_at is None
             and record.continuation
         ):
-            resumed, resume_status, resume_error = await _resume(request, record)
-            record.resume_status = resume_status
-            record.resume_error = resume_error
-            audit_security_event(
-                event="approval_resume_retried",
-                outcome=resume_status,
-                user=user,
-                actor=user.actor,
-                reason=resume_error or "resume retry",
-                agent_id=record.agent_id,
-                resource="approval",
-                request_id=record.request_id,
-                conversation_id=record.conversation_id,
-                approval_id=record.id,
+            return await retry_failed_resume(
+                request, record, decision=body.decision, user=user
             )
-            return _decision_response(record, body.decision, resumed)
         if record.consumed_at is not None:
             return _error(409, "approval decision already used")
         return _error(409, "approval already decided")

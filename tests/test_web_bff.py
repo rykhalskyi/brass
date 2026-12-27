@@ -193,6 +193,17 @@ def test_login_session_cookie_csrf_and_token_injection():
         assert seen[-1]["user"] == "admin"
         assert seen[-1]["role"] == "admin"
 
+        approval_decision = client.post(
+            "/api/approvals/apr_1/decision",
+            json={"decision": "approve"},
+            headers={"X-Brass-CSRF": csrf},
+        )
+        assert approval_decision.status_code == 200
+        assert seen[-1]["path"] == "/api/approvals/apr_1/decision"
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+        assert seen[-1]["user"] == "admin"
+        assert seen[-1]["role"] == "admin"
+
         assert client.post("/bff/logout").status_code == 403
         logged_out = client.post("/bff/logout", headers={"X-Brass-CSRF": csrf})
         assert logged_out.status_code == 200

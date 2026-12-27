@@ -1,10 +1,10 @@
-import { Component, Input } from '@angular/core';
+import { Component, Input, computed, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
 import type { RegistryKind, RegistryRecord } from '../api/api-client';
 import { findCatalogueItemByKind } from './registry-catalogue';
 
-export type ChipState = 'ok' | 'disabled' | 'missing' | 'plain';
+export type ChipState = 'ok' | 'disabled' | 'missing' | 'unknown' | 'plain';
 
 export interface ResourceChip {
   label: string;
@@ -36,6 +36,7 @@ export function buildAgentOverview(
   const agentId = typeof payload['id'] === 'string' ? payload['id'] : '';
 
   const chips: ResourceChip[] = [];
+  const recordsLoaded = records !== null;
 
   const promptName =
     typeof prompt['name'] === 'string' && prompt['name'].trim() ? prompt['name'].trim() : agentId;
@@ -45,7 +46,7 @@ export function buildAgentOverview(
     chips.push({
       label: `prompt: ${promptName}${provider !== 'local' ? ` (${provider})` : ''}`,
       kindLabel: 'Prompt',
-      state: resolveState(promptRecord),
+      state: resolveState(promptRecord, recordsLoaded),
       link: linkFor('prompt', promptName, promptRecord),
     });
   }
@@ -59,7 +60,7 @@ export function buildAgentOverview(
     modelChips.push({
       label: `${modelName} (${provider})`,
       kindLabel: 'Model',
-      state: resolveState(modelRecord),
+      state: resolveState(modelRecord, recordsLoaded),
       link: linkFor('model_alias', modelName, modelRecord),
     });
   } else {
@@ -76,7 +77,7 @@ export function buildAgentOverview(
     chips.push({
       label: id,
       kindLabel: 'MCP',
-      state: resolveState(record),
+      state: resolveState(record, recordsLoaded),
       link: linkFor('mcp', id, record),
     });
   }
@@ -85,7 +86,7 @@ export function buildAgentOverview(
     chips.push({
       label: id,
       kindLabel: 'Skill',
-      state: resolveState(record),
+      state: resolveState(record, recordsLoaded),
       link: linkFor('skill', id, record),
     });
   }
@@ -95,7 +96,7 @@ export function buildAgentOverview(
     chips.push({
       label: id,
       kindLabel: 'Sandbox',
-      state: resolveState(record),
+      state: resolveState(record, recordsLoaded),
       link: linkFor('sandbox_profile', id, record),
     });
   }
@@ -144,7 +145,8 @@ function findRecord(
   );
 }
 
-function resolveState(record: RegistryRecord | undefined): ChipState {
+function resolveState(record: RegistryRecord | undefined, recordsLoaded: boolean): ChipState {
+  if (!recordsLoaded) return 'unknown';
   if (!record) return 'missing';
   return record.enabled ? 'ok' : 'disabled';
 }
@@ -298,6 +300,11 @@ function linkFor(
         color: #e8a69c;
       }
 
+      .chip.is-unknown {
+        border-style: dashed;
+        color: var(--text-muted);
+      }
+
       .chip-state {
         font-family: var(--font-mono);
         font-size: 10px;
@@ -321,11 +328,11 @@ function linkFor(
       <header class="panel-head">
         <h2 class="panel-title">Agent resources and routing</h2>
         <div class="badges">
-          <span class="badge" [class.is-ok]="view.routable" [class.is-muted]="!view.routable">
-            {{ view.routable ? 'routable' : 'workflow-only' }}
+          <span class="badge" [class.is-ok]="view().routable" [class.is-muted]="!view().routable">
+            {{ view().routable ? 'routable' : 'workflow-only' }}
           </span>
-          <span class="badge" [class.is-ok]="view.enabled" [class.is-muted]="!view.enabled">
-            {{ view.enabled ? 'enabled' : 'disabled' }}
+          <span class="badge" [class.is-ok]="view().enabled" [class.is-muted]="!view().enabled">
+            {{ view().enabled ? 'enabled' : 'disabled' }}
           </span>
         </div>
       </header>
@@ -333,17 +340,18 @@ function linkFor(
       <div class="grid">
         <div class="block block-wide">
           <span class="label">Resolved resources</span>
-          @if (view.chips.length === 0) {
+          @if (view().chips.length === 0) {
             <span class="empty">No MCP servers, skills, prompt or sandbox profile referenced.</span>
           } @else {
             <div class="chips">
-              @for (chip of view.chips; track chip.kindLabel + ':' + chip.label) {
+              @for (chip of view().chips; track chip.kindLabel + ':' + chip.label) {
                 @if (chip.link) {
                   <a
                     class="chip"
                     [class.is-ok]="chip.state === 'ok'"
                     [class.is-missing]="chip.state === 'missing'"
                     [class.is-disabled]="chip.state === 'disabled'"
+                    [class.is-unknown]="chip.state === 'unknown'"
                     [routerLink]="chip.link"
                   >
                     <span class="chip-kind">{{ chip.kindLabel }}</span>
@@ -368,13 +376,14 @@ function linkFor(
         <div class="block">
           <span class="label">Model</span>
           <div class="chips">
-            @for (chip of view.modelChips; track chip.label) {
+            @for (chip of view().modelChips; track chip.label) {
               @if (chip.link) {
                 <a
                   class="chip"
                   [class.is-ok]="chip.state === 'ok'"
                   [class.is-missing]="chip.state === 'missing'"
                   [class.is-disabled]="chip.state === 'disabled'"
+                  [class.is-unknown]="chip.state === 'unknown'"
                   [routerLink]="chip.link"
                 >
                   <span class="chip-kind">{{ chip.kindLabel }}</span>
@@ -397,21 +406,21 @@ function linkFor(
 
         <div class="block">
           <span class="label">Routing priority</span>
-          <span class="value mono">{{ view.priority }}</span>
+          <span class="value mono">{{ view().priority }}</span>
         </div>
 
         <div class="block block-wide">
           <span class="label">Activation description</span>
-          <span class="value">{{ view.activationDescription || '—' }}</span>
+          <span class="value">{{ view().activationDescription || '—' }}</span>
         </div>
 
         <div class="block">
           <span class="label">Routing keywords</span>
-          @if (view.keywords.length === 0) {
+          @if (view().keywords.length === 0) {
             <span class="empty">None</span>
           } @else {
             <div class="chips">
-              @for (keyword of view.keywords; track keyword) {
+              @for (keyword of view().keywords; track keyword) {
                 <span class="chip">{{ keyword }}</span>
               }
             </div>
@@ -420,22 +429,22 @@ function linkFor(
 
         <div class="block">
           <span class="label">Intent categories</span>
-          @if (view.intents.length === 0) {
+          @if (view().intents.length === 0) {
             <span class="empty">None</span>
           } @else {
             <div class="chips">
-              @for (intent of view.intents; track intent) {
+              @for (intent of view().intents; track intent) {
                 <span class="chip">{{ intent }}</span>
               }
             </div>
           }
         </div>
 
-        @if (view.toolPatterns.length > 0) {
+        @if (view().toolPatterns.length > 0) {
           <div class="block block-wide">
             <span class="label">Tool allowlist</span>
             <div class="chips">
-              @for (pattern of view.toolPatterns; track pattern) {
+              @for (pattern of view().toolPatterns; track pattern) {
                 <span class="chip mono">{{ pattern }}</span>
               }
             </div>
@@ -446,10 +455,20 @@ function linkFor(
   `,
 })
 export class AgentOverviewComponent {
-  @Input() payload: Record<string, unknown> = {};
-  @Input() records: Map<RegistryKind, RegistryRecord[]> | null = null;
+  private readonly payloadState = signal<Record<string, unknown>>({});
+  private readonly recordsState = signal<Map<RegistryKind, RegistryRecord[]> | null>(null);
 
-  get view(): AgentOverviewView {
-    return buildAgentOverview(this.payload ?? {}, this.records);
+  @Input()
+  set payload(value: Record<string, unknown>) {
+    this.payloadState.set(value ?? {});
   }
+
+  @Input()
+  set records(value: Map<RegistryKind, RegistryRecord[]> | null) {
+    this.recordsState.set(value);
+  }
+
+  readonly view = computed<AgentOverviewView>(() =>
+    buildAgentOverview(this.payloadState(), this.recordsState()),
+  );
 }

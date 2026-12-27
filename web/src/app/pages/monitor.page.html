@@ -348,8 +348,8 @@
                 <h3 class="approval-tool">
                   {{ approval.server ?? 'unknown server' }}:{{ approval.tool ?? 'unknown tool' }}
                 </h3>
-                @if (approval.preview) {
-                  <pre class="approval-preview mono">{{ approval.preview }}</pre>
+                @if (approval.preview && previewText(approval)) {
+                  <pre class="approval-preview mono">{{ previewText(approval) }}</pre>
                 }
                 <dl class="detail-grid compact">
                   <div>

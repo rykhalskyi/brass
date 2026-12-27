@@ -21,33 +21,8 @@ export type DeletedResponse = components['schemas']['DeletedResponse'];
 export type RunRecordView = components['schemas']['RunRecordResponse'];
 export type RunList = components['schemas']['RunListResponse'];
 export type CancelRunResponse = components['schemas']['CancelResponse'];
-
-export interface ApprovalView {
-  id: string;
-  status: string;
-  request_id: string | null;
-  conversation_id: string | null;
-  actor: string | null;
-  agent_id: string | null;
-  workflow_id: string | null;
-  node_id: string | null;
-  call_id: string | null;
-  sandbox_id: string | null;
-  server: string | null;
-  tool: string | null;
-  preview: string | null;
-  created_at: string;
-  expires_at: string;
-  decided_by: string | null;
-  decided_at: string | null;
-  reason: string | null;
-  resume_status: string | null;
-}
-
-export interface ApprovalList {
-  approvals: ApprovalView[];
-  total?: number;
-}
+export type ApprovalView = components['schemas']['ApprovalView'];
+export type ApprovalList = components['schemas']['AdminApprovalListResponse'];
 
 export interface AuditEvent {
   event?: string;

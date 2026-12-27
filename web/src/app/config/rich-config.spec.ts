@@ -148,4 +148,26 @@ describe('Agent overview', () => {
     expect(view.modelChips[0].state).toBe('disabled');
     expect(view.toolPatterns).toEqual(['sandbox:run']);
   });
+
+  it('keeps resource chips unknown until the registry snapshot is loaded', () => {
+    const view = buildAgentOverview(
+      {
+        id: 'infra_agent',
+        prompt: { provider: 'local', name: 'infra-prompt' },
+        resources: {
+          mcp: ['ragatool'],
+          skills: ['k8s-triage'],
+          sandbox: 'default',
+        },
+      },
+      null,
+    );
+    expect(view.chips.map((chip) => chip.state)).toEqual([
+      'unknown',
+      'unknown',
+      'unknown',
+      'unknown',
+    ]);
+    expect(view.modelChips[0].state).toBe('plain');
+  });
 });

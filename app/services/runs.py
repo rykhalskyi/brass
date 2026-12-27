@@ -189,6 +189,7 @@ class RunManager:
         if record is None or not trace_id or not self._token_matches(record, token):
             return
         record.trace_id = trace_id
+        record.updated_at = datetime.now(UTC)
 
     def update_sandbox(
         self,

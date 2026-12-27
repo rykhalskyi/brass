@@ -241,8 +241,8 @@ def register_read_routes(router: AdminRouter) -> None:
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         event: Annotated[str | None, Query(max_length=128)] = None,
     ) -> AdminAuditResponse:
-        items = recent_audit_events(limit=limit, event=event)
-        return AdminAuditResponse(items=items, total=len(items))
+        items, total = recent_audit_events(limit=limit, event=event)
+        return AdminAuditResponse(items=items, total=total)
 
     @admin_route(
         router,
