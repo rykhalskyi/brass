@@ -44,6 +44,8 @@ class _NullSpan:
     def update(self, **_: Any) -> None:
         pass
 
+    trace_id: str | None = None
+
 
 SpanType = Literal["span", "agent", "tool", "chain", "retriever", "evaluator", "guardrail"]
 
@@ -87,6 +89,11 @@ def generation(
 class _RequestTrace:
     def __init__(self, observation: _NullSpan | Any) -> None:
         self.observation = observation
+
+    @property
+    def trace_id(self) -> str | None:
+        value = getattr(self.observation, "trace_id", None)
+        return str(value) if value else None
 
     def update(self, **kwargs: Any) -> None:
         self.observation.update(**kwargs)

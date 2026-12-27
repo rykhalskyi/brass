@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from ..config import get_settings
 from ..persistence.registry import RegistryKind, RegistryStore
 from ..security.admin import AdminPrincipal, AdminRole, require_admin_identity
+from ..services.audit import recent_audit_events
 from ..services.registry_read import (
     get_admin_status,
     get_registry_history,
@@ -22,6 +23,7 @@ from ..services.registry_read import (
 from ..services.registry_runtime import RegistryManager
 from .admin_models import (
     AdminApiError,
+    AdminAuditResponse,
     AdminErrorResponse,
     AdminMeResponse,
     AdminStatusResponse,
@@ -227,6 +229,20 @@ def register_read_routes(router: AdminRouter) -> None:
             )
 
         return await _handle_read(_run())
+
+    @admin_route(
+        router,
+        "/audit",
+        methods=["GET"],
+        role=AdminRole.VIEWER,
+        response_model=AdminAuditResponse,
+    )
+    async def list_audit_events(
+        limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        event: Annotated[str | None, Query(max_length=128)] = None,
+    ) -> AdminAuditResponse:
+        items = recent_audit_events(limit=limit, event=event)
+        return AdminAuditResponse(items=items, total=len(items))
 
     @admin_route(
         router,

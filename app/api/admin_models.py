@@ -72,6 +72,11 @@ class RegistryListResponse(BaseModel):
     total: int
 
 
+class AdminAuditResponse(BaseModel):
+    items: list[dict[str, Any]]
+    total: int
+
+
 class RegistryKindCount(BaseModel):
     total: int
     enabled: int

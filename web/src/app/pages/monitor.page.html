@@ -116,6 +116,7 @@
                 <th>Request</th>
                 <th>Route</th>
                 <th>Actor</th>
+                <th>Trace</th>
                 <th>Started</th>
                 <th>Updated</th>
                 <th></th>
@@ -145,6 +146,20 @@
                     }
                   </td>
                   <td class="mono">{{ run.actor ?? '—' }}</td>
+                  <td>
+                    @if (run.trace_url) {
+                      <a
+                        class="trace-link"
+                        [href]="run.trace_url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        trace ↗
+                      </a>
+                    } @else {
+                      <span class="mono muted">—</span>
+                    }
+                  </td>
                   <td class="mono">{{ formatDate(run.started_at) }}</td>
                   <td class="mono">{{ formatDate(run.updated_at) }}</td>
                   <td class="row-actions">
@@ -220,6 +235,23 @@
               <dd class="mono">{{ run.approval_id ?? '—' }}</dd>
             </div>
             <div>
+              <dt>Trace</dt>
+              <dd>
+                @if (run.trace_url) {
+                  <a
+                    class="trace-link"
+                    [href]="run.trace_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {{ run.trace_id ?? 'Open trace' }} ↗
+                  </a>
+                } @else {
+                  <span class="mono muted">{{ run.trace_id ?? '—' }}</span>
+                }
+              </dd>
+            </div>
+            <div>
               <dt>Cancel requested</dt>
               <dd>{{ run.cancel_requested ? 'Yes' : 'No' }}</dd>
             </div>
@@ -256,15 +288,6 @@
           >
             <option value="pending">Pending</option>
             <option value="all">All</option>
-          </select>
-          <select
-            class="filter-select"
-            aria-label="Approval scope filter"
-            [value]="approvalScope()"
-            (change)="setApprovalScope($any($event.target).value)"
-          >
-            <option value="all">All actors</option>
-            <option value="mine">Mine</option>
           </select>
           <button
             class="btn"
@@ -489,26 +512,91 @@
         </dl>
       </section>
 
-      <section class="panel monitor-panel next-panel">
+      <section class="panel monitor-panel audit-panel">
         <div class="panel-heading">
-          <h2 class="panel-title">Audit and ops feed</h2>
-          <span class="panel-meta">pending API</span>
+          <div>
+            <h2 class="panel-title">Audit and ops feed</h2>
+            <p class="panel-copy">
+              Recent in-process admin, security and tool audit records from the last 500 events.
+            </p>
+          </div>
+          <div class="toolbar">
+            <input
+              class="reason-input audit-filter"
+              type="text"
+              placeholder="Filter by event"
+              [value]="auditEventFilter()"
+              (input)="setAuditEventFilter($event)"
+              (keyup.enter)="loadAudit()"
+            />
+            <button
+              class="btn btn-sm"
+              type="button"
+              (click)="loadAudit()"
+              [disabled]="auditLoading()"
+            >
+              <svg
+                lucideRefreshCw
+                [size]="14"
+                [strokeWidth]="1.5"
+                [class.spin]="auditLoading()"
+              ></svg>
+              <span>Refresh</span>
+            </button>
+            @if (auditEventFilter()) {
+              <button class="btn btn-ghost btn-sm" type="button" (click)="clearAuditFilter()">
+                Clear
+              </button>
+            }
+          </div>
         </div>
-        <p class="panel-copy">
-          Brass currently emits structured audit records to its logger; it does not yet expose an
-          admin audit-read endpoint. Once that endpoint exists, recent admin/security/tool events
-          will stream here.
-        </p>
+
+        @if (auditError()) {
+          <p class="inline-error" role="alert">{{ auditError() }}</p>
+        }
+
+        @if (auditLoading() && !auditEvents()) {
+          <p class="state-text">Loading audit events…</p>
+        } @else if ((auditEvents()?.length ?? 0) === 0) {
+          <p class="state-text">No audit events recorded in this process yet.</p>
+        } @else {
+          <div class="audit-list">
+            @for (event of auditEvents() ?? []; track $index) {
+              <article class="audit-row">
+                <div class="audit-row-head">
+                  <span
+                    class="status-badge"
+                    [attr.data-tone]="
+                      event.outcome === 'allowed'
+                        ? 'ok'
+                        : event.outcome === 'denied'
+                          ? 'bad'
+                          : 'neutral'
+                    "
+                  >
+                    <span class="status-dot"></span>
+                    {{ event.event ?? 'event' }}
+                  </span>
+                  <span class="mono audit-outcome">{{ event.outcome ?? '—' }}</span>
+                  <span class="mono audit-time">{{ formatDate(event.timestamp) }}</span>
+                </div>
+                <p class="audit-detail mono">{{ auditDetail(event) }}</p>
+                <p class="audit-actor mono">actor: {{ event.actor ?? '—' }}</p>
+              </article>
+            }
+          </div>
+        }
       </section>
 
       <section class="panel monitor-panel next-panel">
         <div class="panel-heading">
           <h2 class="panel-title">Langfuse traces</h2>
-          <span class="panel-meta">pending API</span>
+          <span class="panel-meta">run metadata</span>
         </div>
         <p class="panel-copy">
-          Run records do not yet include Langfuse trace IDs or a base URL. Once runs carry trace
-          metadata, deep links to the trace tree will appear from run rows and approval cards.
+          When Brass is configured with Langfuse, runs carry a trace ID and deep link to the trace
+          tree in the Runs tab and run detail panel. An approval resumed as a new run exposes its
+          own trace once tracing is active for that run.
         </p>
       </section>
     </div>

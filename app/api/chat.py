@@ -363,6 +363,10 @@ async def chat_completions(
                         config=config,
                         task=graph_task,
                     )
+                    if manager is not None:
+                        manager.update_trace(
+                            request_id, trace.trace_id, token=run_token
+                        )
                     error: Exception | None = None
                     try:
                         while True:
@@ -493,6 +497,8 @@ async def chat_completions(
                 config=config,
                 task=graph_task,
             )
+            if manager is not None:
+                manager.update_trace(request_id, trace.trace_id, token=run_token)
             try:
                 result = await graph_task
             except asyncio.CancelledError:

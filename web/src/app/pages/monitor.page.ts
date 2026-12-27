@@ -1,7 +1,14 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { LucideRefreshCw } from '@lucide/angular';
 
-import { ApiClient, ApiError, ApprovalView, RunRecordView, RunList } from '../api/api-client';
+import {
+  ApiClient,
+  ApiError,
+  ApprovalView,
+  AuditEvent,
+  RunRecordView,
+  RunList,
+} from '../api/api-client';
 import { WorkspaceService } from '../api/workspace.service';
 import { NotificationService } from '../shared/notification.service';
 
@@ -60,9 +67,13 @@ export class MonitorPage implements OnInit {
   readonly approvalsLoading = signal(false);
   readonly approvalsError = signal<string | null>(null);
   readonly approvalStatusFilter = signal<'pending' | 'all'>('pending');
-  readonly approvalScope = signal<'all' | 'mine'>('all');
   readonly decisionBusy = signal<string | null>(null);
   readonly approvalReasons = signal<Record<string, string>>({});
+
+  readonly auditEvents = signal<AuditEvent[] | null>(null);
+  readonly auditLoading = signal(false);
+  readonly auditError = signal<string | null>(null);
+  readonly auditEventFilter = signal('');
 
   readonly me = this.workspace.me;
   readonly status = this.workspace.status;
@@ -108,6 +119,9 @@ export class MonitorPage implements OnInit {
       void this.loadApprovals();
     } else if (tab === 'health') {
       void this.workspace.refresh();
+      if (!this.auditEvents() && !this.auditLoading()) {
+        void this.loadAudit();
+      }
     }
   }
 
@@ -214,10 +228,7 @@ export class MonitorPage implements OnInit {
     this.approvalsLoading.set(true);
     this.approvalsError.set(null);
     try {
-      const result = await this.api.listApprovals(
-        this.approvalStatusFilter(),
-        this.approvalScope(),
-      );
+      const result = await this.api.listApprovals(this.approvalStatusFilter());
       this.approvals.set(result.approvals);
     } catch (error) {
       this.approvals.set(null);
@@ -232,9 +243,28 @@ export class MonitorPage implements OnInit {
     void this.loadApprovals();
   }
 
-  setApprovalScope(value: string): void {
-    this.approvalScope.set(value === 'mine' ? 'mine' : 'all');
-    void this.loadApprovals();
+  async loadAudit(): Promise<void> {
+    if (this.auditLoading()) return;
+    this.auditLoading.set(true);
+    this.auditError.set(null);
+    try {
+      const result = await this.api.listAudit(100, this.auditEventFilter());
+      this.auditEvents.set(result.items);
+    } catch (error) {
+      this.auditEvents.set(null);
+      this.auditError.set(this.describeError(error, 'Could not load audit events'));
+    } finally {
+      this.auditLoading.set(false);
+    }
+  }
+
+  setAuditEventFilter(event: Event): void {
+    this.auditEventFilter.set((event.target as HTMLInputElement).value);
+  }
+
+  clearAuditFilter(): void {
+    this.auditEventFilter.set('');
+    void this.loadAudit();
   }
 
   updateApprovalReason(approvalId: string, event: Event): void {
@@ -275,6 +305,28 @@ export class MonitorPage implements OnInit {
 
   async refreshHealth(): Promise<void> {
     await this.workspace.refresh();
+    await this.loadAudit();
+  }
+
+  auditDetail(event: AuditEvent): string {
+    const parts: string[] = [];
+    for (const key of [
+      'resource',
+      'agent_id',
+      'workflow_id',
+      'request_id',
+      'approval_id',
+      'path',
+    ]) {
+      const value = event[key];
+      if (typeof value === 'string' && value.trim()) {
+        parts.push(`${key.replace('_id', '')}: ${value}`);
+      }
+    }
+    if (typeof event['reason'] === 'string' && event['reason'].trim()) {
+      parts.push(`reason: ${event['reason']}`);
+    }
+    return parts.join(' · ') || '—';
   }
 
   formatDate(value: string | null | undefined): string {

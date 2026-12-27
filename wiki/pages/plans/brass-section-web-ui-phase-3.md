@@ -31,19 +31,24 @@ viewers read, operators cancel runs, admins decide approvals.
   approvals routes use end-user `UserContext` auth rather than admin tokens.
 - [x] **Health tab.** Surface `/api/status` health, version, registry backend,
   loaded flag, last reload error, signed-in role and active-run count.
-- [ ] **Audit/ops feed API.** Brass emits structured audit records to its logger
-  only; add an admin read endpoint/ring buffer or log-backed source and wire it
-  into the health/audit tab.
-- [ ] **Langfuse trace links.** Add trace ID/URL metadata to run records (and a
-  configured Langfuse base URL) so Monitor can deep-link to trace trees.
-- [ ] **Talos deployment.** The Talos `brass-web` override currently has no chat
-  token, so the approvals bridge needs either an admin approvals endpoint in
-  Brass or a configured trusted identity client before approvals work there.
-- [x] **Verification.** Angular build/tests and BFF tests.
+- [x] **Audit/ops feed API.** Keep the last 500 structured audit records in a
+  process-local ring buffer and expose `GET /api/audit?limit=&event=` (viewer
+  role); the Health/audit tab renders the feed with event filtering.
+- [x] **Langfuse trace links.** Run records now carry `trace_id`/`trace_url`
+  (built from the configured Langfuse base URL), captured from the request trace
+  and shown on run rows and run detail.
+- [x] **Admin approvals API.** Add `/api/admin/approvals` list/get (viewer) and
+  `/api/admin/approvals/{id}/decision` (admin) on the admin router so approvals
+  work with admin bearer tokens, including the Talos `brass-web` setup; Monitor
+  calls these admin routes.
+- [ ] **Talos deployment.** Deploy the updated Brass + `brass-web` images to
+  Talos and verify the Monitor tabs against the cluster.
+- [x] **Verification.** Angular build/tests, BFF tests and backend API tests.
 
 ## Outcome
 
-Implemented Monitor runs, approvals and health tabs in `web/src/app/pages/monitor.*`,
-added typed API client methods and BFF `/api/approvals*` identity forwarding, and
-covered pure status helpers with tests. Audit feed, Langfuse trace links and the
-Talos approvals auth path remain tracked above.
+Implemented Monitor runs, approvals and health/audit tabs in
+`web/src/app/pages/monitor.*`, added typed API client methods, the admin
+approvals API, the in-process audit feed endpoint, Langfuse trace IDs/URLs on
+runs, and BFF `/api/approvals*` identity forwarding. Only the Talos deployment
+verification remains tracked above.

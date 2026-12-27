@@ -46,6 +46,28 @@ export interface ApprovalView {
 
 export interface ApprovalList {
   approvals: ApprovalView[];
+  total?: number;
+}
+
+export interface AuditEvent {
+  event?: string;
+  outcome?: string;
+  actor?: string;
+  role?: string;
+  resource?: string | null;
+  reason?: string | null;
+  request_id?: string | null;
+  conversation_id?: string | null;
+  agent_id?: string | null;
+  workflow_id?: string | null;
+  approval_id?: string | null;
+  timestamp?: string;
+  [key: string]: unknown;
+}
+
+export interface AuditEventList {
+  items: AuditEvent[];
+  total: number;
 }
 
 export class ApiError extends Error {
@@ -174,10 +196,17 @@ export class ApiClient {
 
   listApprovals(
     status: 'pending' | 'all' | string = 'pending',
-    scope: 'mine' | 'all' = 'all',
+    limit = 100,
   ): Promise<ApprovalList> {
-    const query = new URLSearchParams({ status, scope });
-    return this.request<ApprovalList>('GET', `/api/approvals?${query.toString()}`);
+    const query = new URLSearchParams({ status, limit: String(limit) });
+    return this.request<ApprovalList>('GET', `/api/admin/approvals?${query.toString()}`);
+  }
+
+  getApproval(approvalId: string): Promise<ApprovalView> {
+    return this.request<ApprovalView>(
+      'GET',
+      `/api/admin/approvals/${encodeURIComponent(approvalId)}`,
+    );
   }
 
   decideApproval(
@@ -191,9 +220,17 @@ export class ApiClient {
     }
     return this.request<unknown>(
       'POST',
-      `/api/approvals/${encodeURIComponent(approvalId)}/decision`,
+      `/api/admin/approvals/${encodeURIComponent(approvalId)}/decision`,
       body,
     );
+  }
+
+  listAudit(limit = 100, event?: string): Promise<AuditEventList> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (event && event.trim()) {
+      query.set('event', event.trim());
+    }
+    return this.request<AuditEventList>('GET', `/api/audit?${query.toString()}`);
   }
 
   async request<T>(

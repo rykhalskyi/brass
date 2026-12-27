@@ -1,8 +1,11 @@
 """Structured, secret-safe auditing for tool execution and security decisions."""
 
+import copy
 import hashlib
 import json
 import logging
+from collections import deque
+from datetime import UTC, datetime
 from typing import Any
 
 from ..security.context import UserContext
@@ -12,6 +15,25 @@ audit_logger = logging.getLogger("brass.audit")
 
 _MAX_IDENTIFIER_CHARS = 128
 _MAX_REASON_CHARS = 200
+_MAX_RECENT_EVENTS = 500
+
+_recent_events: deque[dict[str, Any]] = deque(maxlen=_MAX_RECENT_EVENTS)
+
+
+def recent_audit_events(
+    *, limit: int = 100, event: str | None = None
+) -> list[dict[str, Any]]:
+    """Return the most recent in-process audit records, newest first."""
+    bounded = max(1, min(int(limit), _MAX_RECENT_EVENTS))
+    records = list(_recent_events)
+    if event:
+        records = [record for record in records if record.get("event") == event]
+    return [copy.deepcopy(record) for record in reversed(records[-bounded:])]
+
+
+def clear_recent_audit_events() -> None:
+    """Test/helper reset for the process-local audit ring buffer."""
+    _recent_events.clear()
 
 
 def sanitize_text(value: Any, limit: int) -> str:
@@ -29,6 +51,9 @@ def arguments_digest(arguments: Any) -> str:
 
 def _emit(record: dict[str, Any], span_name: str) -> dict[str, Any]:
     audit_logger.info("audit %s", json.dumps(record, sort_keys=True, separators=(",", ":")))
+    buffered = copy.deepcopy(record)
+    buffered["timestamp"] = datetime.now(UTC).isoformat()
+    _recent_events.append(buffered)
     with span(span_name, metadata=record):
         pass
     return record

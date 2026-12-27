@@ -58,6 +58,7 @@ class RunRecord:
     status: str = "running"
     sandbox_id: str | None = None
     approval_id: str | None = None
+    trace_id: str | None = None
     cancel_requested: bool = False
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
@@ -74,6 +75,7 @@ class RunRecord:
             "status": self.status,
             "sandbox_id": self.sandbox_id,
             "approval_id": self.approval_id,
+            "trace_id": self.trace_id,
             "cancel_requested": self.cancel_requested,
             "started_at": self.started_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
@@ -175,6 +177,18 @@ class RunManager:
         if agent_id:
             record.agent_id = agent_id
         record.updated_at = datetime.now(UTC)
+
+    def update_trace(
+        self,
+        request_id: str,
+        trace_id: str | None,
+        *,
+        token: object | None = None,
+    ) -> None:
+        record = self._records.get(request_id)
+        if record is None or not trace_id or not self._token_matches(record, token):
+            return
+        record.trace_id = trace_id
 
     def update_sandbox(
         self,

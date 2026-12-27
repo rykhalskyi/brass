@@ -10,6 +10,7 @@ from fastapi import Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from ..config import get_settings
 from ..security.admin import AdminPrincipal, AdminRole, require_admin_identity
 from ..services.audit import audit_admin_action
 from ..services.runs import (
@@ -49,6 +50,8 @@ class RunRecordResponse(BaseModel):
     status: str
     sandbox_id: str | None = None
     approval_id: str | None = None
+    trace_id: str | None = None
+    trace_url: str | None = None
     cancel_requested: bool
     started_at: datetime
     updated_at: datetime
@@ -82,7 +85,14 @@ def _run_manager(request: Request) -> RunManager:
 
 
 def _view(record: RunRecord) -> RunRecordResponse:
-    return RunRecordResponse.model_validate(record.public_dict())
+    payload = record.public_dict()
+    settings = get_settings()
+    trace_id = payload.get("trace_id")
+    if trace_id and settings.langfuse_base_url:
+        payload["trace_url"] = (
+            f"{settings.langfuse_base_url.rstrip('/')}/trace/{trace_id}"
+        )
+    return RunRecordResponse.model_validate(payload)
 
 
 async def _handle(action: Awaitable[_T]) -> _T | JSONResponse:

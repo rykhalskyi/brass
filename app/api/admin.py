@@ -75,6 +75,7 @@ def admin_route(
     return decorator
 
 
+from .admin_approvals import register_admin_approval_routes  # noqa: E402
 from .admin_lifecycle import register_lifecycle_routes  # noqa: E402
 from .admin_read import register_read_routes  # noqa: E402
 from .admin_runs import register_run_routes  # noqa: E402
@@ -84,3 +85,4 @@ register_read_routes(router)
 register_lifecycle_routes(router)
 register_write_routes(router)
 register_run_routes(router)
+register_admin_approval_routes(router)
