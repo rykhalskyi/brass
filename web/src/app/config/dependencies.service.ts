@@ -41,6 +41,10 @@ export class DependenciesService {
     this.cache = null;
   }
 
+  async allRecords(): Promise<Map<RegistryKind, RegistryRecord[]>> {
+    return this.loadAll();
+  }
+
   async referrersFor(kind: RegistryKind, recordId: string): Promise<Referrer[]> {
     const recordsByKind = await this.loadAll();
     const referrers: Referrer[] = [];
@@ -59,9 +63,7 @@ export class DependenciesService {
         return;
       }
       if (
-        !referrers.some(
-          (candidate) => candidate.kind === sourceKind && candidate.id === record.id,
-        )
+        !referrers.some((candidate) => candidate.kind === sourceKind && candidate.id === record.id)
       ) {
         referrers.push({
           kind: sourceKind,

@@ -14,9 +14,36 @@ export type RegistryList = components['schemas']['RegistryListResponse'];
 export type RegistryRecord = components['schemas']['RegistryRecordView'];
 export type RegistrySummary = components['schemas']['RegistrySummaryResponse'];
 export type RegistryHistory = components['schemas']['RegistryHistoryResponse'];
+export type RegistryHistoryItem = components['schemas']['RegistryHistoryItemView'];
 export type RegistryValidate = components['schemas']['RegistryValidateResponse'];
 export type ReloadResponse = components['schemas']['ReloadResponse'];
 export type DeletedResponse = components['schemas']['DeletedResponse'];
+export type RunRecordView = components['schemas']['RunRecordResponse'];
+export type RunList = components['schemas']['RunListResponse'];
+export type CancelRunResponse = components['schemas']['CancelResponse'];
+export type ApprovalView = components['schemas']['ApprovalView'];
+export type ApprovalList = components['schemas']['AdminApprovalListResponse'];
+
+export interface AuditEvent {
+  event?: string;
+  outcome?: string;
+  actor?: string;
+  role?: string;
+  resource?: string | null;
+  reason?: string | null;
+  request_id?: string | null;
+  conversation_id?: string | null;
+  agent_id?: string | null;
+  workflow_id?: string | null;
+  approval_id?: string | null;
+  timestamp?: string;
+  [key: string]: unknown;
+}
+
+export interface AuditEventList {
+  items: AuditEvent[];
+  total: number;
+}
 
 export class ApiError extends Error {
   constructor(
@@ -61,14 +88,15 @@ export class ApiClient {
         return record;
       });
     }
-    return this.request<RegistryRecord>(
-      'GET',
-      `${item.path}/${encodeURIComponent(recordId)}`,
-    );
+    return this.request<RegistryRecord>('GET', `${item.path}/${encodeURIComponent(recordId)}`);
   }
 
   getRegistryHistory(path: string): Promise<RegistryHistory> {
     return this.request<RegistryHistory>('GET', path);
+  }
+
+  getRecordHistory(item: RegistryCatalogueItem, recordId: string): Promise<RegistryHistory> {
+    return this.getRegistryHistory(`${item.path}/${encodeURIComponent(recordId)}/history`);
   }
 
   createRecord(
@@ -83,9 +111,7 @@ export class ApiClient {
     recordId: string,
     payload: Record<string, unknown>,
   ): Promise<RegistryRecord> {
-    const path = item.fixed
-      ? item.writePath
-      : `${item.writePath}/${encodeURIComponent(recordId)}`;
+    const path = item.fixed ? item.writePath : `${item.writePath}/${encodeURIComponent(recordId)}`;
     return this.request<RegistryRecord>('PUT', path, payload);
   }
 
@@ -121,6 +147,65 @@ export class ApiClient {
 
   reloadRegistry(): Promise<ReloadResponse> {
     return this.request<ReloadResponse>('POST', '/api/registry/reload');
+  }
+
+  listRuns(status: 'active' | 'all' | string = 'active'): Promise<RunList> {
+    const query = new URLSearchParams({ status });
+    return this.request<RunList>('GET', `/api/runs?${query.toString()}`);
+  }
+
+  getRun(requestId: string): Promise<RunRecordView> {
+    return this.request<RunRecordView>('GET', `/api/runs/${encodeURIComponent(requestId)}`);
+  }
+
+  cancelRun(requestId: string): Promise<CancelRunResponse> {
+    return this.request<CancelRunResponse>(
+      'POST',
+      `/api/runs/${encodeURIComponent(requestId)}/cancel`,
+    );
+  }
+
+  cancelAllRuns(): Promise<CancelRunResponse> {
+    return this.request<CancelRunResponse>('POST', '/api/runs/cancel-all');
+  }
+
+  listApprovals(
+    status: 'pending' | 'all' | string = 'pending',
+    limit = 100,
+  ): Promise<ApprovalList> {
+    const query = new URLSearchParams({ status, limit: String(limit) });
+    return this.request<ApprovalList>('GET', `/api/admin/approvals?${query.toString()}`);
+  }
+
+  getApproval(approvalId: string): Promise<ApprovalView> {
+    return this.request<ApprovalView>(
+      'GET',
+      `/api/admin/approvals/${encodeURIComponent(approvalId)}`,
+    );
+  }
+
+  decideApproval(
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    reason?: string | null,
+  ): Promise<unknown> {
+    const body: Record<string, unknown> = { decision };
+    if (reason && reason.trim()) {
+      body['reason'] = reason.trim();
+    }
+    return this.request<unknown>(
+      'POST',
+      `/api/admin/approvals/${encodeURIComponent(approvalId)}/decision`,
+      body,
+    );
+  }
+
+  listAudit(limit = 100, event?: string): Promise<AuditEventList> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (event && event.trim()) {
+      query.set('event', event.trim());
+    }
+    return this.request<AuditEventList>('GET', `/api/audit?${query.toString()}`);
   }
 
   async request<T>(

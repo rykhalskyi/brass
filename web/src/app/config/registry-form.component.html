@@ -22,11 +22,7 @@
   }
 </div>
 
-<ng-template
-  #fieldTemplate
-  let-field="field"
-  let-control="control"
->
+<ng-template #fieldTemplate let-field="field" let-control="control">
   @if (field.type === 'object-list') {
     <div class="field field-wide object-list-field">
       <div class="field-head">
@@ -40,7 +36,9 @@
         @for (item of asArray(control).controls; track item; let index = $index) {
           <div class="object-item">
             <div class="object-item-head">
-              <span class="object-item-title mono">{{ itemTitle(field, asGroup(item), index) }}</span>
+              <span class="object-item-title mono">{{
+                itemTitle(field, asGroup(item), index)
+              }}</span>
               <button
                 class="icon-button"
                 type="button"
@@ -76,6 +74,23 @@
         <svg lucidePlus [size]="14" [strokeWidth]="1.5"></svg>
         <span>{{ field.addLabel ?? 'Add item' }}</span>
       </button>
+    </div>
+  } @else if (field.type === 'markdown') {
+    <div class="field field-wide">
+      <span class="field-head">
+        <span class="field-label">{{ field.label }}</span>
+        @if (field.help) {
+          <span class="field-help">{{ field.help }}</span>
+        }
+      </span>
+      <app-markdown-editor
+        [value]="asControl(control).value ?? ''"
+        [disabled]="disabled"
+        [rows]="field.rows ?? 14"
+        [maxChars]="field.maxChars"
+        [previewMode]="field.preview ?? 'markdown'"
+        (valueChange)="asControl(control).setValue($event)"
+      ></app-markdown-editor>
     </div>
   } @else if (field.type === 'boolean') {
     <label class="field checkbox-field" [class.is-disabled]="disabled">

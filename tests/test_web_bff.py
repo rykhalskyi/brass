@@ -54,6 +54,8 @@ def _backend_app(seen: list[dict]) -> FastAPI:
                 "cookie": request.headers.get("cookie"),
                 "csrf": request.headers.get("x-brass-csrf"),
                 "user": request.headers.get("x-openwebui-user-id"),
+                "name": request.headers.get("x-openwebui-user-name"),
+                "role": request.headers.get("x-openwebui-user-role"),
             }
         )
         return {"path": path}
@@ -182,6 +184,24 @@ def test_login_session_cookie_csrf_and_token_injection():
         assert seen[-1]["authorization"] == "Bearer chat-token"
         assert seen[-1]["user"] == "admin"
         assert seen[-1]["name"] == "Local Admin"
+        assert seen[-1]["role"] == "admin"
+
+        approvals = client.get("/api/approvals?status=pending&scope=all")
+        assert approvals.status_code == 200
+        assert seen[-1]["path"] == "/api/approvals"
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+        assert seen[-1]["user"] == "admin"
+        assert seen[-1]["role"] == "admin"
+
+        approval_decision = client.post(
+            "/api/approvals/apr_1/decision",
+            json={"decision": "approve"},
+            headers={"X-Brass-CSRF": csrf},
+        )
+        assert approval_decision.status_code == 200
+        assert seen[-1]["path"] == "/api/approvals/apr_1/decision"
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+        assert seen[-1]["user"] == "admin"
         assert seen[-1]["role"] == "admin"
 
         assert client.post("/bff/logout").status_code == 403

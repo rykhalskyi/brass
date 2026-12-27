@@ -12,25 +12,8 @@
     </div>
 
     <div class="pane-section">
-      <h2 class="pane-label">Core</h2>
       <nav class="pane-list">
-        @for (item of coreItems; track item.key) {
-          <a
-            class="pane-item"
-            [routerLink]="['/config', item.key]"
-            routerLinkActive="is-active"
-          >
-            <span class="pane-item-label">{{ item.label }}</span>
-            <span class="pane-count mono">{{ countFor(item.kind) }}</span>
-          </a>
-        }
-      </nav>
-    </div>
-
-    <div class="pane-section">
-      <h2 class="pane-label">Settings</h2>
-      <nav class="pane-list">
-        @for (item of settingItems; track item.key) {
+        @for (item of navItems; track item.key) {
           <a
             class="pane-item"
             [routerLink]="['/config', item.key]"

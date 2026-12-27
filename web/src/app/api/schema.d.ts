@@ -4,6 +4,57 @@
  */
 
 export interface paths {
+    "/api/admin/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Admin Approvals */
+        get: operations["list_admin_approvals_api_admin_approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/approvals/{approval_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Admin Approval */
+        get: operations["get_admin_approval_api_admin_approvals__approval_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/approvals/{approval_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide Admin Approval */
+        post: operations["decide_admin_approval_api_admin_approvals__approval_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents": {
         parameters: {
             query?: never;
@@ -239,6 +290,23 @@ export interface paths {
         put?: never;
         /** Decide Approval */
         post: operations["decide_approval_api_approvals__approval_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Audit Events */
+        get: operations["list_audit_events_api_audit_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1987,6 +2055,46 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AdminApprovalDecisionRequest */
+        AdminApprovalDecisionRequest: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "approve" | "deny";
+            /** Reason */
+            reason?: string | null;
+        };
+        /** AdminApprovalDecisionResponse */
+        AdminApprovalDecisionResponse: {
+            approval: components["schemas"]["ApprovalView"];
+            /** Decision */
+            decision: string;
+            /** Final */
+            final?: string | null;
+            /** Result */
+            result?: {
+                [key: string]: unknown;
+            } | null;
+            /** Status */
+            status?: string | null;
+        };
+        /** AdminApprovalListResponse */
+        AdminApprovalListResponse: {
+            /** Approvals */
+            approvals: components["schemas"]["ApprovalView"][];
+            /** Total */
+            total: number;
+        };
+        /** AdminAuditResponse */
+        AdminAuditResponse: {
+            /** Items */
+            items: {
+                [key: string]: unknown;
+            }[];
+            /** Total */
+            total: number;
+        };
         /** AdminErrorResponse */
         AdminErrorResponse: {
             /** Detail */
@@ -2025,6 +2133,55 @@ export interface components {
             status: string;
             /** Version */
             version: string;
+        };
+        /** ApprovalView */
+        ApprovalView: {
+            /** Actor */
+            actor: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Call Id */
+            call_id?: string | null;
+            /** Conversation Id */
+            conversation_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Decided At */
+            decided_at?: string | null;
+            /** Decided By */
+            decided_by?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Id */
+            id: string;
+            /** Node Id */
+            node_id?: string | null;
+            /** Preview */
+            preview: {
+                [key: string]: unknown;
+            };
+            /** Reason */
+            reason: string;
+            /** Request Id */
+            request_id?: string | null;
+            /** Resume Status */
+            resume_status: string;
+            /** Sandbox Id */
+            sandbox_id?: string | null;
+            /** Server */
+            server: string;
+            /** Status */
+            status: string;
+            /** Tool */
+            tool: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
         };
         /** CancelResponse */
         CancelResponse: {
@@ -2252,6 +2409,10 @@ export interface components {
             started_at: string;
             /** Status */
             status: string;
+            /** Trace Id */
+            trace_id?: string | null;
+            /** Trace Url */
+            trace_url?: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -2282,6 +2443,212 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_admin_approvals_api_admin_approvals_get: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminApprovalListResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+        };
+    };
+    get_admin_approval_api_admin_approvals__approval_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalView"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+        };
+    };
+    decide_admin_approval_api_admin_approvals__approval_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminApprovalDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminApprovalDecisionResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminErrorResponse"];
+                };
+            };
+        };
+    };
     list_agent_records_api_agents_get: {
         parameters: {
             query?: {
@@ -2689,7 +3056,9 @@ export interface operations {
     };
     validate_agent_record_api_agents_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3319,6 +3688,38 @@ export interface operations {
             };
         };
     };
+    list_audit_events_api_audit_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                event?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminAuditResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_routing_settings_config_api_config_routing_settings_put: {
         parameters: {
             query?: never;
@@ -3392,7 +3793,9 @@ export interface operations {
     };
     validate_routing_settings_config_api_config_routing_settings_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3534,7 +3937,9 @@ export interface operations {
     };
     validate_sandbox_settings_config_api_config_sandbox_settings_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3676,7 +4081,9 @@ export interface operations {
     };
     validate_security_policy_config_api_config_security_policy_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4152,7 +4559,9 @@ export interface operations {
     };
     validate_mcp_record_api_mcp_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5111,7 +5520,9 @@ export interface operations {
     };
     validate_model_alias_record_api_model_aliases_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -6050,7 +6461,9 @@ export interface operations {
     };
     validate_prompt_record_api_prompts_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -7385,7 +7798,9 @@ export interface operations {
     };
     validate_sandbox_profile_record_api_sandbox_profiles_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -8324,7 +8739,9 @@ export interface operations {
     };
     validate_script_record_api_scripts_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -9263,7 +9680,9 @@ export interface operations {
     };
     validate_skill_record_api_skills_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10231,7 +10650,9 @@ export interface operations {
     };
     validate_workflow_record_api_workflows_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                mode?: "auto" | "create" | "update";
+            };
             header?: never;
             path?: never;
             cookie?: never;

@@ -3,6 +3,7 @@ import type { RegistryKind } from '../api/api-client';
 export type FieldType =
   | 'text'
   | 'textarea'
+  | 'markdown'
   | 'number'
   | 'boolean'
   | 'select'
@@ -32,6 +33,8 @@ export interface FieldDef {
   addLabel?: string;
   itemTitleKey?: string;
   required?: boolean;
+  maxChars?: number;
+  preview?: 'markdown' | 'code';
 }
 
 export interface FormSection {
@@ -47,35 +50,34 @@ export interface KindFormSchema {
 
 const OPTIONAL_TEXT_HELP = 'Leave empty to omit';
 
-function text(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function text(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'text', ...options };
 }
 
-function textarea(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function textarea(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'textarea', rows: 4, wide: true, ...options };
 }
 
-function numberField(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function markdown(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
+  return {
+    key,
+    label,
+    type: 'markdown',
+    rows: 14,
+    wide: true,
+    monospace: true,
+    preview: 'markdown',
+    ...options,
+  };
+}
+
+const SKILL_BODY_MAX_CHARS = 4000;
+
+function numberField(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'number', ...options };
 }
 
-function booleanField(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function booleanField(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'boolean', ...options };
 }
 
@@ -239,10 +241,7 @@ const WORKFLOW_SCHEMA: KindFormSchema = {
   sections: [
     {
       title: 'Basics',
-      fields: [
-        ...identityFields(),
-        booleanField('enabled', 'Enabled'),
-      ],
+      fields: [...identityFields(), booleanField('enabled', 'Enabled')],
     },
     {
       title: 'Activation and model',
@@ -387,7 +386,13 @@ const SKILL_SCHEMA: KindFormSchema = {
     },
     {
       title: 'Instructions',
-      fields: [textarea('body', 'Body', { rows: 14, monospace: true })],
+      description: `Markdown instructions injected into the agent prompt; runtime truncates bodies over ${SKILL_BODY_MAX_CHARS} characters.`,
+      fields: [
+        markdown('body', 'Body', {
+          maxChars: SKILL_BODY_MAX_CHARS,
+          help: `Runtime cap: ${SKILL_BODY_MAX_CHARS} characters`,
+        }),
+      ],
     },
   ],
 };
@@ -421,7 +426,12 @@ const SCRIPT_SCHEMA: KindFormSchema = {
     },
     {
       title: 'Script',
-      fields: [textarea('body', 'Body', { rows: 14, monospace: true })],
+      fields: [
+        markdown('body', 'Body', {
+          preview: 'code',
+          help: 'Shell source executed by the script node',
+        }),
+      ],
     },
   ],
 };
@@ -455,12 +465,17 @@ const SANDBOX_PROFILE_SCHEMA: KindFormSchema = {
           help: 'Lowercase slug; immutable after creation',
         }),
         text('image', 'Image', { required: true, wide: true }),
-        selectField('backend', 'Backend', [
-          { value: '', label: 'Default' },
-          { value: 'local', label: 'Local' },
-          { value: 'docker', label: 'Docker' },
-          { value: 'kubernetes', label: 'Kubernetes' },
-        ], { emptyAsNull: true }),
+        selectField(
+          'backend',
+          'Backend',
+          [
+            { value: '', label: 'Default' },
+            { value: 'local', label: 'Local' },
+            { value: 'docker', label: 'Docker' },
+            { value: 'kubernetes', label: 'Kubernetes' },
+          ],
+          { emptyAsNull: true },
+        ),
         text('workdir', 'Working directory'),
         booleanField('network', 'Network enabled'),
         text('keep_alive_command', 'Keep-alive command'),
@@ -508,7 +523,11 @@ const PROMPT_SCHEMA: KindFormSchema = {
     },
     {
       title: 'Prompt',
-      fields: [textarea('body', 'Body', { rows: 14, monospace: true })],
+      fields: [
+        markdown('body', 'Body', {
+          help: 'Prompt template body; preview renders Markdown',
+        }),
+      ],
     },
   ],
 };

@@ -288,6 +288,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         )
         return response
 
+    def is_user_context_path(path: str) -> bool:
+        return path == "/api/approvals" or path.startswith("/api/approvals/")
+
     async def _proxy(request: Request, *, chat: bool) -> Response:
         session = current_session(request)
         if session is None:
@@ -300,7 +303,13 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             for key, value in request.headers.items()
             if key.lower() not in _DROP_REQUEST_HEADERS
         }
-        if chat:
+        # Two approval paths exist in Brass: the admin queue under
+        # /api/admin/approvals (used by Monitor with the account's admin token)
+        # and the end-user approval routes under /api/approvals used by chat
+        # clients. The latter authenticate with UserContext, so forward the BFF
+        # session as a trusted identity for those paths while keeping /v1/chat
+        # on the same chat-token flow.
+        if chat or is_user_context_path(request.url.path):
             if not resolved.chat_token:
                 return _error(503, "chat_not_configured", "chat backend token is not set")
             headers["authorization"] = f"Bearer {resolved.chat_token}"

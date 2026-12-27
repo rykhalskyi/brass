@@ -21,8 +21,7 @@ export class ConfigLayoutComponent implements OnInit {
   private readonly dependencies = inject(DependenciesService);
   private readonly notifications = inject(NotificationService);
 
-  readonly coreItems = REGISTRY_CATALOGUE.filter((item) => item.group === 'core');
-  readonly settingItems = REGISTRY_CATALOGUE.filter((item) => item.group === 'settings');
+  readonly navItems = REGISTRY_CATALOGUE;
   readonly reloading = signal(false);
   readonly reloadError = signal<string | null>(null);
 
