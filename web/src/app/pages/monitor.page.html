@@ -1,0 +1,516 @@
+<section class="monitor-page">
+  <header class="monitor-head">
+    <div>
+      <p class="page-kicker">Service</p>
+      <h1>Monitor</h1>
+      <p class="page-copy">
+        Run activity, pending approvals and control-plane health for this Brass instance.
+      </p>
+    </div>
+    <div class="head-status">
+      <span
+        class="status-lamp"
+        [class.is-ok]="statusTone() === 'ok'"
+        [class.is-warn]="statusTone() === 'warn'"
+        [class.is-bad]="statusTone() === 'bad'"
+      ></span>
+      <span>{{ statusLabel() }}</span>
+    </div>
+  </header>
+
+  <nav class="monitor-tabs" role="tablist" aria-label="Monitor sections">
+    <button
+      class="monitor-tab"
+      type="button"
+      role="tab"
+      [class.is-active]="activeTab() === 'runs'"
+      [attr.aria-selected]="activeTab() === 'runs'"
+      (click)="selectTab('runs')"
+    >
+      Runs
+      @if (activeRuns() > 0) {
+        <span class="tab-count mono">{{ activeRuns() }}</span>
+      }
+    </button>
+    <button
+      class="monitor-tab"
+      type="button"
+      role="tab"
+      [class.is-active]="activeTab() === 'approvals'"
+      [attr.aria-selected]="activeTab() === 'approvals'"
+      (click)="selectTab('approvals')"
+    >
+      Approvals
+      @if ((approvals()?.length ?? 0) > 0) {
+        <span class="tab-count mono">{{ approvals()?.length }}</span>
+      }
+    </button>
+    <button
+      class="monitor-tab"
+      type="button"
+      role="tab"
+      [class.is-active]="activeTab() === 'health'"
+      [attr.aria-selected]="activeTab() === 'health'"
+      (click)="selectTab('health')"
+    >
+      Health and audit
+    </button>
+  </nav>
+
+  @if (activeTab() === 'runs') {
+    <section class="panel monitor-panel">
+      <div class="panel-heading">
+        <div>
+          <h2 class="panel-title">Runs</h2>
+          <p class="panel-copy">
+            Process-local active and recent request records. Cancellation closes sandboxes and
+            approval links for the run.
+          </p>
+        </div>
+        <div class="toolbar">
+          <select
+            class="filter-select"
+            aria-label="Run status filter"
+            [value]="runStatusFilter()"
+            (change)="setRunStatusFilter($any($event.target).value)"
+          >
+            <option value="active">Active</option>
+            <option value="all">All recent</option>
+          </select>
+          <button class="btn" type="button" (click)="loadRuns()" [disabled]="runsLoading()">
+            <svg lucideRefreshCw [size]="14" [strokeWidth]="1.5" [class.spin]="runsLoading()"></svg>
+            <span>Refresh</span>
+          </button>
+          @if (canOperate()) {
+            <button
+              class="btn btn-danger"
+              type="button"
+              (click)="cancelAllRuns()"
+              [disabled]="cancelAllBusy() || activeRuns() === 0"
+            >
+              {{ cancelAllBusy() ? 'Cancelling…' : 'Cancel all active' }}
+            </button>
+          }
+        </div>
+      </div>
+
+      @if (runsError()) {
+        <div class="inline-error" role="alert">
+          <span>{{ runsError() }}</span>
+          <button class="btn btn-ghost" type="button" (click)="loadRuns()">Retry</button>
+        </div>
+      }
+
+      @if (runsLoading() && !runs()) {
+        <p class="state-text">Loading runs…</p>
+      } @else if ((runs()?.items?.length ?? 0) === 0) {
+        <p class="state-text">
+          {{ runStatusFilter() === 'active' ? 'No active runs.' : 'No recent runs recorded.' }}
+        </p>
+      } @else {
+        <div class="table-wrap">
+          <table class="monitor-table">
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Request</th>
+                <th>Route</th>
+                <th>Actor</th>
+                <th>Started</th>
+                <th>Updated</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (run of runs()?.items ?? []; track run.request_id) {
+                <tr [class.is-selected]="selectedRun()?.request_id === run.request_id">
+                  <td>
+                    <span class="status-badge" [attr.data-tone]="runTone(run)">
+                      <span class="status-dot"></span>
+                      {{ run.status }}
+                    </span>
+                  </td>
+                  <td>
+                    <button class="link-button mono" type="button" (click)="openRun(run)">
+                      {{ run.request_id }}
+                    </button>
+                  </td>
+                  <td class="mono route-cell">
+                    @if (run.workflow_id) {
+                      <span>workflow:{{ run.workflow_id }}</span>
+                    } @else if (run.agent_id) {
+                      <span>agent:{{ run.agent_id }}</span>
+                    } @else {
+                      <span>—</span>
+                    }
+                  </td>
+                  <td class="mono">{{ run.actor ?? '—' }}</td>
+                  <td class="mono">{{ formatDate(run.started_at) }}</td>
+                  <td class="mono">{{ formatDate(run.updated_at) }}</td>
+                  <td class="row-actions">
+                    @if (
+                      canOperate() &&
+                      (run.status === 'running' ||
+                        run.status === 'waiting_approval' ||
+                        run.status === 'cancelling')
+                    ) {
+                      <button
+                        class="btn btn-warn btn-sm"
+                        type="button"
+                        (click)="cancelRun(run.request_id)"
+                        [disabled]="cancelBusy() === run.request_id || run.cancel_requested"
+                      >
+                        {{
+                          cancelBusy() === run.request_id || run.cancel_requested
+                            ? 'Cancelling…'
+                            : 'Cancel'
+                        }}
+                      </button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+
+      @if (selectedRun(); as run) {
+        <section class="run-detail">
+          <header class="run-detail-head">
+            <div>
+              <p class="eyebrow">Run detail</p>
+              <h3 class="mono">{{ run.request_id }}</h3>
+            </div>
+            <button class="btn btn-ghost" type="button" (click)="closeRun()">Close</button>
+          </header>
+          @if (runDetailLoading()) {
+            <p class="state-text">Refreshing run detail…</p>
+          }
+          @if (runDetailError()) {
+            <p class="inline-error" role="alert">{{ runDetailError() }}</p>
+          }
+          <dl class="detail-grid">
+            <div>
+              <dt>Status</dt>
+              <dd>{{ run.status }}</dd>
+            </div>
+            <div>
+              <dt>Actor</dt>
+              <dd class="mono">{{ run.actor ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Agent</dt>
+              <dd class="mono">{{ run.agent_id ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Workflow</dt>
+              <dd class="mono">{{ run.workflow_id ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Conversation</dt>
+              <dd class="mono">{{ run.conversation_id ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Sandbox</dt>
+              <dd class="mono">{{ run.sandbox_id ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Approval</dt>
+              <dd class="mono">{{ run.approval_id ?? '—' }}</dd>
+            </div>
+            <div>
+              <dt>Cancel requested</dt>
+              <dd>{{ run.cancel_requested ? 'Yes' : 'No' }}</dd>
+            </div>
+            <div>
+              <dt>Started</dt>
+              <dd class="mono">{{ formatDate(run.started_at) }}</dd>
+            </div>
+            <div>
+              <dt>Updated</dt>
+              <dd class="mono">{{ formatDate(run.updated_at) }}</dd>
+            </div>
+          </dl>
+        </section>
+      }
+    </section>
+  }
+
+  @if (activeTab() === 'approvals') {
+    <section class="panel monitor-panel">
+      <div class="panel-heading">
+        <div>
+          <h2 class="panel-title">Approvals</h2>
+          <p class="panel-copy">
+            Pending and decided tool approvals. Decisions resume the waiting run through Brass's
+            approval flow.
+          </p>
+        </div>
+        <div class="toolbar">
+          <select
+            class="filter-select"
+            aria-label="Approval status filter"
+            [value]="approvalStatusFilter()"
+            (change)="setApprovalStatusFilter($any($event.target).value)"
+          >
+            <option value="pending">Pending</option>
+            <option value="all">All</option>
+          </select>
+          <select
+            class="filter-select"
+            aria-label="Approval scope filter"
+            [value]="approvalScope()"
+            (change)="setApprovalScope($any($event.target).value)"
+          >
+            <option value="all">All actors</option>
+            <option value="mine">Mine</option>
+          </select>
+          <button
+            class="btn"
+            type="button"
+            (click)="loadApprovals()"
+            [disabled]="approvalsLoading()"
+          >
+            <svg
+              lucideRefreshCw
+              [size]="14"
+              [strokeWidth]="1.5"
+              [class.spin]="approvalsLoading()"
+            ></svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      @if (!canDecide()) {
+        <p class="note-banner">
+          Approvals are read-only for the {{ signedInRole() }} role. Only an admin account can
+          decide.
+        </p>
+      }
+
+      @if (approvalsError()) {
+        <div class="inline-error" role="alert">
+          <span>{{ approvalsError() }}</span>
+          <button class="btn btn-ghost" type="button" (click)="loadApprovals()">Retry</button>
+        </div>
+      }
+
+      @if (approvalsLoading() && !approvals()) {
+        <p class="state-text">Loading approvals…</p>
+      } @else if ((approvals()?.length ?? 0) === 0) {
+        <p class="state-text">
+          {{
+            approvalStatusFilter() === 'pending'
+              ? 'No pending approvals.'
+              : 'No approvals recorded.'
+          }}
+        </p>
+      } @else {
+        <div class="approval-list">
+          @for (approval of approvals() ?? []; track approval.id) {
+            <article class="approval-card">
+              <div class="approval-main">
+                <div class="approval-top">
+                  <span class="status-badge" [attr.data-tone]="approvalTone(approval)">
+                    <span class="status-dot"></span>
+                    {{ approval.status }}
+                  </span>
+                  <span class="mono approval-id">{{ approval.id }}</span>
+                  @if (approval.resume_status) {
+                    <span class="badge">resume: {{ approval.resume_status }}</span>
+                  }
+                </div>
+                <h3 class="approval-tool">
+                  {{ approval.server ?? 'unknown server' }}:{{ approval.tool ?? 'unknown tool' }}
+                </h3>
+                @if (approval.preview) {
+                  <pre class="approval-preview mono">{{ approval.preview }}</pre>
+                }
+                <dl class="detail-grid compact">
+                  <div>
+                    <dt>Actor</dt>
+                    <dd class="mono">{{ approval.actor ?? '—' }}</dd>
+                  </div>
+                  <div>
+                    <dt>Agent</dt>
+                    <dd class="mono">{{ approval.agent_id ?? '—' }}</dd>
+                  </div>
+                  <div>
+                    <dt>Workflow</dt>
+                    <dd class="mono">{{ approval.workflow_id ?? '—' }}</dd>
+                  </div>
+                  <div>
+                    <dt>Request</dt>
+                    <dd class="mono">{{ approval.request_id ?? '—' }}</dd>
+                  </div>
+                  <div>
+                    <dt>Created</dt>
+                    <dd class="mono">{{ formatDate(approval.created_at) }}</dd>
+                  </div>
+                  <div>
+                    <dt>Expires</dt>
+                    <dd class="mono">{{ formatDate(approval.expires_at) }}</dd>
+                  </div>
+                  @if (approval.decided_by) {
+                    <div>
+                      <dt>Decided by</dt>
+                      <dd class="mono">{{ approval.decided_by }}</dd>
+                    </div>
+                    <div>
+                      <dt>Decided at</dt>
+                      <dd class="mono">{{ formatDate(approval.decided_at) }}</dd>
+                    </div>
+                  }
+                  @if (approval.reason) {
+                    <div class="detail-wide">
+                      <dt>Reason</dt>
+                      <dd>{{ approval.reason }}</dd>
+                    </div>
+                  }
+                </dl>
+              </div>
+              @if (approval.status === 'pending' && canDecide()) {
+                <div class="approval-actions">
+                  <input
+                    class="reason-input"
+                    type="text"
+                    placeholder="Optional decision reason"
+                    [value]="reasonFor(approval.id)"
+                    (input)="updateApprovalReason(approval.id, $event)"
+                  />
+                  <div class="approval-buttons">
+                    <button
+                      class="btn btn-primary btn-sm"
+                      type="button"
+                      (click)="decideApproval(approval, 'approve')"
+                      [disabled]="decisionBusy() === approval.id"
+                    >
+                      {{ decisionBusy() === approval.id ? 'Saving…' : 'Approve' }}
+                    </button>
+                    <button
+                      class="btn btn-danger btn-sm"
+                      type="button"
+                      (click)="decideApproval(approval, 'deny')"
+                      [disabled]="decisionBusy() === approval.id"
+                    >
+                      Deny
+                    </button>
+                  </div>
+                </div>
+              }
+            </article>
+          }
+        </div>
+      }
+    </section>
+  }
+
+  @if (activeTab() === 'health') {
+    <div class="health-grid">
+      <section class="panel monitor-panel">
+        <div class="panel-heading">
+          <h2 class="panel-title">Service health</h2>
+          <div class="toolbar">
+            <span
+              class="status-lamp"
+              [class.is-ok]="statusTone() === 'ok'"
+              [class.is-warn]="statusTone() === 'warn'"
+              [class.is-bad]="statusTone() === 'bad'"
+            ></span>
+            <button
+              class="btn btn-sm"
+              type="button"
+              (click)="refreshHealth()"
+              [disabled]="healthLoading()"
+            >
+              <svg
+                lucideRefreshCw
+                [size]="14"
+                [strokeWidth]="1.5"
+                [class.spin]="healthLoading()"
+              ></svg>
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+        @if (workspaceError()) {
+          <p class="inline-error" role="alert">{{ workspaceError() }}</p>
+        }
+        <dl class="detail-grid">
+          <div>
+            <dt>Status</dt>
+            <dd>{{ statusLabel() }}</dd>
+          </div>
+          <div>
+            <dt>Version</dt>
+            <dd class="mono">{{ version() }}</dd>
+          </div>
+          <div>
+            <dt>Registry backend</dt>
+            <dd class="mono">{{ backend() }}</dd>
+          </div>
+          <div>
+            <dt>Registry loaded</dt>
+            <dd>{{ registryLoaded() }}</dd>
+          </div>
+          @if (lastReloadError()) {
+            <div class="detail-wide">
+              <dt>Last reload error</dt>
+              <dd class="mono error-text">{{ lastReloadError() }}</dd>
+            </div>
+          }
+        </dl>
+      </section>
+
+      <section class="panel monitor-panel">
+        <div class="panel-heading">
+          <h2 class="panel-title">Signed in</h2>
+          <span class="panel-meta">{{ signedInRole() }}</span>
+        </div>
+        <dl class="detail-grid">
+          <div>
+            <dt>Account</dt>
+            <dd>{{ me()?.id ?? '—' }}</dd>
+          </div>
+          <div>
+            <dt>Actor</dt>
+            <dd class="mono">{{ me()?.actor ?? '—' }}</dd>
+          </div>
+          <div>
+            <dt>Role</dt>
+            <dd>{{ signedInRole() }}</dd>
+          </div>
+          <div>
+            <dt>Active runs</dt>
+            <dd class="mono">{{ activeRuns() }}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="panel monitor-panel next-panel">
+        <div class="panel-heading">
+          <h2 class="panel-title">Audit and ops feed</h2>
+          <span class="panel-meta">pending API</span>
+        </div>
+        <p class="panel-copy">
+          Brass currently emits structured audit records to its logger; it does not yet expose an
+          admin audit-read endpoint. Once that endpoint exists, recent admin/security/tool events
+          will stream here.
+        </p>
+      </section>
+
+      <section class="panel monitor-panel next-panel">
+        <div class="panel-heading">
+          <h2 class="panel-title">Langfuse traces</h2>
+          <span class="panel-meta">pending API</span>
+        </div>
+        <p class="panel-copy">
+          Run records do not yet include Langfuse trace IDs or a base URL. Once runs carry trace
+          metadata, deep links to the trace tree will appear from run rows and approval cards.
+        </p>
+      </section>
+    </div>
+  }
+</section>

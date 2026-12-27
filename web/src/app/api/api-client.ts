@@ -18,6 +18,35 @@ export type RegistryHistoryItem = components['schemas']['RegistryHistoryItemView
 export type RegistryValidate = components['schemas']['RegistryValidateResponse'];
 export type ReloadResponse = components['schemas']['ReloadResponse'];
 export type DeletedResponse = components['schemas']['DeletedResponse'];
+export type RunRecordView = components['schemas']['RunRecordResponse'];
+export type RunList = components['schemas']['RunListResponse'];
+export type CancelRunResponse = components['schemas']['CancelResponse'];
+
+export interface ApprovalView {
+  id: string;
+  status: string;
+  request_id: string | null;
+  conversation_id: string | null;
+  actor: string | null;
+  agent_id: string | null;
+  workflow_id: string | null;
+  node_id: string | null;
+  call_id: string | null;
+  sandbox_id: string | null;
+  server: string | null;
+  tool: string | null;
+  preview: string | null;
+  created_at: string;
+  expires_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  reason: string | null;
+  resume_status: string | null;
+}
+
+export interface ApprovalList {
+  approvals: ApprovalView[];
+}
 
 export class ApiError extends Error {
   constructor(
@@ -121,6 +150,50 @@ export class ApiClient {
 
   reloadRegistry(): Promise<ReloadResponse> {
     return this.request<ReloadResponse>('POST', '/api/registry/reload');
+  }
+
+  listRuns(status: 'active' | 'all' | string = 'active'): Promise<RunList> {
+    const query = new URLSearchParams({ status });
+    return this.request<RunList>('GET', `/api/runs?${query.toString()}`);
+  }
+
+  getRun(requestId: string): Promise<RunRecordView> {
+    return this.request<RunRecordView>('GET', `/api/runs/${encodeURIComponent(requestId)}`);
+  }
+
+  cancelRun(requestId: string): Promise<CancelRunResponse> {
+    return this.request<CancelRunResponse>(
+      'POST',
+      `/api/runs/${encodeURIComponent(requestId)}/cancel`,
+    );
+  }
+
+  cancelAllRuns(): Promise<CancelRunResponse> {
+    return this.request<CancelRunResponse>('POST', '/api/runs/cancel-all');
+  }
+
+  listApprovals(
+    status: 'pending' | 'all' | string = 'pending',
+    scope: 'mine' | 'all' = 'all',
+  ): Promise<ApprovalList> {
+    const query = new URLSearchParams({ status, scope });
+    return this.request<ApprovalList>('GET', `/api/approvals?${query.toString()}`);
+  }
+
+  decideApproval(
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    reason?: string | null,
+  ): Promise<unknown> {
+    const body: Record<string, unknown> = { decision };
+    if (reason && reason.trim()) {
+      body['reason'] = reason.trim();
+    }
+    return this.request<unknown>(
+      'POST',
+      `/api/approvals/${encodeURIComponent(approvalId)}/decision`,
+      body,
+    );
   }
 
   async request<T>(

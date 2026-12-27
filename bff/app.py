@@ -288,6 +288,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         )
         return response
 
+    def is_user_context_path(path: str) -> bool:
+        return path == "/api/approvals" or path.startswith("/api/approvals/")
+
     async def _proxy(request: Request, *, chat: bool) -> Response:
         session = current_session(request)
         if session is None:
@@ -300,7 +303,10 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             for key, value in request.headers.items()
             if key.lower() not in _DROP_REQUEST_HEADERS
         }
-        if chat:
+        # Approvals use Brass end-user auth (UserContext), not admin bearer tokens.
+        # Forward the BFF session as a trusted identity so the approval queue sees
+        # the signed-in local account and its role.
+        if chat or is_user_context_path(request.url.path):
             if not resolved.chat_token:
                 return _error(503, "chat_not_configured", "chat backend token is not set")
             headers["authorization"] = f"Bearer {resolved.chat_token}"
