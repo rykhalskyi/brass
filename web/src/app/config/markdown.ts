@@ -24,7 +24,9 @@ export function renderMarkdown(source: string): string {
       listItems = [];
     }
     if (orderedItems.length > 0) {
-      html.push(`<ol>${orderedItems.map((item) => `<li>${inlineMarkdown(item)}</li>`).join('')}</ol>`);
+      html.push(
+        `<ol>${orderedItems.map((item) => `<li>${inlineMarkdown(item)}</li>`).join('')}</ol>`,
+      );
       orderedItems = [];
     }
   };
@@ -83,7 +85,9 @@ export function renderMarkdown(source: string): string {
     if (unordered) {
       flushParagraph();
       flushQuote();
-      orderedItems = [];
+      if (orderedItems.length > 0) {
+        flushLists();
+      }
       listItems.push(unordered[1]);
       continue;
     }
@@ -91,7 +95,9 @@ export function renderMarkdown(source: string): string {
     if (ordered) {
       flushParagraph();
       flushQuote();
-      listItems = [];
+      if (listItems.length > 0) {
+        flushLists();
+      }
       orderedItems.push(ordered[1]);
       continue;
     }
@@ -109,20 +115,42 @@ export function renderMarkdown(source: string): string {
 }
 
 function inlineMarkdown(text: string): string {
-  let value = text;
-  value = value.replace(/`([^`]+)`/g, '<code>$1</code>');
-  value = value.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  value = value.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-  value = value.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
-  value = value.replace(/(^|[^_])_([^_]+)_/g, '$1<em>$2</em>');
-  value = value.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  const tokens: string[] = [];
+  const stash = (html: string): string => {
+    const token = `\uE000${tokens.length}\uE001`;
+    tokens.push(html);
+    return token;
+  };
+
+  let value = text.replace(/`([^`]+)`/g, (_match, code: string) => stash(`<code>${code}</code>`));
   value = value.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match, label: string, url: string) => {
     const decoded = url.replace(/&amp;/g, '&');
     if (!/^(https?:\/\/|\/|#|mailto:)/i.test(decoded)) {
       return label;
     }
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    return stash(
+      `<a href="${url}" target="_blank" rel="noopener noreferrer">${applyEmphasis(label)}</a>`,
+    );
   });
+  value = applyEmphasis(value);
+
+  for (let pass = 0; pass <= tokens.length; pass += 1) {
+    const next = value.replace(/\uE000(\d+)\uE001/g, (_match, index: string) => {
+      return tokens[Number(index)] ?? '';
+    });
+    if (next === value) break;
+    value = next;
+  }
+  return value;
+}
+
+function applyEmphasis(text: string): string {
+  let value = text;
+  value = value.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  value = value.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  value = value.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
+  value = value.replace(/(^|[^_])_([^_]+)_/g, '$1<em>$2</em>');
+  value = value.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   return value;
 }
 

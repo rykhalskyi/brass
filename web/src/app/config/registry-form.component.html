@@ -22,11 +22,7 @@
   }
 </div>
 
-<ng-template
-  #fieldTemplate
-  let-field="field"
-  let-control="control"
->
+<ng-template #fieldTemplate let-field="field" let-control="control">
   @if (field.type === 'object-list') {
     <div class="field field-wide object-list-field">
       <div class="field-head">
@@ -40,7 +36,9 @@
         @for (item of asArray(control).controls; track item; let index = $index) {
           <div class="object-item">
             <div class="object-item-head">
-              <span class="object-item-title mono">{{ itemTitle(field, asGroup(item), index) }}</span>
+              <span class="object-item-title mono">{{
+                itemTitle(field, asGroup(item), index)
+              }}</span>
               <button
                 class="icon-button"
                 type="button"

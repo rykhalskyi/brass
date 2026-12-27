@@ -63,9 +63,7 @@ export class DependenciesService {
         return;
       }
       if (
-        !referrers.some(
-          (candidate) => candidate.kind === sourceKind && candidate.id === record.id,
-        )
+        !referrers.some((candidate) => candidate.kind === sourceKind && candidate.id === record.id)
       ) {
         referrers.push({
           kind: sourceKind,

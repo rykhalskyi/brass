@@ -50,27 +50,15 @@ export interface KindFormSchema {
 
 const OPTIONAL_TEXT_HELP = 'Leave empty to omit';
 
-function text(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function text(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'text', ...options };
 }
 
-function textarea(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function textarea(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'textarea', rows: 4, wide: true, ...options };
 }
 
-function markdown(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function markdown(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return {
     key,
     label,
@@ -85,19 +73,11 @@ function markdown(
 
 const SKILL_BODY_MAX_CHARS = 4000;
 
-function numberField(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function numberField(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'number', ...options };
 }
 
-function booleanField(
-  key: string,
-  label: string,
-  options: Partial<FieldDef> = {},
-): FieldDef {
+function booleanField(key: string, label: string, options: Partial<FieldDef> = {}): FieldDef {
   return { key, label, type: 'boolean', ...options };
 }
 
@@ -261,10 +241,7 @@ const WORKFLOW_SCHEMA: KindFormSchema = {
   sections: [
     {
       title: 'Basics',
-      fields: [
-        ...identityFields(),
-        booleanField('enabled', 'Enabled'),
-      ],
+      fields: [...identityFields(), booleanField('enabled', 'Enabled')],
     },
     {
       title: 'Activation and model',
@@ -488,12 +465,17 @@ const SANDBOX_PROFILE_SCHEMA: KindFormSchema = {
           help: 'Lowercase slug; immutable after creation',
         }),
         text('image', 'Image', { required: true, wide: true }),
-        selectField('backend', 'Backend', [
-          { value: '', label: 'Default' },
-          { value: 'local', label: 'Local' },
-          { value: 'docker', label: 'Docker' },
-          { value: 'kubernetes', label: 'Kubernetes' },
-        ], { emptyAsNull: true }),
+        selectField(
+          'backend',
+          'Backend',
+          [
+            { value: '', label: 'Default' },
+            { value: 'local', label: 'Local' },
+            { value: 'docker', label: 'Docker' },
+            { value: 'kubernetes', label: 'Kubernetes' },
+          ],
+          { emptyAsNull: true },
+        ),
         text('workdir', 'Working directory'),
         booleanField('network', 'Network enabled'),
         text('keep_alive_command', 'Keep-alive command'),

@@ -58,7 +58,8 @@ export function layoutWorkflowGraph(payload: Record<string, unknown>): DagLayout
   const parsedNodes = rawNodes
     .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object')
     .map((entry, index) => {
-      const id = typeof entry['id'] === 'string' && entry['id'].trim() ? entry['id'] : `node_${index + 1}`;
+      const id =
+        typeof entry['id'] === 'string' && entry['id'].trim() ? entry['id'] : `node_${index + 1}`;
       const kind = typeof entry['kind'] === 'string' && entry['kind'] ? entry['kind'] : 'agent';
       const detail = describeNode(entry, kind);
       return { id, kind, detail };
@@ -90,33 +91,46 @@ export function layoutWorkflowGraph(payload: Record<string, unknown>): DagLayout
     })),
   ];
 
-  const incoming = new Map<string, string[]>();
-  for (const node of allNodes) incoming.set(node.id, []);
+  const outgoing = new Map<string, string[]>();
+  const indegree = new Map<string, number>();
+  for (const node of allNodes) {
+    outgoing.set(node.id, []);
+    indegree.set(node.id, 0);
+  }
   for (const edge of edges) {
-    if (incoming.has(edge.to)) incoming.get(edge.to)!.push(edge.from);
+    if (!outgoing.has(edge.from) || !outgoing.has(edge.to)) continue;
+    outgoing.get(edge.from)!.push(edge.to);
+    indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1);
   }
 
   const levels = new Map<string, number>();
+  const queue: string[] = [];
   for (const node of allNodes) {
-    if ((incoming.get(node.id) ?? []).length === 0) {
+    if ((indegree.get(node.id) ?? 0) === 0) {
       levels.set(node.id, 0);
+      queue.push(node.id);
     }
   }
-  const maxPasses = allNodes.length + edges.length + 1;
-  for (let pass = 0; pass < maxPasses; pass += 1) {
-    let changed = false;
-    for (const edge of edges) {
-      if (!levels.has(edge.from)) continue;
-      const candidate = (levels.get(edge.from) ?? 0) + 1;
-      if (!levels.has(edge.to) || (levels.get(edge.to) ?? 0) < candidate) {
-        levels.set(edge.to, candidate);
-        changed = true;
+  for (let index = 0; index < queue.length; index += 1) {
+    const current = queue[index];
+    const nextLevel = (levels.get(current) ?? 0) + 1;
+    for (const target of outgoing.get(current) ?? []) {
+      if (!levels.has(target) || (levels.get(target) ?? 0) < nextLevel) {
+        levels.set(target, nextLevel);
+      }
+      const remaining = (indegree.get(target) ?? 1) - 1;
+      indegree.set(target, remaining);
+      if (remaining === 0) {
+        queue.push(target);
       }
     }
-    if (!changed) break;
   }
+  const processedMaxLevel = Math.max(0, ...levels.values());
+  // Cyclic or unreachable nodes collapse into one trailing column so layout width stays bounded.
   for (const node of allNodes) {
-    if (!levels.has(node.id)) levels.set(node.id, 0);
+    if (!levels.has(node.id)) {
+      levels.set(node.id, processedMaxLevel + 1);
+    }
   }
 
   const byLevel = new Map<number, typeof allNodes>();
@@ -136,7 +150,9 @@ export function layoutWorkflowGraph(payload: Record<string, unknown>): DagLayout
 
   for (const level of sortedLevels) {
     const bucket = byLevel.get(level) ?? [];
-    const levelWidth = bucket.some((node) => node.virtual) ? Math.max(NODE_WIDTH, END_WIDTH) : NODE_WIDTH;
+    const levelWidth = bucket.some((node) => node.virtual)
+      ? Math.max(NODE_WIDTH, END_WIDTH)
+      : NODE_WIDTH;
     const x = PAD + level * (NODE_WIDTH + H_GAP);
     const bucketHeight = bucket.length * NODE_HEIGHT + Math.max(0, bucket.length - 1) * V_GAP;
     const startY = PAD + Math.max(0, (contentHeight - bucketHeight) / 2);
@@ -196,7 +212,8 @@ function describeNode(entry: Record<string, unknown>, kind: string): string {
   }
   if (typeof entry['ref'] === 'string' && entry['ref'].trim()) return entry['ref'].trim();
   if (typeof entry['reason'] === 'string' && entry['reason'].trim()) return entry['reason'].trim();
-  if (typeof entry['command'] === 'string' && entry['command'].trim()) return entry['command'].trim();
+  if (typeof entry['command'] === 'string' && entry['command'].trim())
+    return entry['command'].trim();
   if (typeof entry['default'] === 'string' && entry['default'].trim()) {
     return `default: ${entry['default'].trim()}`;
   }
@@ -320,7 +337,9 @@ function describeNode(entry: Record<string, unknown>, kind: string): string {
     <section class="dag-panel">
       <header class="dag-head">
         <h2 class="dag-title">Workflow graph</h2>
-        <span class="dag-meta">{{ layout().nodes.length }} node(s) · {{ layout().edges.length }} edge(s)</span>
+        <span class="dag-meta"
+          >{{ layout().nodes.length }} node(s) · {{ layout().edges.length }} edge(s)</span
+        >
       </header>
       @if (layout().nodes.length === 0) {
         <p class="empty">Add nodes and edges to preview the workflow graph.</p>
@@ -350,7 +369,12 @@ function describeNode(entry: Record<string, unknown>, kind: string): string {
             @for (edge of layout().edges; track $index) {
               <path class="edge" [attr.d]="edge.path" marker-end="url(#workflow-dag-arrow)"></path>
               @if (edge.when) {
-                <text class="edge-label" [attr.x]="edge.labelX" [attr.y]="edge.labelY" text-anchor="middle">
+                <text
+                  class="edge-label"
+                  [attr.x]="edge.labelX"
+                  [attr.y]="edge.labelY"
+                  text-anchor="middle"
+                >
                   {{ truncate(edge.when, 28) }}
                 </text>
               }

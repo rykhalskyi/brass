@@ -194,3 +194,8 @@ a.used-by-link:hover {
     gap: 4px;
   }
 }
+
+.version-restore-note {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}

@@ -62,23 +62,15 @@ export class ApiClient {
         return record;
       });
     }
-    return this.request<RegistryRecord>(
-      'GET',
-      `${item.path}/${encodeURIComponent(recordId)}`,
-    );
+    return this.request<RegistryRecord>('GET', `${item.path}/${encodeURIComponent(recordId)}`);
   }
 
   getRegistryHistory(path: string): Promise<RegistryHistory> {
     return this.request<RegistryHistory>('GET', path);
   }
 
-  getRecordHistory(
-    item: RegistryCatalogueItem,
-    recordId: string,
-  ): Promise<RegistryHistory> {
-    return this.getRegistryHistory(
-      `${item.path}/${encodeURIComponent(recordId)}/history`,
-    );
+  getRecordHistory(item: RegistryCatalogueItem, recordId: string): Promise<RegistryHistory> {
+    return this.getRegistryHistory(`${item.path}/${encodeURIComponent(recordId)}/history`);
   }
 
   createRecord(
@@ -93,9 +85,7 @@ export class ApiClient {
     recordId: string,
     payload: Record<string, unknown>,
   ): Promise<RegistryRecord> {
-    const path = item.fixed
-      ? item.writePath
-      : `${item.writePath}/${encodeURIComponent(recordId)}`;
+    const path = item.fixed ? item.writePath : `${item.writePath}/${encodeURIComponent(recordId)}`;
     return this.request<RegistryRecord>('PUT', path, payload);
   }
 

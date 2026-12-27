@@ -15,10 +15,7 @@ import { AgentOverviewComponent } from '../config/agent-overview.component';
 import { CodeEditorComponent } from '../config/code-editor.component';
 import { DependenciesService, Referrer } from '../config/dependencies.service';
 import { stableStringify } from '../config/form-paths';
-import {
-  findCatalogueItem,
-  findCatalogueItemByKind,
-} from '../config/registry-catalogue';
+import { findCatalogueItem, findCatalogueItemByKind } from '../config/registry-catalogue';
 import { RegistryFormComponent } from '../config/registry-form.component';
 import { getKindFormSchema } from '../config/registry-forms';
 import {
@@ -122,9 +119,7 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
 
   readonly role = computed(() => this.workspace.me()?.role ?? '');
   readonly canWrite = computed(() => this.role() === 'admin');
-  readonly canToggle = computed(
-    () => this.role() === 'admin' || this.role() === 'operator',
-  );
+  readonly canToggle = computed(() => this.role() === 'admin' || this.role() === 'operator');
 
   readonly dirty = computed(
     () => stableStringify(this.payload()) !== stableStringify(this.baseline()),
@@ -201,10 +196,6 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         this.applyPayloadState(recordToPayload(item, record));
       }
       if (token !== this.loadToken) return;
-      if (!this.isNew()) {
-        void this.loadHistory();
-        void this.loadReferrers();
-      }
       if (item.kind === 'agent') {
         void this.loadAgentRecords();
       }
@@ -244,10 +235,16 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
 
   showVersions(): void {
     this.activeTab.set('versions');
+    if (!this.history() && !this.historyLoading()) {
+      void this.loadHistory();
+    }
   }
 
   showUsedBy(): void {
     this.activeTab.set('used-by');
+    if (!this.referrers() && !this.referrersLoading()) {
+      void this.loadReferrers();
+    }
   }
 
   reloadHistory(): void {
@@ -270,6 +267,10 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
 
   askRestore(version: RegistryHistoryItem): void {
     if (!this.canWrite() || version.deleted) return;
+    if (this.dirty()) {
+      this.saveError.set('Save or discard your unsaved changes before restoring a version.');
+      return;
+    }
     this.restoreTarget.set(version);
   }
 
@@ -283,6 +284,11 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
     const item = this.item();
     const target = this.restoreTarget();
     if (!item || !target || !this.canWrite() || this.restoreBusy()) return;
+    if (this.dirty()) {
+      this.restoreTarget.set(null);
+      this.saveError.set('Save or discard your unsaved changes before restoring a version.');
+      return;
+    }
     this.restoreBusy.set(true);
     this.saveError.set(null);
     this.banner.set(null);
@@ -305,8 +311,7 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         'ok',
       );
       await this.workspace.refresh();
-      await this.loadHistory();
-      await this.loadReferrers();
+      this.refreshAuxiliaryForActiveTab();
       if (item.kind === 'agent') {
         void this.loadAgentRecords();
       }
@@ -352,7 +357,10 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
     const item = this.item();
     if (!item || this.validating()) return;
     if (this.yamlError() || this.formInvalid()) {
-      this.validationResult.set({ valid: false, message: 'Fix the candidate errors before validating' });
+      this.validationResult.set({
+        valid: false,
+        message: 'Fix the candidate errors before validating',
+      });
       return;
     }
     this.validating.set(true);
@@ -413,8 +421,7 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         });
         await this.workspace.refresh();
         this.notifications.notify(`Saved ${item.singular} ${updated.id}`, 'ok');
-        await this.loadHistory();
-        await this.loadReferrers();
+        this.refreshAuxiliaryForActiveTab();
         if (item.kind === 'agent') {
           void this.loadAgentRecords();
         }
@@ -531,8 +538,7 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         `${enabled ? 'Enabled' : 'Disabled'} ${item.singular} ${record.id}`,
         'ok',
       );
-      await this.loadHistory();
-      await this.loadReferrers();
+      this.refreshAuxiliaryForActiveTab();
       if (item.kind === 'agent') {
         void this.loadAgentRecords();
       }
@@ -558,6 +564,24 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
     this.deleteReferrers.set([]);
   }
 
+  private refreshAuxiliaryForActiveTab(): void {
+    this.historyToken += 1;
+    this.referrersToken += 1;
+    this.history.set(null);
+    this.historyLoading.set(false);
+    this.historyError.set(null);
+    this.selectedVersion.set(null);
+    this.referrers.set(null);
+    this.referrersLoading.set(false);
+    this.referrersError.set(null);
+    if (!this.supportsRelations()) return;
+    if (this.activeTab() === 'versions') {
+      void this.loadHistory();
+    } else if (this.activeTab() === 'used-by') {
+      void this.loadReferrers();
+    }
+  }
+
   private async loadHistory(): Promise<void> {
     const item = this.item();
     if (!item || item.fixed || this.isNew()) {
@@ -572,7 +596,10 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
       const result = await this.api.getRecordHistory(item, recordId);
       if (token !== this.historyToken) return;
       this.history.set(result.items);
-      if (!this.selectedVersion()) {
+      const selected = this.selectedVersion();
+      const selectionStillExists =
+        selected !== null && result.items.some((version) => version.version === selected.version);
+      if (!selectionStillExists) {
         const latest = [...result.items].sort((left, right) => right.version - left.version)[0];
         this.selectedVersion.set(latest ?? null);
       }

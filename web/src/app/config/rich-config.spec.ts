@@ -41,6 +41,18 @@ describe('Markdown preview', () => {
     expect(html).not.toContain('<script>');
     expect(html).toContain('&lt;script&gt;');
   });
+
+  it('flushes list items when switching between unordered and ordered lists', () => {
+    expect(renderMarkdown('- one\n1. two')).toBe('<ul><li>one</li></ul>\n<ol><li>two</li></ol>');
+    expect(renderMarkdown('1. one\n- two')).toBe('<ol><li>one</li></ol>\n<ul><li>two</li></ul>');
+  });
+
+  it('does not apply emphasis inside code spans or link URLs', () => {
+    expect(renderMarkdown('`a_b_c`')).toBe('<p><code>a_b_c</code></p>');
+    const html = renderMarkdown('[docs](https://example.com/a_b_c?x=1)');
+    expect(html).toContain('href="https://example.com/a_b_c?x=1"');
+    expect(html).not.toContain('<em>');
+  });
 });
 
 describe('Workflow DAG layout', () => {
@@ -57,12 +69,7 @@ describe('Workflow DAG layout', () => {
         { from: 'summarize', to: 'END' },
       ],
     });
-    expect(layout.nodes.map((node) => node.id)).toEqual([
-      'analyze',
-      'approve',
-      'summarize',
-      'END',
-    ]);
+    expect(layout.nodes.map((node) => node.id)).toEqual(['analyze', 'approve', 'summarize', 'END']);
     expect(layout.nodes.find((node) => node.id === 'analyze')?.level).toBe(0);
     expect(layout.nodes.find((node) => node.id === 'approve')?.level).toBe(1);
     expect(layout.nodes.find((node) => node.id === 'summarize')?.level).toBe(2);
@@ -78,6 +85,24 @@ describe('Workflow DAG layout', () => {
     });
     expect(layout.nodes).toHaveLength(2);
     expect(layout.edges).toHaveLength(1);
+  });
+
+  it('keeps cyclic workflows within a bounded layout', () => {
+    const layout = layoutWorkflowGraph({
+      nodes: [
+        { id: 'a', kind: 'agent', ref: 'a' },
+        { id: 'b', kind: 'agent', ref: 'b' },
+        { id: 'c', kind: 'agent', ref: 'c' },
+      ],
+      edges: [
+        { from: 'a', to: 'b' },
+        { from: 'b', to: 'a' },
+        { from: 'c', to: 'a' },
+      ],
+    });
+    const maxLevel = Math.max(...layout.nodes.map((node) => node.level));
+    expect(maxLevel).toBeLessThanOrEqual(2);
+    expect(layout.width).toBeLessThan(900);
   });
 });
 

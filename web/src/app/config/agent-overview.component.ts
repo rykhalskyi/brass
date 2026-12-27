@@ -38,9 +38,7 @@ export function buildAgentOverview(
   const chips: ResourceChip[] = [];
 
   const promptName =
-    typeof prompt['name'] === 'string' && prompt['name'].trim()
-      ? prompt['name'].trim()
-      : agentId;
+    typeof prompt['name'] === 'string' && prompt['name'].trim() ? prompt['name'].trim() : agentId;
   if (promptName) {
     const provider = typeof prompt['provider'] === 'string' ? prompt['provider'] : 'local';
     const promptRecord = findRecord(records, 'prompt', promptName);
@@ -53,7 +51,8 @@ export function buildAgentOverview(
   }
 
   const modelChips: ResourceChip[] = [];
-  const modelName = typeof model['name'] === 'string' && model['name'].trim() ? model['name'].trim() : '';
+  const modelName =
+    typeof model['name'] === 'string' && model['name'].trim() ? model['name'].trim() : '';
   if (modelName) {
     const modelRecord = findRecord(records, 'model_alias', modelName);
     const provider = typeof model['provider'] === 'string' ? model['provider'] : 'litellm';

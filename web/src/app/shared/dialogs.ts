@@ -38,7 +38,9 @@ import { KIND_LABELS } from '../config/registry-catalogue';
               @for (referrer of referrers; track referrer.kind + ':' + referrer.id) {
                 <li>
                   <span class="mono">{{ kindLabelFor(referrer) }}:{{ referrer.id }}</span>
-                  <span class="reference-state">{{ referrer.enabled ? 'enabled' : 'disabled' }}</span>
+                  <span class="reference-state">{{
+                    referrer.enabled ? 'enabled' : 'disabled'
+                  }}</span>
                 </li>
               }
             </ul>
@@ -120,7 +122,12 @@ export class ConfirmDeleteDialogComponent {
           <button class="btn btn-ghost" type="button" (click)="cancelled.emit()" [disabled]="busy">
             Cancel
           </button>
-          <button class="btn btn-primary" type="button" (click)="confirmed.emit()" [disabled]="busy">
+          <button
+            class="btn btn-primary"
+            type="button"
+            (click)="confirmed.emit()"
+            [disabled]="busy"
+          >
             {{ busy ? 'Restoring…' : 'Restore version ' + version }}
           </button>
         </footer>
@@ -161,16 +168,20 @@ export class ConfirmRestoreDialogComponent {
 
         @if (referrers.length > 0) {
           <div class="reference-warning" role="alert">
-            <p class="warning-title">Referenced by {{ referrers.length }} record{{ referrers.length === 1 ? '' : 's' }}</p>
+            <p class="warning-title">
+              Referenced by {{ referrers.length }} record{{ referrers.length === 1 ? '' : 's' }}
+            </p>
             <p class="warning-copy">
-              Disabling a referenced item can break enabled agents or workflows. The API will
-              reject the change while an enabled referrer depends on it.
+              Disabling a referenced item can break enabled agents or workflows. The API will reject
+              the change while an enabled referrer depends on it.
             </p>
             <ul class="reference-list">
               @for (referrer of referrers; track referrer.kind + ':' + referrer.id) {
                 <li>
                   <span class="mono">{{ kindLabelFor(referrer) }}:{{ referrer.id }}</span>
-                  <span class="reference-state">{{ referrer.enabled ? 'enabled' : 'disabled' }}</span>
+                  <span class="reference-state">{{
+                    referrer.enabled ? 'enabled' : 'disabled'
+                  }}</span>
                 </li>
               }
             </ul>

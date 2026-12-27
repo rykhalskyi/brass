@@ -141,10 +141,7 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
     return null;
   }
 
-  private buildGroup(
-    fields: FieldDef[],
-    data: Record<string, unknown>,
-  ): FormGroup {
+  private buildGroup(fields: FieldDef[], data: Record<string, unknown>): FormGroup {
     const group = new FormGroup({});
     for (const field of fields) {
       if (field.type === 'object-list') {
@@ -203,11 +200,7 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
     this.applying = true;
     const payload = structuredClone(this.schema.defaults ?? {});
     let valid = true;
-    const applyFields = (
-      target: Record<string, unknown>,
-      fields: FieldDef[],
-      group: FormGroup,
-    ) => {
+    const applyFields = (target: Record<string, unknown>, fields: FieldDef[], group: FormGroup) => {
       for (const field of fields) {
         const controls = group.controls as Record<string, AbstractControl | undefined>;
         const control = controls[field.key];
@@ -237,7 +230,11 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
         }
       }
     };
-    applyFields(payload, this.schema.sections.flatMap((section) => section.fields), this.form);
+    applyFields(
+      payload,
+      this.schema.sections.flatMap((section) => section.fields),
+      this.form,
+    );
     this.applying = false;
     return { payload, valid };
   }
@@ -263,11 +260,7 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
         }
         return '';
       case 'json':
-        return JSON.stringify(
-          value !== undefined ? value : (field.defaultValue ?? null),
-          null,
-          2,
-        );
+        return JSON.stringify(value !== undefined ? value : (field.defaultValue ?? null), null, 2);
       case 'select':
         return value === null || value === undefined ? '' : String(value);
       default:
@@ -321,9 +314,7 @@ export class RegistryFormComponent implements OnInit, OnChanges, OnDestroy {
           if (separator === -1) {
             result[trimmed] = '';
           } else {
-            result[trimmed.slice(0, separator).trim()] = trimmed
-              .slice(separator + 1)
-              .trim();
+            result[trimmed.slice(0, separator).trim()] = trimmed.slice(separator + 1).trim();
           }
         }
         return { valid: true, value: result };

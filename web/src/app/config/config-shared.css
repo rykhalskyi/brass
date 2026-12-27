@@ -154,67 +154,10 @@
   align-items: start;
 }
 
-.inventory-panel,
 .side-panel,
 .records-panel,
 .detail-panel {
   padding: 20px;
-}
-
-.inventory-list {
-  display: grid;
-  gap: 2px;
-  padding-top: 12px;
-}
-
-.inventory-row {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(120px, 1.35fr) 64px;
-  align-items: center;
-  gap: 16px;
-  min-height: 38px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 120ms var(--ease);
-}
-
-.inventory-row:hover {
-  background: var(--surface-2);
-}
-
-.inventory-label {
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.inventory-track {
-  display: block;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(238, 232, 216, 0.08);
-  overflow: hidden;
-}
-
-.inventory-bar {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--brass);
-}
-
-.inventory-numbers {
-  color: var(--text-muted);
-  font-size: 12px;
-  text-align: right;
-}
-
-.side-stack {
-  display: grid;
-  gap: 20px;
 }
 
 .detail-list {
