@@ -40,82 +40,61 @@
   </div>
 
   <div class="overview-grid">
-    <section class="panel inventory-panel">
+    <section class="panel side-panel">
       <div class="panel-heading">
-        <h2 class="panel-title">Registry inventory</h2>
-        <span class="panel-meta">enabled / total</span>
+        <h2 class="panel-title">Service health</h2>
+        <span
+          class="status-lamp"
+          [class.is-ok]="statusTone() === 'ok'"
+          [class.is-warn]="statusTone() === 'warn'"
+          [class.is-bad]="statusTone() === 'bad'"
+        ></span>
       </div>
-
-      <div class="inventory-list">
-        @for (row of inventory(); track row.kind) {
-          <a class="inventory-row" [routerLink]="['/config', routeFor(row.kind)]">
-            <span class="inventory-label">{{ row.label }}</span>
-            <span class="inventory-track" aria-hidden="true">
-              <span class="inventory-bar" [style.width.%]="row.percent"></span>
-            </span>
-            <span class="inventory-numbers mono">{{ row.enabled }} / {{ row.total }}</span>
-          </a>
+      <dl class="detail-list">
+        <div>
+          <dt>Status</dt>
+          <dd>{{ statusLabel() }}</dd>
+        </div>
+        <div>
+          <dt>Version</dt>
+          <dd class="mono">{{ version() }}</dd>
+        </div>
+        <div>
+          <dt>Backend</dt>
+          <dd class="mono">{{ backend() }}</dd>
+        </div>
+        <div>
+          <dt>Registry loaded</dt>
+          <dd>{{ loadedLabel() }}</dd>
+        </div>
+        @if (lastReloadError()) {
+          <div class="detail-wide">
+            <dt>Last reload error</dt>
+            <dd class="mono error-text">{{ lastReloadError() }}</dd>
+          </div>
         }
-      </div>
+      </dl>
     </section>
 
-    <div class="side-stack">
-      <section class="panel side-panel">
-        <div class="panel-heading">
-          <h2 class="panel-title">Service health</h2>
-          <span
-            class="status-lamp"
-            [class.is-ok]="statusTone() === 'ok'"
-            [class.is-warn]="statusTone() === 'warn'"
-            [class.is-bad]="statusTone() === 'bad'"
-          ></span>
+    <section class="panel side-panel">
+      <div class="panel-heading">
+        <h2 class="panel-title">Signed in</h2>
+        <span class="panel-meta">{{ roleLabel() }}</span>
+      </div>
+      <dl class="detail-list">
+        <div>
+          <dt>Account</dt>
+          <dd>{{ me()?.id ?? '—' }}</dd>
         </div>
-        <dl class="detail-list">
-          <div>
-            <dt>Status</dt>
-            <dd>{{ statusLabel() }}</dd>
-          </div>
-          <div>
-            <dt>Version</dt>
-            <dd class="mono">{{ version() }}</dd>
-          </div>
-          <div>
-            <dt>Backend</dt>
-            <dd class="mono">{{ backend() }}</dd>
-          </div>
-          <div>
-            <dt>Registry loaded</dt>
-            <dd>{{ loadedLabel() }}</dd>
-          </div>
-          @if (lastReloadError()) {
-            <div class="detail-wide">
-              <dt>Last reload error</dt>
-              <dd class="mono error-text">{{ lastReloadError() }}</dd>
-            </div>
-          }
-        </dl>
-      </section>
-
-      <section class="panel side-panel">
-        <div class="panel-heading">
-          <h2 class="panel-title">Signed in</h2>
-          <span class="panel-meta">{{ roleLabel() }}</span>
+        <div>
+          <dt>Actor</dt>
+          <dd class="mono">{{ me()?.actor ?? '—' }}</dd>
         </div>
-        <dl class="detail-list">
-          <div>
-            <dt>Account</dt>
-            <dd>{{ me()?.id ?? '—' }}</dd>
-          </div>
-          <div>
-            <dt>Actor</dt>
-            <dd class="mono">{{ me()?.actor ?? '—' }}</dd>
-          </div>
-          <div>
-            <dt>Role</dt>
-            <dd>{{ roleLabel() }}</dd>
-          </div>
-        </dl>
-      </section>
-    </div>
+        <div>
+          <dt>Role</dt>
+          <dd>{{ roleLabel() }}</dd>
+        </div>
+      </dl>
+    </section>
   </div>
 </div>

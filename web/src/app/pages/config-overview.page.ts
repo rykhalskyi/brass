@@ -1,15 +1,12 @@
 import { Component, OnInit, computed, inject } from '@angular/core';
-import { RouterLink } from '@angular/router';
 import { LucideRefreshCw } from '@lucide/angular';
 
-import { RegistryKind } from '../api/api-client';
 import { WorkspaceService } from '../api/workspace.service';
-import { KIND_LABELS } from '../config/registry-catalogue';
 
 @Component({
   selector: 'app-config-overview-page',
   standalone: true,
-  imports: [RouterLink, LucideRefreshCw],
+  imports: [LucideRefreshCw],
   styleUrls: ['../config/config-shared.css', './config-overview.page.css'],
   templateUrl: './config-overview.page.html',
 })
@@ -31,16 +28,6 @@ export class ConfigOverviewPage implements OnInit {
   );
 
   readonly kindCount = computed(() => this.workspace.registries()?.items.length ?? 0);
-
-  readonly inventory = computed(() =>
-    (this.workspace.registries()?.items ?? []).map((item) => ({
-      kind: item.kind,
-      label: KIND_LABELS[item.kind],
-      total: item.total,
-      enabled: item.enabled,
-      percent: item.total > 0 ? Math.round((item.enabled / item.total) * 100) : 0,
-    })),
-  );
 
   readonly statusLabel = computed(() => {
     const status = this.workspace.status();
@@ -72,22 +59,5 @@ export class ConfigOverviewPage implements OnInit {
 
   async refresh(): Promise<void> {
     await this.workspace.refresh();
-  }
-
-  routeFor(kind: RegistryKind): string {
-    const map: Record<RegistryKind, string> = {
-      agent: 'agents',
-      workflow: 'workflows',
-      mcp: 'mcp',
-      skill: 'skills',
-      script: 'scripts',
-      sandbox_profile: 'sandbox-profiles',
-      prompt: 'prompts',
-      model_alias: 'model-aliases',
-      routing_settings: 'routing-settings',
-      sandbox_settings: 'sandbox-settings',
-      security_policy: 'security-policy',
-    };
-    return map[kind];
   }
 }

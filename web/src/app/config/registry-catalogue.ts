@@ -7,7 +7,6 @@ export interface RegistryCatalogueItem {
   kind: RegistryKind;
   path: string;
   writePath: string;
-  group: 'core' | 'settings';
   description: string;
   fixed: boolean;
   creatable: boolean;
@@ -23,7 +22,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'workflow',
     path: '/api/workflows',
     writePath: '/api/workflows',
-    group: 'core',
     description: 'Multi-step orchestration graphs, branch rules and approval nodes.',
     fixed: false,
     creatable: true,
@@ -37,7 +35,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'agent',
     path: '/api/agents',
     writePath: '/api/agents',
-    group: 'core',
     description: 'Agent cards, model routing, tools, skills and sandbox bindings.',
     fixed: false,
     creatable: true,
@@ -51,7 +48,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'script',
     path: '/api/scripts',
     writePath: '/api/scripts',
-    group: 'core',
     description: 'Versioned script definitions available to workflow nodes.',
     fixed: false,
     creatable: true,
@@ -65,7 +61,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'skill',
     path: '/api/skills',
     writePath: '/api/skills',
-    group: 'core',
     description: 'Reusable instruction bodies attached to agents.',
     fixed: false,
     creatable: true,
@@ -79,7 +74,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'mcp',
     path: '/api/mcp',
     writePath: '/api/mcp',
-    group: 'core',
     description: 'Tool connectors declared for agents and workflows.',
     fixed: false,
     creatable: true,
@@ -93,7 +87,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'sandbox_profile',
     path: '/api/sandbox-profiles',
     writePath: '/api/sandbox-profiles',
-    group: 'core',
     description: 'Execution environments for code tools and workflows.',
     fixed: false,
     creatable: true,
@@ -107,7 +100,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'prompt',
     path: '/api/prompts',
     writePath: '/api/prompts',
-    group: 'settings',
     description: 'Local prompt definitions resolved for agents and workflows.',
     fixed: false,
     creatable: true,
@@ -121,7 +113,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'model_alias',
     path: '/api/model-aliases',
     writePath: '/api/model-aliases',
-    group: 'settings',
     description: 'Named models exposed through the LiteLLM gateway.',
     fixed: false,
     creatable: true,
@@ -135,7 +126,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'routing_settings',
     path: '/api/registries/routing_settings',
     writePath: '/api/config/routing-settings',
-    group: 'settings',
     description: 'Gateway routing thresholds and embedding configuration.',
     fixed: true,
     creatable: false,
@@ -149,7 +139,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'sandbox_settings',
     path: '/api/registries/sandbox_settings',
     writePath: '/api/config/sandbox-settings',
-    group: 'settings',
     description: 'Global sandbox backend, namespace and secret allowlist.',
     fixed: true,
     creatable: false,
@@ -163,7 +152,6 @@ export const REGISTRY_CATALOGUE: readonly RegistryCatalogueItem[] = [
     kind: 'security_policy',
     path: '/api/registries/security_policy',
     writePath: '/api/config/security-policy',
-    group: 'settings',
     description: 'Request authorization rules and approval-required tools.',
     fixed: true,
     creatable: false,
