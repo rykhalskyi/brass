@@ -168,9 +168,40 @@
         >
           YAML
         </button>
+        @if (supportsRelations()) {
+          <button
+            class="detail-tab"
+            type="button"
+            role="tab"
+            [class.is-active]="activeTab() === 'versions'"
+            [attr.aria-selected]="activeTab() === 'versions'"
+            (click)="showVersions()"
+          >
+            Versions
+          </button>
+          <button
+            class="detail-tab"
+            type="button"
+            role="tab"
+            [class.is-active]="activeTab() === 'used-by'"
+            [attr.aria-selected]="activeTab() === 'used-by'"
+            (click)="showUsedBy()"
+          >
+            Used by
+          </button>
+        }
       </div>
 
       @if (activeTab() === 'form') {
+        @if (current.kind === 'agent') {
+          <app-agent-overview
+            [payload]="payload()"
+            [records]="agentRecords()"
+          ></app-agent-overview>
+        }
+        @if (current.kind === 'workflow') {
+          <app-workflow-dag [payload]="payload()"></app-workflow-dag>
+        }
         @if (schema(); as formSchema) {
           <app-registry-form
             [schema]="formSchema"
@@ -180,7 +211,7 @@
             (invalidChange)="formInvalid.set($event)"
           ></app-registry-form>
         }
-      } @else {
+      } @else if (activeTab() === 'yaml') {
         <section class="panel yaml-pane">
           <div class="yaml-toolbar">
             <p class="yaml-copy">
@@ -220,6 +251,114 @@
             <p class="yaml-msg toolbar-note">Read-only for {{ role() }} role.</p>
           }
         </section>
+      } @else if (activeTab() === 'versions') {
+        <section class="panel versions-pane">
+          <div class="panel-heading">
+            <h2 class="panel-title">Version history</h2>
+            <span class="panel-meta">{{ sortedHistory().length }} version(s)</span>
+          </div>
+
+          @if (historyError()) {
+            <div class="banner" data-tone="error" role="alert">
+              <span>{{ historyError() }}</span>
+              <div class="banner-actions">
+                <button class="btn btn-ghost" type="button" (click)="reloadHistory()">Retry</button>
+              </div>
+            </div>
+          }
+
+          @if (historyLoading() && !history()) {
+            <p class="state-text">Loading version history…</p>
+          } @else if (sortedHistory().length === 0) {
+            <p class="state-text">No versions recorded yet.</p>
+          } @else {
+            <div class="versions-layout">
+              <div class="version-list">
+                @for (version of sortedHistory(); track version.version) {
+                  <button
+                    class="version-row"
+                    type="button"
+                    [class.is-active]="selectedVersion()?.version === version.version"
+                    [class.is-deleted]="version.deleted"
+                    (click)="selectVersion(version)"
+                  >
+                    <span class="version-number mono">v{{ version.version }}</span>
+                    <span class="version-meta">
+                      <span>{{ version.updated_by }}</span>
+                      <span class="mono">{{ formatDate(version.updated_at) }}</span>
+                    </span>
+                    <span class="version-badges">
+                      @if (version.deleted) {
+                        <span class="version-badge is-deleted">deleted</span>
+                      } @else if (record()?.version === version.version) {
+                        <span class="version-badge is-current">current</span>
+                      }
+                      <span class="version-badge">{{ version.enabled ? 'enabled' : 'disabled' }}</span>
+                    </span>
+                  </button>
+                }
+              </div>
+
+              @if (selectedVersion(); as selected) {
+                <div class="version-preview">
+                  <div class="version-preview-head">
+                    <div>
+                      <p class="version-preview-title mono">v{{ selected.version }}</p>
+                      <p class="version-preview-copy">
+                        {{ selected.deleted ? 'Deleted tombstone' : 'Version payload' }}
+                      </p>
+                    </div>
+                    @if (canWrite() && !selected.deleted && selected.version !== record()?.version) {
+                      <button class="btn" type="button" (click)="askRestore(selected)">
+                        Restore v{{ selected.version }}
+                      </button>
+                    }
+                  </div>
+                  <pre class="version-yaml mono">{{ versionYaml(selected) }}</pre>
+                </div>
+              }
+            </div>
+          }
+        </section>
+      } @else if (activeTab() === 'used-by') {
+        <section class="panel used-by-pane">
+          <div class="panel-heading">
+            <h2 class="panel-title">Used by</h2>
+            <span class="panel-meta">{{ referrers()?.length ?? 0 }} record(s)</span>
+          </div>
+
+          @if (referrersError()) {
+            <div class="banner" data-tone="error" role="alert">
+              <span>{{ referrersError() }}</span>
+              <div class="banner-actions">
+                <button class="btn btn-ghost" type="button" (click)="reloadReferrers()">Retry</button>
+              </div>
+            </div>
+          }
+
+          @if (referrersLoading() && !referrers()) {
+            <p class="state-text">Loading dependencies…</p>
+          } @else if ((referrers()?.length ?? 0) === 0) {
+            <p class="state-text">No other records reference this item.</p>
+          } @else {
+            <div class="used-by-list">
+              @for (referrer of referrers() ?? []; track referrer.kind + ':' + referrer.id) {
+                <div class="used-by-row">
+                  <span class="used-by-kind">{{ referrerKindLabel(referrer) }}</span>
+                  @if (referrerLink(referrer); as link) {
+                    <a class="used-by-link mono" [routerLink]="link">{{ referrer.id }}</a>
+                  } @else {
+                    <span class="used-by-link mono">{{ referrer.id }}</span>
+                  }
+                  <span class="record-state">
+                    <span class="status-lamp" [class.is-ok]="referrer.enabled"></span>
+                    <span>{{ referrer.enabled ? 'Enabled' : 'Disabled' }}</span>
+                  </span>
+                </div>
+              }
+            </div>
+          }
+        </section>
       }
 
       @if (dirty() && canWrite()) {
@@ -232,10 +371,22 @@
     <app-confirm-delete-dialog
       [kindLabel]="current.singular"
       [recordId]="recordId()"
+      [referrers]="deleteReferrers()"
       [busy]="actionBusy()"
       (confirmed)="confirmDelete()"
       (cancelled)="deleteDialogOpen.set(false)"
     ></app-confirm-delete-dialog>
+  }
+
+  @if (restoreTarget(); as target) {
+    <app-confirm-restore-dialog
+      [kindLabel]="current.singular"
+      [recordId]="recordId()"
+      [version]="target.version"
+      [busy]="restoreBusy()"
+      (confirmed)="confirmRestore()"
+      (cancelled)="cancelRestore()"
+    ></app-confirm-restore-dialog>
   }
 
   @if (disableTarget(); as referrers) {

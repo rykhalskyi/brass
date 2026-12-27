@@ -14,6 +14,7 @@ export type RegistryList = components['schemas']['RegistryListResponse'];
 export type RegistryRecord = components['schemas']['RegistryRecordView'];
 export type RegistrySummary = components['schemas']['RegistrySummaryResponse'];
 export type RegistryHistory = components['schemas']['RegistryHistoryResponse'];
+export type RegistryHistoryItem = components['schemas']['RegistryHistoryItemView'];
 export type RegistryValidate = components['schemas']['RegistryValidateResponse'];
 export type ReloadResponse = components['schemas']['ReloadResponse'];
 export type DeletedResponse = components['schemas']['DeletedResponse'];
@@ -69,6 +70,15 @@ export class ApiClient {
 
   getRegistryHistory(path: string): Promise<RegistryHistory> {
     return this.request<RegistryHistory>('GET', path);
+  }
+
+  getRecordHistory(
+    item: RegistryCatalogueItem,
+    recordId: string,
+  ): Promise<RegistryHistory> {
+    return this.getRegistryHistory(
+      `${item.path}/${encodeURIComponent(recordId)}/history`,
+    );
   }
 
   createRecord(

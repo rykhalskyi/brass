@@ -7,7 +7,7 @@ summary: Phase 5 / A6 Brass Section Web UI implementation plan — Angular SPA +
 
 # Brass Section Web UI (Phase 5 / A6) — implementation plan
 
-Status: in-progress (Phase 0 foundations and Phase 1 Config Console MVP implemented locally; Talos deploy pending).
+Status: in-progress (Phase 0 foundations, Phase 1 Config Console MVP and Phase 2 Rich Config Console implemented locally; Talos deploy pending). See [`brass-section-web-ui-phase-2.md`](brass-section-web-ui-phase-2.md).
 Architecture analysis, stack choices, open-question answers and API gap details live in
 [`../research/brass-section-web-ui.md`](../research/brass-section-web-ui.md).
 

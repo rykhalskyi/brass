@@ -25,6 +25,26 @@ import { KIND_LABELS } from '../config/registry-catalogue';
           resource ID to confirm.
         </p>
 
+        @if (referrers.length > 0) {
+          <div class="reference-warning" role="alert">
+            <p class="warning-title">
+              Referenced by {{ referrers.length }} record{{ referrers.length === 1 ? '' : 's' }}
+            </p>
+            <p class="warning-copy">
+              Deleting a referenced item can break enabled agents or workflows. The API will reject
+              the delete while another record still depends on it.
+            </p>
+            <ul class="reference-list">
+              @for (referrer of referrers; track referrer.kind + ':' + referrer.id) {
+                <li>
+                  <span class="mono">{{ kindLabelFor(referrer) }}:{{ referrer.id }}</span>
+                  <span class="reference-state">{{ referrer.enabled ? 'enabled' : 'disabled' }}</span>
+                </li>
+              }
+            </ul>
+          </div>
+        }
+
         <label class="dialog-field">
           <span class="dialog-label">Resource ID</span>
           <input
@@ -58,6 +78,7 @@ import { KIND_LABELS } from '../config/registry-catalogue';
 export class ConfirmDeleteDialogComponent {
   @Input({ required: true }) kindLabel = '';
   @Input({ required: true }) recordId = '';
+  @Input() referrers: Referrer[] = [];
   @Input() busy = false;
   @Output() confirmed = new EventEmitter<void>();
   @Output() cancelled = new EventEmitter<void>();
@@ -67,6 +88,53 @@ export class ConfirmDeleteDialogComponent {
   onInput(event: Event): void {
     this.confirmation = (event.target as HTMLInputElement).value;
   }
+
+  kindLabelFor(referrer: Referrer): string {
+    return KIND_LABELS[referrer.kind];
+  }
+}
+
+@Component({
+  selector: 'app-confirm-restore-dialog',
+  standalone: true,
+  styleUrl: './dialogs.css',
+  template: `
+    <div class="dialog-backdrop" (click)="cancelled.emit()">
+      <section
+        class="dialog-panel"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="restore-dialog-title"
+        (click)="$event.stopPropagation()"
+      >
+        <header class="dialog-head">
+          <p class="dialog-kicker">Restore {{ kindLabel }}</p>
+          <h2 id="restore-dialog-title">{{ recordId }} → version {{ version }}</h2>
+        </header>
+        <p class="dialog-copy">
+          Restoring writes this historical version as a new current version through the standard
+          validation and apply flow. The existing history is preserved.
+        </p>
+
+        <footer class="dialog-actions">
+          <button class="btn btn-ghost" type="button" (click)="cancelled.emit()" [disabled]="busy">
+            Cancel
+          </button>
+          <button class="btn btn-primary" type="button" (click)="confirmed.emit()" [disabled]="busy">
+            {{ busy ? 'Restoring…' : 'Restore version ' + version }}
+          </button>
+        </footer>
+      </section>
+    </div>
+  `,
+})
+export class ConfirmRestoreDialogComponent {
+  @Input({ required: true }) kindLabel = '';
+  @Input({ required: true }) recordId = '';
+  @Input({ required: true }) version = 0;
+  @Input() busy = false;
+  @Output() confirmed = new EventEmitter<void>();
+  @Output() cancelled = new EventEmitter<void>();
 }
 
 @Component({

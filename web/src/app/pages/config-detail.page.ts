@@ -3,12 +3,22 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { LucidePower, LucideSave, LucideTrash2 } from '@lucide/angular';
 
-import { ApiClient, ApiError, RegistryRecord } from '../api/api-client';
+import {
+  ApiClient,
+  ApiError,
+  RegistryHistoryItem,
+  RegistryKind,
+  RegistryRecord,
+} from '../api/api-client';
 import { WorkspaceService } from '../api/workspace.service';
+import { AgentOverviewComponent } from '../config/agent-overview.component';
 import { CodeEditorComponent } from '../config/code-editor.component';
 import { DependenciesService, Referrer } from '../config/dependencies.service';
 import { stableStringify } from '../config/form-paths';
-import { findCatalogueItem } from '../config/registry-catalogue';
+import {
+  findCatalogueItem,
+  findCatalogueItemByKind,
+} from '../config/registry-catalogue';
 import { RegistryFormComponent } from '../config/registry-form.component';
 import { getKindFormSchema } from '../config/registry-forms';
 import {
@@ -17,9 +27,11 @@ import {
   payloadToYaml,
   recordToPayload,
 } from '../config/registry-yaml';
+import { WorkflowDagComponent } from '../config/workflow-dag.component';
 import {
   ConfirmDeleteDialogComponent,
   ConfirmDisableDialogComponent,
+  ConfirmRestoreDialogComponent,
 } from '../shared/dialogs';
 import { NotificationService } from '../shared/notification.service';
 
@@ -40,8 +52,11 @@ interface InlineBanner {
     LucideTrash2,
     RegistryFormComponent,
     CodeEditorComponent,
+    AgentOverviewComponent,
+    WorkflowDagComponent,
     ConfirmDeleteDialogComponent,
     ConfirmDisableDialogComponent,
+    ConfirmRestoreDialogComponent,
   ],
   styleUrls: ['../config/config-shared.css', './config-detail.page.css'],
   templateUrl: './config-detail.page.html',
@@ -69,7 +84,19 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
   readonly yamlText = signal('');
   readonly yamlError = signal<string | null>(null);
   readonly formInvalid = signal(false);
-  readonly activeTab = signal<'form' | 'yaml'>('form');
+  readonly activeTab = signal<'form' | 'yaml' | 'versions' | 'used-by'>('form');
+
+  readonly history = signal<RegistryHistoryItem[] | null>(null);
+  readonly historyLoading = signal(false);
+  readonly historyError = signal<string | null>(null);
+  readonly selectedVersion = signal<RegistryHistoryItem | null>(null);
+  readonly restoreTarget = signal<RegistryHistoryItem | null>(null);
+  readonly restoreBusy = signal(false);
+
+  readonly referrers = signal<Referrer[] | null>(null);
+  readonly referrersLoading = signal(false);
+  readonly referrersError = signal<string | null>(null);
+  readonly agentRecords = signal<Map<RegistryKind, RegistryRecord[]> | null>(null);
 
   readonly loading = signal(false);
   readonly saving = signal(false);
@@ -80,8 +107,18 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
   readonly validationResult = signal<{ valid: boolean; message: string } | null>(null);
 
   readonly deleteDialogOpen = signal(false);
+  readonly deleteReferrers = signal<Referrer[]>([]);
   readonly disableTarget = signal<Referrer[] | null>(null);
   readonly actionBusy = signal(false);
+
+  readonly supportsRelations = computed(() => {
+    const item = this.item();
+    return !!item && !item.fixed && !this.isNew();
+  });
+
+  readonly sortedHistory = computed(() =>
+    [...(this.history() ?? [])].sort((left, right) => right.version - left.version),
+  );
 
   readonly role = computed(() => this.workspace.me()?.role ?? '');
   readonly canWrite = computed(() => this.role() === 'admin');
@@ -113,6 +150,8 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
 
   private routeSubscription: Subscription | null = null;
   private loadToken = 0;
+  private historyToken = 0;
+  private referrersToken = 0;
 
   ngOnInit(): void {
     void this.workspace.ensureLoaded();
@@ -123,6 +162,7 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         this.kindKey.set(nextKind);
         this.recordId.set(nextId);
         this.activeTab.set('form');
+        this.resetAuxiliaryState();
         void this.load();
       }
     });
@@ -160,6 +200,14 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         this.record.set(record);
         this.applyPayloadState(recordToPayload(item, record));
       }
+      if (token !== this.loadToken) return;
+      if (!this.isNew()) {
+        void this.loadHistory();
+        void this.loadReferrers();
+      }
+      if (item.kind === 'agent') {
+        void this.loadAgentRecords();
+      }
     } catch (error) {
       if (token === this.loadToken) {
         this.loadError.set(this.describeError(error, 'Could not load record'));
@@ -192,6 +240,91 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
 
   showYaml(): void {
     this.activeTab.set('yaml');
+  }
+
+  showVersions(): void {
+    this.activeTab.set('versions');
+  }
+
+  showUsedBy(): void {
+    this.activeTab.set('used-by');
+  }
+
+  reloadHistory(): void {
+    void this.loadHistory();
+  }
+
+  reloadReferrers(): void {
+    void this.loadReferrers();
+  }
+
+  selectVersion(version: RegistryHistoryItem): void {
+    this.selectedVersion.set(version);
+  }
+
+  versionYaml(version: RegistryHistoryItem): string {
+    const item = this.item();
+    if (!item) return '';
+    return payloadToYaml(recordToPayload(item, version));
+  }
+
+  askRestore(version: RegistryHistoryItem): void {
+    if (!this.canWrite() || version.deleted) return;
+    this.restoreTarget.set(version);
+  }
+
+  cancelRestore(): void {
+    if (!this.restoreBusy()) {
+      this.restoreTarget.set(null);
+    }
+  }
+
+  async confirmRestore(): Promise<void> {
+    const item = this.item();
+    const target = this.restoreTarget();
+    if (!item || !target || !this.canWrite() || this.restoreBusy()) return;
+    this.restoreBusy.set(true);
+    this.saveError.set(null);
+    this.banner.set(null);
+    try {
+      const payload = recordToPayload(item, target);
+      if (item.fixed) {
+        delete payload['id'];
+      }
+      const updated = await this.api.updateRecord(item, this.recordId(), payload);
+      this.dependencies.invalidate();
+      this.record.set(updated);
+      this.applyPayloadState(recordToPayload(item, updated));
+      this.restoreTarget.set(null);
+      this.banner.set({
+        tone: 'ok',
+        text: `Restored version ${target.version} as new current version ${updated.version}.`,
+      });
+      this.notifications.notify(
+        `Restored ${item.singular} ${updated.id} from v${target.version}`,
+        'ok',
+      );
+      await this.workspace.refresh();
+      await this.loadHistory();
+      await this.loadReferrers();
+      if (item.kind === 'agent') {
+        void this.loadAgentRecords();
+      }
+    } catch (error) {
+      this.restoreTarget.set(null);
+      this.handleWriteError(error, item.singular);
+    } finally {
+      this.restoreBusy.set(false);
+    }
+  }
+
+  referrerLink(referrer: Referrer): string[] | null {
+    const item = findCatalogueItemByKind(referrer.kind);
+    return item ? ['/config', item.key, referrer.id] : null;
+  }
+
+  referrerKindLabel(referrer: Referrer): string {
+    return findCatalogueItemByKind(referrer.kind)?.label ?? referrer.kind;
   }
 
   showForm(): void {
@@ -280,6 +413,11 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         });
         await this.workspace.refresh();
         this.notifications.notify(`Saved ${item.singular} ${updated.id}`, 'ok');
+        await this.loadHistory();
+        await this.loadReferrers();
+        if (item.kind === 'agent') {
+          void this.loadAgentRecords();
+        }
       }
     } catch (error) {
       this.handleWriteError(error, item.singular);
@@ -331,8 +469,18 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
     await this.setEnabled(false);
   }
 
-  openDelete(): void {
+  async openDelete(): Promise<void> {
+    const item = this.item();
+    const record = this.record();
+    if (!item || !record) return;
     this.deleteDialogOpen.set(true);
+    this.deleteReferrers.set([]);
+    try {
+      const referrers = await this.dependencies.referrersFor(item.kind, record.id);
+      this.deleteReferrers.set(referrers);
+    } catch {
+      this.deleteReferrers.set([]);
+    }
   }
 
   async confirmDelete(): Promise<void> {
@@ -383,10 +531,94 @@ export class ConfigDetailPage implements OnInit, OnDestroy {
         `${enabled ? 'Enabled' : 'Disabled'} ${item.singular} ${record.id}`,
         'ok',
       );
+      await this.loadHistory();
+      await this.loadReferrers();
+      if (item.kind === 'agent') {
+        void this.loadAgentRecords();
+      }
     } catch (error) {
       this.saveError.set(this.describeError(error, 'Update failed'));
     } finally {
       this.actionBusy.set(false);
+    }
+  }
+
+  private resetAuxiliaryState(): void {
+    this.historyToken += 1;
+    this.referrersToken += 1;
+    this.history.set(null);
+    this.historyLoading.set(false);
+    this.historyError.set(null);
+    this.selectedVersion.set(null);
+    this.restoreTarget.set(null);
+    this.referrers.set(null);
+    this.referrersLoading.set(false);
+    this.referrersError.set(null);
+    this.agentRecords.set(null);
+    this.deleteReferrers.set([]);
+  }
+
+  private async loadHistory(): Promise<void> {
+    const item = this.item();
+    if (!item || item.fixed || this.isNew()) {
+      this.history.set(null);
+      return;
+    }
+    const recordId = this.recordId();
+    const token = ++this.historyToken;
+    this.historyLoading.set(true);
+    this.historyError.set(null);
+    try {
+      const result = await this.api.getRecordHistory(item, recordId);
+      if (token !== this.historyToken) return;
+      this.history.set(result.items);
+      if (!this.selectedVersion()) {
+        const latest = [...result.items].sort((left, right) => right.version - left.version)[0];
+        this.selectedVersion.set(latest ?? null);
+      }
+    } catch (error) {
+      if (token !== this.historyToken) return;
+      this.history.set(null);
+      this.historyError.set(this.describeError(error, 'Could not load version history'));
+    } finally {
+      if (token === this.historyToken) {
+        this.historyLoading.set(false);
+      }
+    }
+  }
+
+  private async loadReferrers(): Promise<void> {
+    const item = this.item();
+    if (!item || item.fixed || this.isNew()) {
+      this.referrers.set(null);
+      return;
+    }
+    const recordId = this.recordId();
+    const token = ++this.referrersToken;
+    this.referrersLoading.set(true);
+    this.referrersError.set(null);
+    try {
+      const result = await this.dependencies.referrersFor(item.kind, recordId);
+      if (token !== this.referrersToken) return;
+      this.referrers.set(result);
+    } catch (error) {
+      if (token !== this.referrersToken) return;
+      this.referrers.set(null);
+      this.referrersError.set(this.describeError(error, 'Could not load dependencies'));
+    } finally {
+      if (token === this.referrersToken) {
+        this.referrersLoading.set(false);
+      }
+    }
+  }
+
+  private async loadAgentRecords(): Promise<void> {
+    if (this.item()?.kind !== 'agent') return;
+    try {
+      const records = await this.dependencies.allRecords();
+      this.agentRecords.set(records);
+    } catch {
+      this.agentRecords.set(null);
     }
   }
 

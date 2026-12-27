@@ -77,6 +77,23 @@
         <span>{{ field.addLabel ?? 'Add item' }}</span>
       </button>
     </div>
+  } @else if (field.type === 'markdown') {
+    <div class="field field-wide">
+      <span class="field-head">
+        <span class="field-label">{{ field.label }}</span>
+        @if (field.help) {
+          <span class="field-help">{{ field.help }}</span>
+        }
+      </span>
+      <app-markdown-editor
+        [value]="asControl(control).value ?? ''"
+        [disabled]="disabled"
+        [rows]="field.rows ?? 14"
+        [maxChars]="field.maxChars"
+        [previewMode]="field.preview ?? 'markdown'"
+        (valueChange)="asControl(control).setValue($event)"
+      ></app-markdown-editor>
+    </div>
   } @else if (field.type === 'boolean') {
     <label class="field checkbox-field" [class.is-disabled]="disabled">
       <input type="checkbox" [formControl]="asControl(control)" />

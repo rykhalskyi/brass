@@ -41,6 +41,10 @@ export class DependenciesService {
     this.cache = null;
   }
 
+  async allRecords(): Promise<Map<RegistryKind, RegistryRecord[]>> {
+    return this.loadAll();
+  }
+
   async referrersFor(kind: RegistryKind, recordId: string): Promise<Referrer[]> {
     const recordsByKind = await this.loadAll();
     const referrers: Referrer[] = [];

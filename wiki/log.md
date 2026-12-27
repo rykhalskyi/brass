@@ -110,3 +110,4 @@
 ## [2026-12-26] release | Bump Brass to 0.5.5 for capsule find validation tolerating trailing whitespace
 ## [2026-12-26] release | Bump Brass to 0.5.6 for token-based capsule find validation tolerating whitespace, line breaks and evidence line-number prefixes
 ## [2026-12-26] release | Bump Brass to 0.5.7 for tolerant sandbox edit_file, apply_patch fallback, and experimental positive developer_local prompt
+## [2026-12-27] plan | Phase 2 Rich Config Console implemented: workflow DAG, versions/rollback, used-by, markdown editors, agent resource insights

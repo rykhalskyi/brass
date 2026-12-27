@@ -21,11 +21,18 @@ import type { Subscription } from 'rxjs';
 
 import type { FieldDef, FormSection, KindFormSchema } from './registry-forms';
 import { getByPath, setByPath, stableStringify } from './form-paths';
+import { MarkdownEditorComponent } from './markdown-editor.component';
 
 @Component({
   selector: 'app-registry-form',
   standalone: true,
-  imports: [ReactiveFormsModule, NgTemplateOutlet, LucidePlus, LucideTrash2],
+  imports: [
+    ReactiveFormsModule,
+    NgTemplateOutlet,
+    LucidePlus,
+    LucideTrash2,
+    MarkdownEditorComponent,
+  ],
   styleUrl: './registry-form.component.css',
   templateUrl: './registry-form.component.html',
 })
