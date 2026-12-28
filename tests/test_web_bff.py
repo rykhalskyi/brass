@@ -56,6 +56,7 @@ def _backend_app(seen: list[dict]) -> FastAPI:
                 "user": request.headers.get("x-openwebui-user-id"),
                 "name": request.headers.get("x-openwebui-user-name"),
                 "role": request.headers.get("x-openwebui-user-role"),
+                "email": request.headers.get("x-openwebui-user-email"),
             }
         )
         return {"path": path}
@@ -69,6 +70,7 @@ def _backend_app(seen: list[dict]) -> FastAPI:
                 "user": request.headers.get("x-openwebui-user-id"),
                 "name": request.headers.get("x-openwebui-user-name"),
                 "role": request.headers.get("x-openwebui-user-role"),
+                "email": request.headers.get("x-openwebui-user-email"),
             }
         )
         return {"ok": True}
@@ -313,6 +315,52 @@ def test_secure_cookie_flag_and_role_token_mapping():
         response = client.post("/api/agents", json={}, headers={"X-Brass-CSRF": csrf})
         assert response.status_code == 200
         assert seen[-1]["authorization"] == "Bearer operator-token"
+
+
+def test_bff_never_forwards_client_supplied_identity_headers():
+    seen: list[dict] = []
+    spoofed = {
+        "X-OpenWebUI-User-Id": "evil",
+        "X-OpenWebUI-User-Name": "Evil",
+        "X-OpenWebUI-User-Role": "admin",
+        "X-OpenWebUI-User-Email": "evil@example.test",
+    }
+    app = create_app(_settings(seen, forward_identity=False))
+    with TestClient(app) as client:
+        login = client.post("/bff/login", json={"username": "admin", "password": "admin-pass"})
+        assert login.status_code == 200
+        csrf = login.json()["csrf_token"]
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "brass"},
+            headers={**spoofed, "X-Brass-CSRF": csrf},
+        )
+        assert response.status_code == 200
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+        assert seen[-1]["user"] is None
+        assert seen[-1]["name"] is None
+        assert seen[-1]["role"] is None
+        assert seen[-1]["email"] is None
+
+    forwarding_seen: list[dict] = []
+    forwarding_app = create_app(_settings(forwarding_seen, forward_identity=True))
+    with TestClient(forwarding_app) as client:
+        login = client.post(
+            "/bff/login", json={"username": "admin", "password": "admin-pass"}
+        )
+        assert login.status_code == 200
+        csrf = login.json()["csrf_token"]
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "brass"},
+            headers={**spoofed, "X-Brass-CSRF": csrf},
+        )
+        assert response.status_code == 200
+        assert forwarding_seen[-1]["authorization"] == "Bearer chat-token"
+        assert forwarding_seen[-1]["user"] == "admin"
+        assert forwarding_seen[-1]["name"] == "Local Admin"
+        assert forwarding_seen[-1]["role"] == "admin"
+        assert forwarding_seen[-1]["email"] is None
 
 
 def test_login_throttle_after_repeated_failures():

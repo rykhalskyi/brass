@@ -38,6 +38,10 @@ _DROP_REQUEST_HEADERS = _HOP_BY_HOP_HEADERS | {
     "cookie",
     "authorization",
     "x-brass-csrf",
+    "x-openwebui-user-id",
+    "x-openwebui-user-name",
+    "x-openwebui-user-role",
+    "x-openwebui-user-email",
 }
 _DROP_RESPONSE_HEADERS = _HOP_BY_HOP_HEADERS | {"content-length"}
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}

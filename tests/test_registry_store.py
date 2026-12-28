@@ -550,6 +550,12 @@ async def test_registry_manager_loads_reloads_and_keeps_last_good(tmp_path: Path
     assert len(reloads) == 2
 
 
+def _memory_conversation_store():
+    from app.persistence.conversations import InMemoryConversationStore
+
+    return InMemoryConversationStore()
+
+
 def test_postgres_registry_backend_requires_database_url(monkeypatch):
     monkeypatch.setenv("REGISTRY_BACKEND", "postgres")
     monkeypatch.setenv("DATABASE_URL", "")
@@ -573,6 +579,10 @@ def test_lifespan_boots_from_postgres_store_and_persists_restart_edits(monkeypat
     monkeypatch.setenv("APPROVAL_URL", "")
     monkeypatch.setenv("ROUTING_ENABLED", "false")
     monkeypatch.setattr("app.main.make_registry_store", lambda _url: store)
+    monkeypatch.setattr(
+        "app.main.make_conversation_store",
+        lambda _url: _memory_conversation_store(),
+    )
     monkeypatch.setattr("app.main.make_checkpointer", _memory_checkpointer)
     get_settings.cache_clear()
     settings = get_settings()

@@ -68,6 +68,12 @@ async def test_postgres_conversation_store_schema_isolation_and_approval_update(
         decided_by=alice,
         reason="ok",
     )
+    await store.update_approval(
+        alice,
+        conversation_id,
+        "apr-pg",
+        status="expired",
+    )
 
     alice_messages = await store.messages(alice, conversation_id)
     assert [message.content for message in alice_messages] == [
@@ -75,7 +81,9 @@ async def test_postgres_conversation_store_schema_isolation_and_approval_update(
         "approval needed",
     ]
     assert alice_messages[1].approval is not None
-    assert alice_messages[1].approval["status"] == "approved"
+    assert alice_messages[1].approval["status"] == "expired"
+    assert alice_messages[1].approval["decided_by"] == alice
+    assert alice_messages[1].approval["reason"] == "ok"
     bob_messages = await store.messages(bob, conversation_id)
     assert [message.content for message in bob_messages] == ["bob hello"]
     assert [item.title for item in await store.list_conversations(alice)] == ["Chat"]

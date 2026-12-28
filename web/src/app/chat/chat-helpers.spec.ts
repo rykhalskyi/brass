@@ -40,6 +40,25 @@ describe('Chat helpers', () => {
     expect(merged[0].decided_by).toBe('user:alice');
   });
 
+  it('drops approval capability fields before rendering or polling', () => {
+    const marker = {
+      ...pendingPayload,
+      token: 'capability-token',
+      csrf: 'csrf-token',
+      fallback_url: 'https://brass.test/approvals/apr_1#token=capability-token',
+      form_action: 'https://brass.test/approvals/apr_1/decision',
+      inline: true,
+    };
+    const merged = mergeApprovals(null, [marker]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].id).toBe('apr_1');
+    expect(merged[0].preview).toEqual({ cmd: 'echo hi' });
+    expect('token' in merged[0]).toBe(false);
+    expect('csrf' in merged[0]).toBe(false);
+    expect('fallback_url' in merged[0]).toBe(false);
+    expect('form_action' in merged[0]).toBe(false);
+  });
+
   it('parses SSE buffers across arbitrary chunk boundaries', () => {
     const first = parseSseBuffer('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DO');
     expect(first.events).toHaveLength(1);

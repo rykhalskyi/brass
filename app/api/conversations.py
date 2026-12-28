@@ -24,6 +24,10 @@ from ..persistence.conversations import (
 )
 from ..security.auth import require_user
 from ..security.context import UserContext
+from ..services.redaction import (
+    sanitize_approval_metadata,
+    sanitize_stored_chat_content,
+)
 from ..services.tracing import trace_url_for
 
 router = APIRouter()
@@ -121,6 +125,9 @@ def _conversation_view(conversation: Conversation) -> ConversationView:
 
 def _message_view(message: ChatMessage) -> ChatMessageView:
     payload = message.public_dict()
+    if message.role == "assistant":
+        payload["content"] = sanitize_stored_chat_content(message.content)
+    payload["approval"] = sanitize_approval_metadata(message.approval)
     payload["trace_url"] = trace_url_for(message.trace_id)
     return ChatMessageView.model_validate(payload)
 

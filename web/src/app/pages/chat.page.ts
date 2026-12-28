@@ -394,9 +394,7 @@ export class ChatPage implements OnInit, OnDestroy {
       this.streaming.set(false);
       this.statusLine.set(null);
       this.abortController = null;
-      if (!controller.signal.aborted) {
-        await this.loadConversations();
-      }
+      await this.loadConversations();
       this.scheduleApprovalPoll();
     }
   }

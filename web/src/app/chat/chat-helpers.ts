@@ -81,16 +81,31 @@ export function extractApprovalMarkers(content: string): {
   return { text: text.replace(/\n{3,}/g, '\n\n').trim(), approvals };
 }
 
+function stripApprovalCapabilities(approval: ChatApprovalPayload): ChatApprovalPayload {
+  const {
+    token: _token,
+    csrf: _csrf,
+    fallback_url: _fallback,
+    form_action: _formAction,
+    inline: _inline,
+    ...display
+  } = approval;
+  return display;
+}
+
 export function mergeApprovals(
   field: ChatApprovalPayload | null | undefined,
   markers: ChatApprovalPayload[],
 ): ChatApprovalPayload[] {
   const byId = new Map<string, ChatApprovalPayload>();
   for (const marker of markers) {
-    byId.set(marker.id, marker);
+    byId.set(marker.id, stripApprovalCapabilities(marker));
   }
   if (field && typeof field.id === 'string') {
-    byId.set(field.id, { ...(byId.get(field.id) ?? {}), ...field });
+    byId.set(field.id, {
+      ...(byId.get(field.id) ?? {}),
+      ...stripApprovalCapabilities(field),
+    });
   }
   return [...byId.values()];
 }

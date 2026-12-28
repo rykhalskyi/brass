@@ -394,13 +394,6 @@
   border-color: var(--brass);
 }
 
-.fallback-link {
-  color: var(--brass-text);
-  font-size: 11.5px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
 .message-foot {
   display: flex;
   gap: 12px;

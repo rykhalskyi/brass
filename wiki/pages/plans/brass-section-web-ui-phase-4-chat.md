@@ -64,3 +64,11 @@ user-context proxy paths in `bff/config.py` / `bff/app.py`, and the native Chat 
 in `web/src/app/pages/chat.*` plus `web/src/app/chat/chat-helpers.ts`. OpenAPI and
 the typed Angular schema were regenerated; `config/web/accounts.local.yaml` gained
 `user` / `user` (chat-only). Talos deployment verification remains open.
+
+Review hardening followed: conversation history stores display-only approval
+metadata and scrubbed assistant content (no approval capability tokens/links);
+BFF always strips client-supplied identity headers; configured PostgreSQL
+conversation-store schema failures fail startup instead of silently downgrading;
+stream disconnects/cancellations persist the cancelled turn; in-memory/Postgres
+approval updates preserve omitted fields and bump conversation `updated_at`; and
+`/v1/chat/completions` returns `422` for invalid conversation ids.

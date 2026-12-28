@@ -196,16 +196,6 @@
                             Deny
                           </button>
                         </div>
-                        @if (approval.fallback_url) {
-                          <a
-                            class="fallback-link"
-                            [href]="approval.fallback_url"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            Open fallback approval page ↗
-                          </a>
-                        }
                       </div>
                     } @else if (approval.status === 'pending' && approvalExpired(approval)) {
                       <p class="approval-meta">This approval has expired.</p>

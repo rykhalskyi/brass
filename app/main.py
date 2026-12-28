@@ -24,7 +24,7 @@ from .orchestration.router import Router
 from .orchestration.workflows import WorkflowRegistryManager
 from .persistence.approvals import make_approval_store
 from .persistence.checkpoints import make_checkpointer
-from .persistence.conversations import InMemoryConversationStore, make_conversation_store
+from .persistence.conversations import make_conversation_store
 from .persistence.registry import make_registry_store
 from .registries.mcp_registry import McpRegistry
 from .registries.script_registry import ScriptRegistry
@@ -98,14 +98,7 @@ async def lifespan(app: FastAPI):
         )
     app.state.approver = approver
     conversation_store = make_conversation_store(settings.database_url)
-    try:
-        await conversation_store.ensure_schema()
-    except Exception:
-        logger.warning(
-            "conversation history store unavailable; falling back to in-memory history",
-            exc_info=True,
-        )
-        conversation_store = InMemoryConversationStore()
+    await conversation_store.ensure_schema()
     app.state.conversation_store = conversation_store
 
     sandbox_yaml_config = SandboxConfig.load(settings.sandbox_config_file)

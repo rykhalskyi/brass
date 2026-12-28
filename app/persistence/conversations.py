@@ -329,6 +329,7 @@ class InMemoryConversationStore:
         decided_by: str | None = None,
         reason: str | None = None,
     ) -> None:
+        matched = False
         for message in self._messages.get((actor, conversation_id), []):
             approval = message.approval
             if not isinstance(approval, dict) or approval.get("id") != approval_id:
@@ -340,6 +341,11 @@ class InMemoryConversationStore:
             if reason is not None:
                 updated["reason"] = reason
             message.approval = updated
+            matched = True
+        if matched:
+            conversation = self._conversations.get((actor, conversation_id))
+            if conversation is not None:
+                conversation.updated_at = utcnow()
 
     async def delete(self, actor: str, conversation_id: str) -> bool:
         key = (actor, conversation_id)
@@ -602,29 +608,46 @@ class PostgresConversationStore:
         decided_by: str | None = None,
         reason: str | None = None,
     ) -> None:
+        now = utcnow()
         async with await self._connect() as conn:
-            await conn.execute(
-                """
-                UPDATE brass_chat_messages
-                SET approval = coalesce(approval, '{}'::jsonb)
-                    || jsonb_build_object(
-                        'status', %s::text,
-                        'decided_by', %s::text,
-                        'reason', %s::text
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    UPDATE brass_chat_messages
+                    SET approval = coalesce(approval, '{}'::jsonb)
+                        || jsonb_build_object('status', %s::text)
+                        || CASE
+                            WHEN %s::text IS NOT NULL
+                            THEN jsonb_build_object('decided_by', %s::text)
+                            ELSE '{}'::jsonb
+                        END
+                        || CASE
+                            WHEN %s::text IS NOT NULL
+                            THEN jsonb_build_object('reason', %s::text)
+                            ELSE '{}'::jsonb
+                        END
+                    WHERE actor = %s
+                      AND conversation_id = %s
+                      AND approval->>'id' = %s
+                    """,
+                    (
+                        status,
+                        decided_by,
+                        decided_by,
+                        reason,
+                        reason,
+                        actor,
+                        conversation_id,
+                        approval_id,
+                    ),
+                )
+                matched = cur.rowcount > 0
+                if matched:
+                    await cur.execute(
+                        "UPDATE brass_chat_conversations "
+                        "SET updated_at = %s WHERE actor = %s AND id = %s",
+                        (now, actor, conversation_id),
                     )
-                WHERE actor = %s
-                  AND conversation_id = %s
-                  AND approval->>'id' = %s
-                """,
-                (
-                    status,
-                    decided_by,
-                    reason,
-                    actor,
-                    conversation_id,
-                    approval_id,
-                ),
-            )
             await conn.commit()
 
     async def delete(self, actor: str, conversation_id: str) -> bool:

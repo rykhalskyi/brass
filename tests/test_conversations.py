@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from app.agents.registry import AgentCard, AgentRegistry
+from app.api.chat import ChatRequest, chat_completions
 from app.config import get_settings
 from app.main import app
 from app.persistence.approvals import ApprovalRecord, utcnow
@@ -20,7 +22,12 @@ from app.persistence.conversations import (
     new_message_id,
     valid_conversation_id,
 )
+from app.security.context import UserContext
 from app.services.chat_history import latest_user_content, record_approval_resume
+from app.services.redaction import (
+    sanitize_approval_metadata,
+    sanitize_stored_chat_content,
+)
 from app.services.tracing import trace_url_for
 
 USER_TOKEN = "user-token"
@@ -405,6 +412,300 @@ def test_approval_resume_appends_result_and_updates_card():
     assert messages[0].approval["decided_by"] == "user:alice"
     assert messages[1].content == "approved and done"
     assert messages[1].trace_id == "trace-resume"
+
+
+def test_sanitization_helpers_strip_approval_capabilities():
+    token = "capability-token-secret"
+    csrf = "csrf-secret"
+    marker = json.dumps(
+        {
+            "id": "apr_1",
+            "status": "pending",
+            "server": "sandbox",
+            "tool": "exec",
+            "preview": {"cmd": "echo hi"},
+            "token": token,
+            "csrf": csrf,
+            "fallback_url": (
+                f"https://brass.test/approvals/apr_1#token={token}&csrf={csrf}"
+            ),
+            "form_action": "https://brass.test/approvals/apr_1/decision",
+            "inline": True,
+        }
+    )
+    content = (
+        "**Approval required:** `sandbox__exec`\n\n"
+        f"[Review and approve](https://brass.test/approvals/apr_1#token={token}&csrf={csrf})\n\n"
+        f"<!-- brass:approval:{marker} -->\n\nKeep reading."
+    )
+    cleaned = sanitize_stored_chat_content(content)
+    assert "brass:approval:" not in cleaned
+    assert token not in cleaned
+    assert csrf not in cleaned
+    assert "Review and approve" not in cleaned
+    assert "Keep reading." in cleaned
+
+    sanitized = sanitize_approval_metadata(json.loads(marker))
+    assert sanitized is not None
+    assert set(sanitized) == {"id", "status", "server", "tool", "preview"}
+    assert sanitized["id"] == "apr_1"
+    assert "token" not in sanitized
+    assert "csrf" not in sanitized
+    assert "fallback_url" not in sanitized
+    assert "form_action" not in sanitized
+    encoded = json.dumps(sanitized)
+    assert token not in encoded
+    assert csrf not in encoded
+
+
+def test_chat_approval_turn_is_persisted_without_capability_secrets(monkeypatch):
+    token = "capability-token-123"
+    csrf = "csrf-456"
+    approval = {
+        "id": "apr_cap_1",
+        "status": "pending",
+        "server": "sandbox",
+        "tool": "exec",
+        "preview": {"cmd": "echo hi", "api_key": "super-secret"},
+        "expires_at": "2026-12-28T12:00:00+00:00",
+        "conversation_id": "conv-cap-1",
+        "workflow_id": "wf-1",
+        "node_id": "approve",
+        "token": token,
+        "csrf": csrf,
+        "fallback_url": (
+            f"https://brass.test/approvals/apr_cap_1#token={token}&csrf={csrf}"
+        ),
+        "form_action": "https://brass.test/approvals/apr_cap_1/decision",
+        "inline": True,
+    }
+    marker = (
+        f"<!-- brass:approval:{json.dumps(approval, sort_keys=True)} -->"
+    )
+    final = (
+        "**Approval required:** `sandbox__exec`\n\n"
+        f"[Review and approve](https://brass.test/approvals/apr_cap_1#token={token}&csrf={csrf})"
+        f"\n\n{marker}\n\nWaiting for your decision."
+    )
+
+    class _ApprovalGraph:
+        async def ainvoke(self, state, config):
+            return {
+                "status": "approval_required",
+                "final": final,
+                "agent_id": "general_assistant",
+                "approval": approval,
+                "approval_id": approval["id"],
+                "citations": [],
+            }
+
+    _enable_auth(monkeypatch)
+    with TestClient(app) as client:
+        app.state.graph = _ApprovalGraph()
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "general_assistant",
+                "conversation_id": "conv-cap-1",
+                "messages": [{"role": "user", "content": "run it"}],
+            },
+            headers=_user_headers("alice"),
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert "brass:approval:" in body["choices"][0]["message"]["content"]
+        assert body["brass"]["approval"]["id"] == "apr_cap_1"
+        assert "token" not in body["brass"]["approval"]
+        assert "csrf" not in body["brass"]["approval"]
+        assert "fallback_url" not in body["brass"]["approval"]
+        assert "form_action" not in body["brass"]["approval"]
+
+        detail = client.get("/api/conversations/conv-cap-1", headers=_user_headers("alice"))
+        assert detail.status_code == 200, detail.text
+        assistant = detail.json()["messages"][-1]
+        assert "brass:approval:" not in assistant["content"]
+        assert token not in assistant["content"]
+        assert csrf not in assistant["content"]
+        assert "Review and approve" not in assistant["content"]
+        assert "Waiting for your decision." in assistant["content"]
+        stored_approval = assistant["approval"]
+        assert set(stored_approval) == {
+            "id",
+            "status",
+            "server",
+            "tool",
+            "preview",
+            "expires_at",
+            "workflow_id",
+            "node_id",
+        }
+        assert stored_approval["id"] == "apr_cap_1"
+        assert stored_approval["status"] == "pending"
+        assert stored_approval["server"] == "sandbox"
+        assert stored_approval["tool"] == "exec"
+        assert stored_approval["workflow_id"] == "wf-1"
+        assert stored_approval["node_id"] == "approve"
+        assert stored_approval["preview"]["api_key"] == "[redacted]"
+        for key in ("token", "csrf", "fallback_url", "form_action", "inline"):
+            assert key not in stored_approval
+        serialized = json.dumps(detail.json())
+        assert token not in serialized
+        assert csrf not in serialized
+        assert "super-secret" not in serialized
+
+
+def test_chat_rejects_invalid_conversation_ids(monkeypatch):
+    _enable_auth(monkeypatch)
+    with TestClient(app) as client:
+        bad_body = client.post(
+            "/v1/chat/completions",
+            json={
+                "conversation_id": "bad id!",
+                "messages": [{"role": "user", "content": "hi"}],
+            },
+            headers=_user_headers("alice"),
+        )
+        assert bad_body.status_code == 422
+        assert bad_body.json() == {"error": "invalid conversation_id"}
+        bad_header = client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+            headers={**_user_headers("alice"), "X-Conversation-Id": "../escape"},
+        )
+        assert bad_header.status_code == 422
+        assert bad_header.json() == {"error": "invalid conversation_id"}
+        listed = client.get("/api/conversations", headers=_user_headers("alice"))
+        assert listed.status_code == 200
+        assert listed.json()["items"] == []
+
+
+def test_in_memory_update_approval_preserves_fields_and_bumps_updated_at(monkeypatch):
+    from datetime import timedelta as _timedelta
+
+    store = InMemoryConversationStore()
+    conversation = asyncio.run(store.create("user:alice"))
+    asyncio.run(
+        store.append(
+            "user:alice",
+            conversation.id,
+            ChatMessage(
+                id=new_message_id(),
+                conversation_id=conversation.id,
+                role="assistant",
+                content="approval",
+                approval={"id": "apr_1", "status": "pending", "tool": "exec"},
+            ),
+        )
+    )
+    asyncio.run(
+        store.update_approval(
+            "user:alice",
+            conversation.id,
+            "apr_1",
+            status="approved",
+            decided_by="admin:carol",
+            reason="ok",
+        )
+    )
+    first = asyncio.run(store.get("user:alice", conversation.id))
+    assert first is not None
+    future = first.updated_at + _timedelta(seconds=30)
+    monkeypatch.setattr("app.persistence.conversations.utcnow", lambda: future)
+    asyncio.run(
+        store.update_approval(
+            "user:alice",
+            conversation.id,
+            "apr_1",
+            status="expired",
+        )
+    )
+    messages = asyncio.run(store.messages("user:alice", conversation.id))
+    assert messages[0].approval is not None
+    assert messages[0].approval["status"] == "expired"
+    assert messages[0].approval["decided_by"] == "admin:carol"
+    assert messages[0].approval["reason"] == "ok"
+    refreshed = asyncio.run(store.get("user:alice", conversation.id))
+    assert refreshed is not None
+    assert refreshed.updated_at == future
+
+
+async def test_stream_disconnect_persists_cancelled_turn():
+    conversation_store = InMemoryConversationStore()
+    graph_cancelled = asyncio.Event()
+
+    class _SlowGraph:
+        async def astream(self, state, config, stream_mode):
+            try:
+                yield {
+                    "id": "chatcmpl-slow",
+                    "object": "chat.completion.chunk",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": "partial answer"},
+                            "finish_reason": None,
+                        }
+                    ],
+                }
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                graph_cancelled.set()
+                raise
+
+    state = SimpleNamespace(
+        registry=AgentRegistry(
+            [AgentCard(id="general_assistant", name="General", routable=True)]
+        ),
+        workflow_registry=None,
+        graph=_SlowGraph(),
+        run_manager=None,
+        authorizer=None,
+        conversation_store=conversation_store,
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=state),
+        headers={},
+    )
+    response = await chat_completions(
+        ChatRequest(
+            conversation_id="conv-abort-1",
+            stream=True,
+            messages=[{"role": "user", "content": "start"}],
+        ),
+        request,  # type: ignore[arg-type]
+        UserContext(user_id="alice", auth_method="forwarded"),
+    )
+    iterator = response.body_iterator
+    first_frame = await anext(iterator)
+    assert "partial answer" in first_frame
+
+    await iterator.aclose()
+    await asyncio.wait_for(graph_cancelled.wait(), timeout=1)
+
+    messages = await conversation_store.messages("user:alice", "conv-abort-1")
+    assert [(message.role, message.content, message.status) for message in messages] == [
+        ("user", "start", None),
+        ("assistant", "partial answer", "cancelled"),
+    ]
+
+
+def test_lifespan_fails_when_configured_conversation_store_schema_fails(monkeypatch):
+    class _BrokenConversationStore:
+        async def ensure_schema(self):
+            raise RuntimeError("conversation store unavailable")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://fake/brass")
+    monkeypatch.setenv("APPROVAL_BACKEND", "webhook")
+    monkeypatch.setenv("APPROVAL_URL", "")
+    monkeypatch.setenv("ROUTING_ENABLED", "false")
+    monkeypatch.setattr(
+        "app.main.make_conversation_store",
+        lambda _url: _BrokenConversationStore(),
+    )
+    get_settings.cache_clear()
+    with pytest.raises(RuntimeError, match="conversation store unavailable"):
+        with TestClient(app):
+            pass
 
 
 def test_trace_url_for_builds_langfuse_link(monkeypatch):

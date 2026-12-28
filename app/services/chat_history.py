@@ -15,6 +15,7 @@ from ..persistence.conversations import (
     new_message_id,
     valid_conversation_id,
 )
+from .redaction import sanitize_approval_metadata, sanitize_stored_chat_content
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +53,19 @@ async def record_chat_turn(
     approval: dict[str, Any] | None = None,
 ) -> None:
     """Append the latest user turn and assistant reply; never break chat on store errors."""
-    if store is None or not valid_conversation_id(conversation_id):
+    if store is None:
+        return
+    if not valid_conversation_id(conversation_id):
+        logger.warning("skipping chat persistence; invalid conversation id")
         return
     user_content = latest_user_content(messages)
     title_hint = user_content or ""
+    stored_content = (
+        sanitize_stored_chat_content(assistant_content)
+        if assistant_content is not None
+        else None
+    )
+    stored_approval = sanitize_approval_metadata(approval)
     try:
         if user_content:
             await store.append(
@@ -72,7 +82,7 @@ async def record_chat_turn(
                 title_hint=title_hint,
                 model=model,
             )
-        if assistant_content:
+        if stored_content:
             await store.append(
                 actor,
                 conversation_id,
@@ -80,7 +90,7 @@ async def record_chat_turn(
                     id=new_message_id(),
                     conversation_id=conversation_id,
                     role="assistant",
-                    content=assistant_content,
+                    content=stored_content,
                     created_at=_now(),
                     request_id=request_id,
                     trace_id=trace_id,
@@ -88,7 +98,7 @@ async def record_chat_turn(
                     workflow_id=workflow_id,
                     status=status,
                     citations=list(citations or []),
-                    approval=approval,
+                    approval=stored_approval,
                 ),
                 title_hint=title_hint,
                 model=model,
@@ -134,6 +144,9 @@ async def record_approval_resume(
         status = resumed.get("status")
         if not content or status == "failed":
             return
+        stored_content = sanitize_stored_chat_content(str(content))
+        if not stored_content:
+            return
         await store.append(
             record.actor,
             conversation_id,
@@ -141,7 +154,7 @@ async def record_approval_resume(
                 id=new_message_id(),
                 conversation_id=conversation_id,
                 role="assistant",
-                content=str(content),
+                content=stored_content,
                 created_at=_now(),
                 request_id=record.request_id,
                 trace_id=trace_id or resumed.get("trace_id"),
@@ -149,7 +162,7 @@ async def record_approval_resume(
                 workflow_id=resumed.get("workflow_id") or record.workflow_id,
                 status=status,
                 citations=list(resumed.get("citations") or []),
-                approval=resumed.get("approval"),
+                approval=sanitize_approval_metadata(resumed.get("approval")),
             ),
         )
     except ConversationAccessError:

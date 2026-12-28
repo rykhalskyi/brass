@@ -12,11 +12,12 @@ from pydantic import BaseModel
 from starlette.types import Send
 
 from ..orchestration.workflows import resolve_workflow_registry, workflow_agent_ids
+from ..persistence.conversations import valid_conversation_id
 from ..security.auth import require_user
 from ..security.context import UserContext
 from ..services.audit import audit_security_event
 from ..services.chat_history import record_chat_turn
-from ..services.redaction import scrub_approval_secrets
+from ..services.redaction import sanitize_approval_metadata, scrub_approval_secrets
 from ..services.tracing import request_trace, trace_url_for
 
 router = APIRouter()
@@ -213,9 +214,19 @@ async def chat_completions(
         getattr(request.app.state, "workflow_registry", None)
     )
     request_id = f"chatcmpl-{uuid.uuid4().hex}"
-    conversation_id = (
-        body.conversation_id or request.headers.get("X-Conversation-Id") or uuid.uuid4().hex
+    requested_conversation_id = (
+        body.conversation_id
+        if body.conversation_id is not None
+        else request.headers.get("X-Conversation-Id")
     )
+    if requested_conversation_id is not None and not valid_conversation_id(
+        requested_conversation_id
+    ):
+        return JSONResponse(
+            status_code=422,
+            content={"error": "invalid conversation_id"},
+        )
+    conversation_id = requested_conversation_id or uuid.uuid4().hex
     model_selection = body.model or "brass"
     conversation_store = getattr(request.app.state, "conversation_store", None)
 
@@ -333,6 +344,32 @@ async def chat_completions(
             meta_approval: dict[str, Any] | None = None
             meta_route: dict[str, Any] | None = None
             persist = True
+            persisted = False
+
+            async def persist_turn() -> None:
+                nonlocal persisted
+                if (
+                    persisted
+                    or not persist
+                    or status in ("forbidden", "stale_config")
+                ):
+                    return
+                persisted = True
+                await record_chat_turn(
+                    conversation_store,
+                    actor=user.actor,
+                    conversation_id=conversation_id,
+                    model=model_selection,
+                    messages=body.messages,
+                    assistant_content=final_content or None,
+                    request_id=request_id,
+                    trace_id=trace_id,
+                    agent_id=meta_agent_id,
+                    workflow_id=meta_workflow_id,
+                    status=status,
+                    citations=meta_citations,
+                    approval=meta_approval,
+                )
 
             async def run_graph_stream() -> None:
                 generator = request.app.state.graph.astream(
@@ -408,6 +445,7 @@ async def chat_completions(
                         if error is not None:
                             status = "failed"
                             if not started:
+                                persist = False
                                 raise error
                             logger.error("streaming completion failed: %s", error)
                             trace.update(level="ERROR", status_message=str(error))
@@ -481,11 +519,15 @@ async def chat_completions(
                         )
             except asyncio.CancelledError:
                 status = "cancelled"
+                if not final_content:
+                    final_content = "".join(parts) or "Run cancelled."
                 if graph_task is not None and not graph_task.done():
                     graph_task.cancel()
                 raise
             except GeneratorExit:
                 status = "cancelled"
+                if not final_content:
+                    final_content = "".join(parts) or "Run cancelled."
                 if graph_task is not None and not graph_task.done():
                     graph_task.cancel()
                 raise
@@ -497,22 +539,7 @@ async def chat_completions(
                         approval_id=approval_id,
                         token=run_token,
                     )
-            if persist and status not in ("forbidden", "stale_config"):
-                await record_chat_turn(
-                    conversation_store,
-                    actor=user.actor,
-                    conversation_id=conversation_id,
-                    model=model_selection,
-                    messages=body.messages,
-                    assistant_content=final_content or None,
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    agent_id=meta_agent_id,
-                    workflow_id=meta_workflow_id,
-                    status=status,
-                    citations=meta_citations,
-                    approval=meta_approval,
-                )
+                await persist_turn()
             brass_meta = {
                 "conversation_id": conversation_id,
                 "workflow_id": meta_workflow_id,
@@ -520,7 +547,7 @@ async def chat_completions(
                 "route": meta_route,
                 "citations": meta_citations,
                 "status": status,
-                "approval": meta_approval,
+                "approval": sanitize_approval_metadata(meta_approval),
                 "trace_id": trace_id,
                 "trace_url": trace_url_for(trace_id),
             }
@@ -736,7 +763,7 @@ async def chat_completions(
             "route": result.get("route"),
             "citations": result.get("citations", []),
             "status": result.get("status"),
-            "approval": result.get("approval"),
+            "approval": sanitize_approval_metadata(result.get("approval")),
             "trace_id": trace_id,
             "trace_url": trace_url_for(trace_id),
         },
