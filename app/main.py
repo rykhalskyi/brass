@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse, Response
 from . import __version__
 from .agents.factory import AgentFactory
 from .agents.registry import AgentRegistry
-from .api import admin, approvals, chat, health, models
+from .api import admin, approvals, chat, conversations, health, models
 from .api.admin_models import (
     AdminApiError,
     admin_error_response,
@@ -24,6 +24,7 @@ from .orchestration.router import Router
 from .orchestration.workflows import WorkflowRegistryManager
 from .persistence.approvals import make_approval_store
 from .persistence.checkpoints import make_checkpointer
+from .persistence.conversations import make_conversation_store
 from .persistence.registry import make_registry_store
 from .registries.mcp_registry import McpRegistry
 from .registries.script_registry import ScriptRegistry
@@ -96,6 +97,9 @@ async def lifespan(app: FastAPI):
             approval_store, ttl_seconds=settings.approval_ttl_seconds
         )
     app.state.approver = approver
+    conversation_store = make_conversation_store(settings.database_url)
+    await conversation_store.ensure_schema()
+    app.state.conversation_store = conversation_store
 
     sandbox_yaml_config = SandboxConfig.load(settings.sandbox_config_file)
     sandbox_overrides = {
@@ -321,4 +325,5 @@ app.include_router(health.router)
 app.include_router(models.router)
 app.include_router(chat.router)
 app.include_router(approvals.router)
+app.include_router(conversations.router)
 app.include_router(admin.router)

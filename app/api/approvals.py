@@ -25,6 +25,7 @@ from ..persistence.approvals import (
 from ..security.auth import require_user
 from ..security.context import UserContext, thread_id_for
 from ..services.audit import audit_security_event
+from ..services.chat_history import record_approval_resume
 from ..services.tracing import request_trace
 
 router = APIRouter()
@@ -55,10 +56,12 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": message})
 
 
-def _result_summary(result: dict[str, Any] | None) -> dict[str, Any] | None:
+def _result_summary(
+    result: dict[str, Any] | None, *, trace_id: str | None = None
+) -> dict[str, Any] | None:
     if result is None:
         return None
-    return {
+    summary = {
         "status": result.get("status"),
         "final": result.get("final"),
         "agent_id": result.get("agent_id"),
@@ -67,6 +70,9 @@ def _result_summary(result: dict[str, Any] | None) -> dict[str, Any] | None:
         "approval_id": result.get("approval_id"),
         "citations": result.get("citations", []),
     }
+    if trace_id:
+        summary["trace_id"] = trace_id
+    return summary
 
 
 def _failed_resume(record: ApprovalRecord) -> dict[str, Any]:
@@ -159,6 +165,7 @@ async def resume_record(
     result: dict[str, Any] = {}
     status = "failed"
     graph_task: asyncio.Task[Any] | None = None
+    trace_id: str | None = None
     trace_thread_id = thread_id_for(stored_user, conversation_id)
     trace_user_id = stored_user.user_id or (
         f"service:{stored_user.service_id}" if stored_user.service_id else None
@@ -170,6 +177,7 @@ async def resume_record(
         tags=["brass", "approval_resume"],
         user_id=trace_user_id,
     ) as trace:
+        trace_id = trace.trace_id
         try:
             graph_task = asyncio.create_task(graph.ainvoke(state, config=config))
             if run_manager is not None:
@@ -221,7 +229,23 @@ async def resume_record(
                     approval_id=result.get("approval_id"),
                     token=run_token,
                 )
-    return _result_summary(result)
+    return _result_summary(result, trace_id=trace_id)
+
+
+async def _sync_conversation_history(
+    request: Request,
+    record: ApprovalRecord,
+    resumed: dict[str, Any] | None,
+) -> None:
+    store = getattr(request.app.state, "conversation_store", None)
+    if store is None:
+        return
+    try:
+        await record_approval_resume(store, record, resumed)
+    except Exception:
+        logger.exception(
+            "failed to sync conversation history for approval %s", record.id
+        )
 
 
 async def _resume(
@@ -254,7 +278,9 @@ async def _resume(
             )
         except Exception:
             logger.exception("failed to mark approval %s failed", record.id)
+        await _sync_conversation_history(request, record, None)
         return _failed_resume(record), "failed", "approval resume failed"
+    await _sync_conversation_history(request, record, resumed)
     if resumed is None:
         try:
             await store.update_resume(record.id, status="skipped")
@@ -398,6 +424,7 @@ async def list_approvals(
     user: Annotated[UserContext, Depends(require_user)],
     status: str | None = Query(default="pending"),
     scope: Literal["mine", "all"] = Query(default="mine"),
+    conversation_id: str | None = Query(default=None, max_length=128),
 ):
     store = await _store(request)
     actor = None if scope == "all" and _is_admin(user) else user.actor
@@ -407,6 +434,10 @@ async def list_approvals(
     except Exception:
         logger.exception("failed to list approvals")
         return _error(503, "approval store unavailable")
+    if conversation_id:
+        records = [
+            record for record in records if record.conversation_id == conversation_id
+        ]
     return {"approvals": [record.public_dict() for record in records]}
 
 

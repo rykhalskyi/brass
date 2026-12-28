@@ -56,6 +56,7 @@ def _backend_app(seen: list[dict]) -> FastAPI:
                 "user": request.headers.get("x-openwebui-user-id"),
                 "name": request.headers.get("x-openwebui-user-name"),
                 "role": request.headers.get("x-openwebui-user-role"),
+                "email": request.headers.get("x-openwebui-user-email"),
             }
         )
         return {"path": path}
@@ -69,6 +70,7 @@ def _backend_app(seen: list[dict]) -> FastAPI:
                 "user": request.headers.get("x-openwebui-user-id"),
                 "name": request.headers.get("x-openwebui-user-name"),
                 "role": request.headers.get("x-openwebui-user-role"),
+                "email": request.headers.get("x-openwebui-user-email"),
             }
         )
         return {"ok": True}
@@ -117,6 +119,87 @@ def test_account_config_requires_matching_admin_token():
         assert "operator" in str(exc)
     else:
         raise AssertionError("missing operator token should fail closed")
+
+
+def _accounts_raw_with_chat_user() -> str:
+    payload = json.loads(_accounts_raw())
+    payload["accounts"].append(
+        {
+            "username": "alice",
+            "password_hash": hash_password("alice-pass", iterations=_ITERATIONS),
+            "role": "user",
+            "display_name": "Chat User",
+        }
+    )
+    return json.dumps(payload)
+
+
+def test_chat_user_account_does_not_need_admin_token_or_admin_access():
+    accounts = load_accounts(
+        accounts_file=None,
+        raw_accounts=_accounts_raw_with_chat_user(),
+        admin_tokens_raw="admin:admin:tok-a,operator:operator:tok-b",
+    )
+    by_name = {account.username: account for account in accounts}
+    assert by_name["alice"].role == "user"
+    assert by_name["alice"].admin_token == ""
+    assert by_name["alice"].actor == "user:alice"
+    assert by_name["admin"].actor == "admin:admin"
+
+    seen: list[dict] = []
+    app = create_app(
+        _settings(
+            seen,
+            accounts_raw=_accounts_raw_with_chat_user(),
+            admin_tokens="admin:admin:admin-token,operator:operator:operator-token",
+        )
+    )
+    with TestClient(app) as client:
+        login = client.post(
+            "/bff/login", json={"username": "alice", "password": "alice-pass"}
+        )
+        assert login.status_code == 200, login.text
+        body = login.json()
+        assert body["user"]["role"] == "user"
+        assert body["user"]["actor"] == "user:alice"
+        csrf = body["csrf_token"]
+
+        chat = client.post(
+            "/v1/chat/completions",
+            json={"model": "brass", "messages": []},
+            headers={"X-Brass-CSRF": csrf},
+        )
+        assert chat.status_code == 200, chat.text
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+        assert seen[-1]["user"] == "alice"
+        assert seen[-1]["role"] == "user"
+
+        conversations = client.get("/api/conversations")
+        assert conversations.status_code == 200
+        assert seen[-1]["path"] == "/api/conversations"
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+        assert seen[-1]["user"] == "alice"
+
+        picker = client.get("/api/chat/models")
+        assert picker.status_code == 200
+        assert seen[-1]["path"] == "/api/chat/models"
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+
+        approvals = client.get("/api/approvals?status=pending&conversation_id=conv-1")
+        assert approvals.status_code == 200
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+
+        seen_before_denied = len(seen)
+        denied_me = client.get("/api/me")
+        assert denied_me.status_code == 403
+        assert denied_me.json()["error"] == "admin_required"
+        denied_runs = client.get("/api/runs")
+        assert denied_runs.status_code == 403
+        denied_post = client.post(
+            "/api/agents", json={"id": "x"}, headers={"X-Brass-CSRF": csrf}
+        )
+        assert denied_post.status_code == 403
+        assert len(seen) == seen_before_denied
 
 
 def test_login_session_cookie_csrf_and_token_injection():
@@ -232,6 +315,52 @@ def test_secure_cookie_flag_and_role_token_mapping():
         response = client.post("/api/agents", json={}, headers={"X-Brass-CSRF": csrf})
         assert response.status_code == 200
         assert seen[-1]["authorization"] == "Bearer operator-token"
+
+
+def test_bff_never_forwards_client_supplied_identity_headers():
+    seen: list[dict] = []
+    spoofed = {
+        "X-OpenWebUI-User-Id": "evil",
+        "X-OpenWebUI-User-Name": "Evil",
+        "X-OpenWebUI-User-Role": "admin",
+        "X-OpenWebUI-User-Email": "evil@example.test",
+    }
+    app = create_app(_settings(seen, forward_identity=False))
+    with TestClient(app) as client:
+        login = client.post("/bff/login", json={"username": "admin", "password": "admin-pass"})
+        assert login.status_code == 200
+        csrf = login.json()["csrf_token"]
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "brass"},
+            headers={**spoofed, "X-Brass-CSRF": csrf},
+        )
+        assert response.status_code == 200
+        assert seen[-1]["authorization"] == "Bearer chat-token"
+        assert seen[-1]["user"] is None
+        assert seen[-1]["name"] is None
+        assert seen[-1]["role"] is None
+        assert seen[-1]["email"] is None
+
+    forwarding_seen: list[dict] = []
+    forwarding_app = create_app(_settings(forwarding_seen, forward_identity=True))
+    with TestClient(forwarding_app) as client:
+        login = client.post(
+            "/bff/login", json={"username": "admin", "password": "admin-pass"}
+        )
+        assert login.status_code == 200
+        csrf = login.json()["csrf_token"]
+        response = client.post(
+            "/v1/chat/completions",
+            json={"model": "brass"},
+            headers={**spoofed, "X-Brass-CSRF": csrf},
+        )
+        assert response.status_code == 200
+        assert forwarding_seen[-1]["authorization"] == "Bearer chat-token"
+        assert forwarding_seen[-1]["user"] == "admin"
+        assert forwarding_seen[-1]["name"] == "Local Admin"
+        assert forwarding_seen[-1]["role"] == "admin"
+        assert forwarding_seen[-1]["email"] is None
 
 
 def test_login_throttle_after_repeated_failures():

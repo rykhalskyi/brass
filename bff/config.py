@@ -11,8 +11,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, field_validator
 
-Role = Literal["viewer", "operator", "admin"]
-_ROLE_RANK = {"viewer": 0, "operator": 1, "admin": 2}
+Role = Literal["user", "viewer", "operator", "admin"]
+_ADMIN_ROLE_RANK = {"viewer": 0, "operator": 1, "admin": 2}
 
 
 class AccountConfigError(ValueError):
@@ -38,7 +38,13 @@ class Account(BaseModel):
         return value
 
     @property
+    def is_admin_role(self) -> bool:
+        return self.role in _ADMIN_ROLE_RANK
+
+    @property
     def actor(self) -> str:
+        if not self.is_admin_role:
+            return f"user:{self.username}"
         return f"admin:{self.username}"
 
 
@@ -54,7 +60,7 @@ def parse_admin_tokens(raw: str) -> dict[tuple[str, str], str]:
                 f"BRASS_WEB_ADMIN_TOKENS entry {index} must be principal_id:role:token"
             )
         principal_id, role, token = (part.strip() for part in parts)
-        if not principal_id or not token or role not in _ROLE_RANK:
+        if not principal_id or not token or role not in _ADMIN_ROLE_RANK:
             raise AccountConfigError(
                 f"BRASS_WEB_ADMIN_TOKENS entry {index} must be principal_id:role:token"
             )
@@ -107,13 +113,15 @@ def load_accounts(
         if account.username in seen:
             raise AccountConfigError(f"duplicate account username {account.username!r}")
         seen.add(account.username)
-        admin_token = token_map.get((account.username, account.role))
-        if admin_token is None:
-            raise AccountConfigError(
-                "account "
-                f"{account.username!r} ({account.role}) has no matching "
-                "BRASS_WEB_ADMIN_TOKENS entry"
-            )
+        admin_token = ""
+        if account.is_admin_role:
+            admin_token = token_map.get((account.username, account.role), "")
+            if not admin_token:
+                raise AccountConfigError(
+                    "account "
+                    f"{account.username!r} ({account.role}) has no matching "
+                    "BRASS_WEB_ADMIN_TOKENS entry"
+                )
         accounts.append(account.model_copy(update={"admin_token": admin_token}))
     return accounts
 

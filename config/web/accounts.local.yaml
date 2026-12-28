@@ -1,5 +1,5 @@
 # Local Docker development accounts for brass-web (D-56).
-# Credentials: admin / admin, operator / operator.
+# Credentials: admin / admin, operator / operator, user / user (chat-only).
 # Replace this file with a Kubernetes Secret in real deployments; never commit
 # production password hashes or tokens here.
 accounts:
@@ -11,3 +11,7 @@ accounts:
     display_name: Local Operator
     role: operator
     password_hash: "pbkdf2_sha256$600000$1isAJU6lrrEEnQD3+TQqMw==$PvDE4v01kLmyDz0khFL4DOKRFx/JuXK7JlPrXeqAo9o="
+  - username: user
+    display_name: Local Chat User
+    role: user
+    password_hash: "pbkdf2_sha256$600000$Kd3vyxLJpaRssfhNhUZKag==$95roK+BrJ6oUx+sxqdHb0WZ0Czp8TU3cFc7ijp3zKf4="

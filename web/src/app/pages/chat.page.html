@@ -1,0 +1,268 @@
+<section class="chat-page">
+  <aside class="chat-sidebar" aria-label="Conversations">
+    <header class="sidebar-head">
+      <div>
+        <p class="sidebar-kicker">History</p>
+        <h2 class="sidebar-title">Conversations</h2>
+      </div>
+      <div class="sidebar-actions">
+        <button
+          class="btn btn-ghost btn-sm btn-icon"
+          type="button"
+          title="Refresh conversations"
+          aria-label="Refresh conversations"
+          (click)="loadConversations()"
+          [disabled]="conversationsLoading()"
+        >
+          <svg lucideRefreshCw [size]="14" [strokeWidth]="1.5" [class.spin]="conversationsLoading()"></svg>
+        </button>
+        <button
+          class="btn btn-primary btn-sm"
+          type="button"
+          (click)="newConversation()"
+          [disabled]="streaming()"
+        >
+          <svg lucidePlus [size]="14" [strokeWidth]="1.5"></svg>
+          <span>New chat</span>
+        </button>
+      </div>
+    </header>
+
+    @if (conversationsError()) {
+      <div class="inline-error" role="alert">
+        <span>{{ conversationsError() }}</span>
+        <button class="btn btn-ghost btn-sm" type="button" (click)="loadConversations()">Retry</button>
+      </div>
+    }
+
+    @if (conversationsLoading() && !conversations()) {
+      <p class="state-text">Loading conversations…</p>
+    } @else if ((conversations()?.length ?? 0) === 0) {
+      <div class="sidebar-empty">
+        <p>No conversations yet.</p>
+        <p class="muted">Start one and it will appear here.</p>
+      </div>
+    } @else {
+      <nav class="conversation-list">
+        @for (conversation of conversations() ?? []; track conversation.id) {
+          <button
+            class="conversation-item"
+            type="button"
+            [class.is-active]="activeConversationId() === conversation.id"
+            [disabled]="streaming()"
+            (click)="openConversation(conversation)"
+          >
+            <span class="conversation-title">{{ conversation.title }}</span>
+            <span class="conversation-meta mono">
+              {{ conversation.model }} · {{ formatTime(conversation.updated_at) }}
+            </span>
+          </button>
+        }
+      </nav>
+    }
+  </aside>
+
+  <section class="chat-main">
+    <header class="chat-head">
+      <div class="chat-heading">
+        <p class="page-kicker">Chat</p>
+        <h1>{{ activeTitle() }}</h1>
+      </div>
+      <div class="model-picker">
+        <label class="picker-label mono" for="chat-model">Target</label>
+        <select
+          id="chat-model"
+          class="filter-select"
+          [value]="selectedModel()"
+          (change)="selectModel($event)"
+          [disabled]="streaming() || modelsLoading()"
+        >
+          @for (model of models(); track model.id) {
+            <option [value]="model.id">{{ modelLabel(model) }}</option>
+          }
+        </select>
+        @if (selectedModelOption()?.description) {
+          <p class="picker-hint">{{ selectedModelOption()?.description }}</p>
+        }
+      </div>
+    </header>
+
+    @if (modelsError()) {
+      <div class="inline-error chat-banner" role="alert">
+        <span>{{ modelsError() }}</span>
+        <button class="btn btn-ghost btn-sm" type="button" (click)="loadModels()">Retry</button>
+      </div>
+    }
+
+    <div class="chat-scroll">
+      @if (messagesLoading()) {
+        <p class="state-text">Loading messages…</p>
+      } @else if (messagesError()) {
+        <div class="inline-error" role="alert">
+          <span>{{ messagesError() }}</span>
+          <button class="btn btn-ghost btn-sm" type="button" (click)="retryMessages()">Retry</button>
+        </div>
+      } @else if (messages().length === 0) {
+        <div class="welcome">
+          <div class="welcome-mark">
+            <img src="logo.svg" width="36" height="36" alt="">
+          </div>
+          <h2>Talk to Brass</h2>
+          <p>
+            Route with <span class="mono">brass</span> or pick a specialist or workflow above.
+            Replies stream in live, approvals can be decided inline and traces link back to Langfuse.
+          </p>
+        </div>
+      } @else {
+        <div class="message-list">
+          @for (message of messages(); track message.id) {
+            <article
+              class="message"
+              [class.is-user]="message.role === 'user'"
+              [class.is-assistant]="message.role !== 'user'"
+            >
+              <header class="message-head">
+                <span class="message-role mono">{{ message.role === 'user' ? 'You' : 'Brass' }}</span>
+                @if (message.status === 'cancelled' || message.status === 'failed') {
+                  <span class="status-badge" data-tone="bad">
+                    <span class="status-dot"></span>
+                    {{ message.status }}
+                  </span>
+                }
+                <span class="message-time mono">{{ formatTime(message.created_at) }}</span>
+              </header>
+
+              @if (message.role === 'user') {
+                <div class="user-text">{{ message.content }}</div>
+              } @else {
+                @if (message.streaming && !assistantText(message) && !message.approval) {
+                  <div class="typing" aria-label="Brass is responding">
+                    <span></span><span></span><span></span>
+                  </div>
+                }
+                @if (assistantText(message)) {
+                  <div class="markdown-body" [innerHTML]="renderAssistant(message)"></div>
+                }
+                @for (approval of approvalsFor(message); track approval.id) {
+                  <section class="approval-card" [attr.data-status]="approval.status">
+                    <header class="approval-top">
+                      <span class="status-badge" [attr.data-tone]="approvalTone(approval)">
+                        <span class="status-dot"></span>
+                        {{ approvalExpired(approval) ? 'expired' : approval.status }}
+                      </span>
+                      <span class="approval-tool mono">
+                        {{ approval.server ?? 'unknown' }}:{{ approval.tool ?? 'unknown tool' }}
+                      </span>
+                    </header>
+                    @if (previewText(approval)) {
+                      <pre class="approval-preview mono">{{ previewText(approval) }}</pre>
+                    }
+                    <p class="approval-meta">
+                      @if (approval.expires_at) {
+                        <span>Expires {{ formatTime(approval.expires_at) }}</span>
+                      }
+                      @if (approval.decided_by) {
+                        <span> · decided by {{ approval.decided_by }}</span>
+                      }
+                      @if (approval.reason) {
+                        <span> · {{ approval.reason }}</span>
+                      }
+                    </p>
+                    @if (approval.status === 'pending' && !approvalExpired(approval)) {
+                      <div class="approval-actions">
+                        <input
+                          class="reason-input"
+                          type="text"
+                          placeholder="Optional decision reason"
+                          [value]="reasonFor(approval.id)"
+                          (input)="updateApprovalReason(approval.id, $event)"
+                          [disabled]="approvalBusy() === approval.id"
+                        />
+                        <div class="approval-buttons">
+                          <button
+                            class="btn btn-primary btn-sm"
+                            type="button"
+                            (click)="decideApproval(approval, 'approve')"
+                            [disabled]="approvalBusy() === approval.id"
+                          >
+                            {{ approvalBusy() === approval.id ? 'Saving…' : 'Approve' }}
+                          </button>
+                          <button
+                            class="btn btn-danger btn-sm"
+                            type="button"
+                            (click)="decideApproval(approval, 'deny')"
+                            [disabled]="approvalBusy() === approval.id"
+                          >
+                            Deny
+                          </button>
+                        </div>
+                      </div>
+                    } @else if (approval.status === 'pending' && approvalExpired(approval)) {
+                      <p class="approval-meta">This approval has expired.</p>
+                    }
+                  </section>
+                }
+                @if (message.trace_url) {
+                  <footer class="message-foot">
+                    <a
+                      class="trace-link"
+                      [href]="message.trace_url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      trace ↗
+                    </a>
+                  </footer>
+                }
+              }
+            </article>
+          }
+        </div>
+      }
+    </div>
+
+    <footer class="composer">
+      @if (statusLine()) {
+        <div class="status-line" role="status">
+          <span class="status-dot"></span>
+          <span>{{ statusLine() }}</span>
+        </div>
+      }
+      @if (sendError()) {
+        <div class="inline-error" role="alert">
+          <span>{{ sendError() }}</span>
+          <button class="btn btn-ghost btn-sm" type="button" (click)="dismissError()">Dismiss</button>
+        </div>
+      }
+      <div class="composer-row">
+        <textarea
+          class="composer-input"
+          rows="1"
+          placeholder="Message Brass…"
+          aria-label="Message Brass"
+          [value]="draft()"
+          (input)="updateDraft($event)"
+          (keydown)="onDraftKeydown($event)"
+          [disabled]="streaming() || messagesLoading()"
+        ></textarea>
+        @if (streaming()) {
+          <button class="btn btn-danger" type="button" (click)="stopStreaming()">
+            <svg lucideSquare [size]="14" [strokeWidth]="1.5"></svg>
+            <span>Stop</span>
+          </button>
+        } @else {
+          <button
+            class="btn btn-primary"
+            type="button"
+            (click)="send()"
+            [disabled]="!draft().trim() || messagesLoading()"
+          >
+            <svg lucideSend [size]="14" [strokeWidth]="1.5"></svg>
+            <span>Send</span>
+          </button>
+        }
+      </div>
+      <p class="composer-hint mono">Enter sends · Shift+Enter adds a line</p>
+    </footer>
+  </section>
+</section>

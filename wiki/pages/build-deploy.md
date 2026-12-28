@@ -46,11 +46,15 @@ in `config/web/accounts.local.yaml`:
 
 - `admin` / `admin` (`admin` role)
 - `operator` / `operator` (`operator` role)
+- `user` / `user` (`user` role, chat-only; no admin token required)
 
-The BFF injects the matching Brass admin token server-side, strips browser
+The BFF injects the matching Brass admin token server-side for admin roles and
+the chat token plus trusted identity headers for chat-only users, strips browser
 cookies/authorization headers, enforces CSRF on state-changing requests and
-passes SSE through unbuffered. Sessions are held in memory, so run `brass-web`
-as a single replica; scaling out needs shared session storage. In the cluster,
+passes SSE through unbuffered. Chat uses `/v1/chat/completions`,
+`/api/conversations*`, `/api/chat/models` and `/api/approvals*`; admin routes
+return `403 admin_required` for chat-only accounts. Sessions are held in memory,
+so run `brass-web` as a single replica; scaling out needs shared session storage. In the cluster,
 mount the accounts file from a Kubernetes Secret and keep Brass behind a
 NetworkPolicy; set `BRASS_WEB_COOKIE_SECURE=true` behind LAN TLS.
 

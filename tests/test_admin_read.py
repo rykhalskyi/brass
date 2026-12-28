@@ -215,11 +215,21 @@ def _configure_postgres_app(monkeypatch, store: FakeRegistryStore) -> None:
     monkeypatch.setenv("ROUTING_ENABLED", "false")
     monkeypatch.setattr("app.main.make_registry_store", lambda _url: store)
     monkeypatch.setattr(
+        "app.main.make_conversation_store",
+        lambda _url: _memory_conversation_store(),
+    )
+    monkeypatch.setattr(
         "app.main.seed_registry_store_from_yaml",
         lambda _store, _settings: _noop_seed(),
     )
     monkeypatch.setattr("app.main.make_checkpointer", _memory_checkpointer)
     get_settings.cache_clear()
+
+
+def _memory_conversation_store():
+    from app.persistence.conversations import InMemoryConversationStore
+
+    return InMemoryConversationStore()
 
 
 async def _noop_seed():

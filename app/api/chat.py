@@ -12,11 +12,13 @@ from pydantic import BaseModel
 from starlette.types import Send
 
 from ..orchestration.workflows import resolve_workflow_registry, workflow_agent_ids
+from ..persistence.conversations import valid_conversation_id
 from ..security.auth import require_user
 from ..security.context import UserContext
 from ..services.audit import audit_security_event
-from ..services.redaction import scrub_approval_secrets
-from ..services.tracing import request_trace
+from ..services.chat_history import record_chat_turn
+from ..services.redaction import sanitize_approval_metadata, scrub_approval_secrets
+from ..services.tracing import request_trace, trace_url_for
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -212,9 +214,21 @@ async def chat_completions(
         getattr(request.app.state, "workflow_registry", None)
     )
     request_id = f"chatcmpl-{uuid.uuid4().hex}"
-    conversation_id = (
-        body.conversation_id or request.headers.get("X-Conversation-Id") or uuid.uuid4().hex
+    requested_conversation_id = (
+        body.conversation_id
+        if body.conversation_id is not None
+        else request.headers.get("X-Conversation-Id")
     )
+    if requested_conversation_id is not None and not valid_conversation_id(
+        requested_conversation_id
+    ):
+        return JSONResponse(
+            status_code=422,
+            content={"error": "invalid conversation_id"},
+        )
+    conversation_id = requested_conversation_id or uuid.uuid4().hex
+    model_selection = body.model or "brass"
+    conversation_store = getattr(request.app.state, "conversation_store", None)
 
     # Selecting by model id forces that agent/workflow (explicit selection, §5.2);
     # the `brass` gateway model and workflow-only agents are not routable ids, so
@@ -322,6 +336,40 @@ async def chat_completions(
             status = "failed"
             approval_id: str | None = None
             cancelled = False
+            trace_id: str | None = None
+            final_content = ""
+            meta_agent_id: str | None = explicit_agent
+            meta_workflow_id: str | None = explicit_workflow
+            meta_citations: list[dict[str, Any]] = []
+            meta_approval: dict[str, Any] | None = None
+            meta_route: dict[str, Any] | None = None
+            persist = True
+            persisted = False
+
+            async def persist_turn() -> None:
+                nonlocal persisted
+                if (
+                    persisted
+                    or not persist
+                    or status in ("forbidden", "stale_config")
+                ):
+                    return
+                persisted = True
+                await record_chat_turn(
+                    conversation_store,
+                    actor=user.actor,
+                    conversation_id=conversation_id,
+                    model=model_selection,
+                    messages=body.messages,
+                    assistant_content=final_content or None,
+                    request_id=request_id,
+                    trace_id=trace_id,
+                    agent_id=meta_agent_id,
+                    workflow_id=meta_workflow_id,
+                    status=status,
+                    citations=meta_citations,
+                    approval=meta_approval,
+                )
 
             async def run_graph_stream() -> None:
                 generator = request.app.state.graph.astream(
@@ -352,6 +400,7 @@ async def chat_completions(
                     tags=["brass", "stream:true"],
                     user_id=trace_user_id,
                 ) as trace:
+                    trace_id = trace.trace_id
                     graph_task = asyncio.create_task(run_graph_stream())
                     manager, run_token = _start_run_tracking(
                         request,
@@ -396,14 +445,17 @@ async def chat_completions(
                         if error is not None:
                             status = "failed"
                             if not started:
+                                persist = False
                                 raise error
                             logger.error("streaming completion failed: %s", error)
                             trace.update(level="ERROR", status_message=str(error))
+                            final_content = "".join(parts)
                             yield ": error\n\n"
                         elif cancelled:
                             for chunk in _cancelled_chunks():
                                 yield f"data: {json.dumps(chunk)}\n\n"
                             trace.update(level="ERROR", status_message="run cancelled")
+                            final_content = "Run cancelled."
                         else:
                             # A policy timeout ends the stream cleanly, so surface it on
                             # the trace instead of letting it look like a normal finish.
@@ -414,10 +466,21 @@ async def chat_completions(
                             except Exception:
                                 logger.exception("failed to read final graph state")
                                 status = "completed"
+                                final_content = "".join(parts)
                             else:
                                 values = snapshot.values or {}
                                 status = values.get("status") or "ok"
                                 approval_id = values.get("approval_id")
+                                meta_agent_id = values.get("agent_id") or meta_agent_id
+                                meta_workflow_id = (
+                                    values.get("workflow_id") or meta_workflow_id
+                                )
+                                meta_citations = values.get("citations") or []
+                                meta_approval = values.get("approval")
+                                meta_route = values.get("route")
+                                final_content = (
+                                    values.get("final") or "".join(parts)
+                                )
                                 if manager is not None:
                                     manager.update_route(
                                         request_id,
@@ -443,18 +506,28 @@ async def chat_completions(
                                     )
                                 trace.update(**updates)
                                 if values.get("status") == "forbidden" and not started:
+                                    persist = False
                                     raise _Forbidden()
                                 if values.get("status") == "stale_config" and not started:
+                                    persist = False
                                     raise _Conflict()
                     finally:
-                        trace.update(output=scrub_approval_secrets("".join(parts)))
+                        trace.update(
+                            output=scrub_approval_secrets(
+                                "".join(parts) or final_content
+                            )
+                        )
             except asyncio.CancelledError:
                 status = "cancelled"
+                if not final_content:
+                    final_content = "".join(parts) or "Run cancelled."
                 if graph_task is not None and not graph_task.done():
                     graph_task.cancel()
                 raise
             except GeneratorExit:
                 status = "cancelled"
+                if not final_content:
+                    final_content = "".join(parts) or "Run cancelled."
                 if graph_task is not None and not graph_task.done():
                     graph_task.cancel()
                 raise
@@ -466,6 +539,25 @@ async def chat_completions(
                         approval_id=approval_id,
                         token=run_token,
                     )
+                await persist_turn()
+            brass_meta = {
+                "conversation_id": conversation_id,
+                "workflow_id": meta_workflow_id,
+                "agent_id": meta_agent_id,
+                "route": meta_route,
+                "citations": meta_citations,
+                "status": status,
+                "approval": sanitize_approval_metadata(meta_approval),
+                "trace_id": trace_id,
+                "trace_url": trace_url_for(trace_id),
+            }
+            metadata_frame = {
+                "id": request_id,
+                "object": "chat.completion.chunk",
+                "choices": [],
+                "brass": brass_meta,
+            }
+            yield f"data: {json.dumps(metadata_frame)}\n\n"
             yield "data: [DONE]\n\n"
 
         return _ChatStream(event_stream(), media_type="text/event-stream")
@@ -476,6 +568,7 @@ async def chat_completions(
     result: dict[str, Any] = {}
     status = "failed"
     cancelled = False
+    trace_id: str | None = None
     try:
         with request_trace(
             "chat.completion",
@@ -484,6 +577,7 @@ async def chat_completions(
             tags=["brass", "stream:false"],
             user_id=trace_user_id,
         ) as trace:
+            trace_id = trace.trace_id
             graph_task = asyncio.create_task(
                 request.app.state.graph.ainvoke(state, config=config)
             )
@@ -548,6 +642,20 @@ async def chat_completions(
 
     if cancelled or result.get("status") == "cancelled":
         model_name = explicit_workflow or explicit_agent or "brass"
+        cancelled_content = result.get("final") or "Run cancelled."
+        await record_chat_turn(
+            conversation_store,
+            actor=user.actor,
+            conversation_id=conversation_id,
+            model=model_selection,
+            messages=body.messages,
+            assistant_content=cancelled_content,
+            request_id=request_id,
+            trace_id=trace_id,
+            agent_id=explicit_agent,
+            workflow_id=explicit_workflow,
+            status="cancelled",
+        )
         return {
             "id": request_id,
             "object": "chat.completion",
@@ -558,7 +666,7 @@ async def chat_completions(
                     "index": 0,
                     "message": {
                         "role": "assistant",
-                        "content": result.get("final") or "Run cancelled.",
+                        "content": cancelled_content,
                     },
                     "finish_reason": "stop",
                 }
@@ -571,6 +679,8 @@ async def chat_completions(
                 "citations": [],
                 "status": "cancelled",
                 "approval": None,
+                "trace_id": trace_id,
+                "trace_url": trace_url_for(trace_id),
             },
         }
 
@@ -618,6 +728,22 @@ async def chat_completions(
     else:
         result_list = result.get("agent_results") or result.get("workflow_results")
     agent_result = (result_list or [{}])[-1]
+    final_content = result.get("final") or ""
+    await record_chat_turn(
+        conversation_store,
+        actor=user.actor,
+        conversation_id=conversation_id,
+        model=model_selection,
+        messages=body.messages,
+        assistant_content=final_content or None,
+        request_id=request_id,
+        trace_id=trace_id,
+        agent_id=result.get("agent_id"),
+        workflow_id=result.get("workflow_id"),
+        status=result.get("status") or "ok",
+        citations=result.get("citations") or [],
+        approval=result.get("approval"),
+    )
     return {
         "id": request_id,
         "object": "chat.completion",
@@ -626,7 +752,7 @@ async def chat_completions(
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": result.get("final") or ""},
+                "message": {"role": "assistant", "content": final_content},
                 "finish_reason": "stop",
             }
         ],
@@ -637,6 +763,8 @@ async def chat_completions(
             "route": result.get("route"),
             "citations": result.get("citations", []),
             "status": result.get("status"),
-            "approval": result.get("approval"),
+            "approval": sanitize_approval_metadata(result.get("approval")),
+            "trace_id": trace_id,
+            "trace_url": trace_url_for(trace_id),
         },
     }

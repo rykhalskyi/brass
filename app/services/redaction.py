@@ -102,7 +102,22 @@ def sanitize_arguments(arguments: Any) -> Any:
 
 
 _APPROVAL_MARKER_RE = re.compile(r"<!--\s*brass:approval:.*?-->", re.DOTALL)
+_APPROVAL_LINK_LINE_RE = re.compile(
+    r"(?m)^\s*\[Review and approve\]\([^)]*\)\s*$", re.IGNORECASE
+)
 _QUERY_TOKEN_RE = re.compile(r"([?&#](?:token|csrf)=)[^&\s)\]]+", re.IGNORECASE)
+_DISPLAY_APPROVAL_FIELDS = (
+    "id",
+    "status",
+    "server",
+    "tool",
+    "preview",
+    "expires_at",
+    "decided_by",
+    "reason",
+    "workflow_id",
+    "node_id",
+)
 
 
 def scrub_approval_secrets(value: str) -> str:
@@ -111,6 +126,35 @@ def scrub_approval_secrets(value: str) -> str:
         return value
     text = _APPROVAL_MARKER_RE.sub("[approval requested]", value)
     return _QUERY_TOKEN_RE.sub(r"\1[redacted]", text)
+
+
+def sanitize_stored_chat_content(content: str) -> str:
+    """Return assistant content safe for conversation-history storage/display."""
+    if not isinstance(content, str):
+        return ""
+    had_marker = bool(_APPROVAL_MARKER_RE.search(content))
+    text = _APPROVAL_MARKER_RE.sub("", content)
+    text = _APPROVAL_LINK_LINE_RE.sub("", text)
+    text = scrub_approval_secrets(text)
+    if had_marker:
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text
+
+
+def sanitize_approval_metadata(approval: Any) -> dict[str, Any] | None:
+    """Keep only display-safe approval fields (no capability tokens or URLs)."""
+    if not isinstance(approval, dict):
+        return None
+    clean: dict[str, Any] = {}
+    for key in _DISPLAY_APPROVAL_FIELDS:
+        if key not in approval or approval[key] is None:
+            continue
+        value = approval[key]
+        if key == "preview":
+            clean[key] = _sanitize_value(value, 0)
+        else:
+            clean[key] = str(value)
+    return clean or None
 
 
 def redact_text(value: Any, limit: int = 200) -> str:

@@ -26,10 +26,14 @@ export class LoginPage implements OnInit {
     password: ['', Validators.required],
   });
 
+  private landingUrl(): string {
+    return this.session.hasAdminRole() ? '/config' : '/chat';
+  }
+
   async ngOnInit(): Promise<void> {
     await this.session.ensureLoaded();
     if (this.session.authenticated()) {
-      await this.router.navigateByUrl('/config');
+      await this.router.navigateByUrl(this.landingUrl());
     }
   }
 
@@ -47,7 +51,7 @@ export class LoginPage implements OnInit {
     try {
       await this.session.login(username, password);
       this.workspace.reset();
-      await this.router.navigateByUrl('/config');
+      await this.router.navigateByUrl(this.landingUrl());
     } catch (error) {
       this.error.set(error instanceof Error ? error.message : 'Sign in failed');
     } finally {
