@@ -40,6 +40,16 @@ def shutdown_tracing() -> None:
         _client = None
 
 
+def trace_url_for(trace_id: str | None) -> str | None:
+    """Build the configured Langfuse trace URL when tracing links are available."""
+    if not trace_id:
+        return None
+    settings = get_settings()
+    if not settings.langfuse_base_url:
+        return None
+    return f"{settings.langfuse_base_url.rstrip('/')}/trace/{trace_id}"
+
+
 class _NullSpan:
     def update(self, **_: Any) -> None:
         pass

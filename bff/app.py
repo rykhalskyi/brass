@@ -289,7 +289,14 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         return response
 
     def is_user_context_path(path: str) -> bool:
-        return path == "/api/approvals" or path.startswith("/api/approvals/")
+        return (
+            path == "/api/approvals"
+            or path.startswith("/api/approvals/")
+            or path == "/api/conversations"
+            or path.startswith("/api/conversations/")
+            or path == "/api/chat"
+            or path.startswith("/api/chat/")
+        )
 
     async def _proxy(request: Request, *, chat: bool) -> Response:
         session = current_session(request)
@@ -306,9 +313,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         # Two approval paths exist in Brass: the admin queue under
         # /api/admin/approvals (used by Monitor with the account's admin token)
         # and the end-user approval routes under /api/approvals used by chat
-        # clients. The latter authenticate with UserContext, so forward the BFF
-        # session as a trusted identity for those paths while keeping /v1/chat
-        # on the same chat-token flow.
+        # clients. Conversation history and picker metadata use the same
+        # UserContext flow, so forward the BFF session as a trusted identity
+        # for those paths while keeping /v1/chat on the chat-token flow.
         if chat or is_user_context_path(request.url.path):
             if not resolved.chat_token:
                 return _error(503, "chat_not_configured", "chat backend token is not set")
@@ -318,6 +325,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 headers["x-openwebui-user-name"] = session.account.display_name
                 headers["x-openwebui-user-role"] = session.account.role
         else:
+            if not session.account.is_admin_role or not session.account.admin_token:
+                return _error(403, "admin_required", "admin access required for this account")
             headers["authorization"] = f"Bearer {session.account.admin_token}"
 
         query = request.url.query

@@ -35,6 +35,7 @@ export class ShellComponent implements OnInit {
 
   readonly menuOpen = signal(false);
   readonly user = this.session.user;
+  readonly canAdmin = this.session.hasAdminRole;
 
   readonly health = computed<{ tone: 'ok' | 'warn' | 'bad' | ''; label: string }>(() => {
     if (this.workspace.error()) {

@@ -26,6 +26,10 @@ export class SessionService {
   readonly user = computed(() => this.state().user ?? null);
   readonly csrfToken = computed(() => this.state().csrf_token ?? '');
   readonly isLoaded = this.loaded.asReadonly();
+  readonly hasAdminRole = computed(() => {
+    const role = this.state().user?.role ?? '';
+    return role === 'viewer' || role === 'operator' || role === 'admin';
+  });
 
   ensureLoaded(): Promise<void> {
     if (this.loaded()) {

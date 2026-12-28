@@ -15,7 +15,7 @@ prompts, models, tools and knowledge, and streaming one unified response back.
 
 > **Note:** Brass Section is under active development. Configuration-driven
 > agents, workflows, MCP tools, durable approvals, the admin control plane and
-> the Config/Monitor Web UI are implemented; native Chat is still planned.
+> the Config/Monitor/Chat Web UI are implemented.
 
 ## Project Overview
 
@@ -65,8 +65,9 @@ orchestration remains centralized.**
   `brassctl` CLI, run cancellation, audit feed, approvals queue and Web UI.
 - **Brass Section Web UI:** Angular console served by the `brass-web` BFF with
   local cookie sessions, CSRF protection and server-side token injection.
-  Config Console (forms, YAML, versions/rollback, dependency views) and Monitor
-  (runs, approvals, health/audit) are available.
+  Config Console (forms, YAML, versions/rollback, dependency views), Monitor
+  (runs, approvals, health/audit) and Chat (user-scoped conversation history,
+  streaming SSE, picker, inline approvals, trace links) are available.
 
 ## Architecture at a Glance
 
@@ -116,8 +117,10 @@ Local development accounts live in `config/web/accounts.local.yaml`:
 
 - `admin` / `admin` (`admin` role)
 - `operator` / `operator` (`operator` role)
+- `user` / `user` (`user` role, chat-only)
 
-The BFF injects the matching Brass admin token server-side, strips browser
+The BFF injects the matching Brass admin token server-side for admin roles and
+the chat token plus trusted identity for chat-only users, strips browser
 credentials and enforces CSRF on state-changing requests. Sessions are held in
 memory, so run `brass-web` as a single replica.
 

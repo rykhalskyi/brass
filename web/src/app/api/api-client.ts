@@ -23,6 +23,25 @@ export type RunList = components['schemas']['RunListResponse'];
 export type CancelRunResponse = components['schemas']['CancelResponse'];
 export type ApprovalView = components['schemas']['ApprovalView'];
 export type ApprovalList = components['schemas']['AdminApprovalListResponse'];
+export type ChatModelOption = components['schemas']['ChatModelOption'];
+export type ChatModelsResponse = components['schemas']['ChatModelsResponse'];
+export type ConversationView = components['schemas']['ConversationView'];
+export type ConversationList = components['schemas']['ConversationListResponse'];
+export type ConversationDetail = components['schemas']['ConversationDetailResponse'];
+export type ConversationMessages = components['schemas']['ConversationMessagesResponse'];
+export type ChatMessageView = components['schemas']['ChatMessageView'];
+
+export interface OwnApprovalList {
+  approvals: ApprovalView[];
+}
+
+export interface OwnApprovalDecisionResponse {
+  approval: ApprovalView;
+  decision: string;
+  status: string | null;
+  final: string | null;
+  result: Record<string, unknown> | null;
+}
 
 export interface AuditEvent {
   event?: string;
@@ -206,6 +225,71 @@ export class ApiClient {
       query.set('event', event.trim());
     }
     return this.request<AuditEventList>('GET', `/api/audit?${query.toString()}`);
+  }
+
+  listConversations(limit = 100): Promise<ConversationList> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    return this.request<ConversationList>('GET', `/api/conversations?${query.toString()}`);
+  }
+
+  createConversation(payload: {
+    id?: string;
+    title?: string;
+    model?: string;
+  } = {}): Promise<ConversationView> {
+    return this.request<ConversationView>('POST', '/api/conversations', payload);
+  }
+
+  getConversation(conversationId: string): Promise<ConversationDetail> {
+    return this.request<ConversationDetail>(
+      'GET',
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+    );
+  }
+
+  getConversationMessages(conversationId: string): Promise<ConversationMessages> {
+    return this.request<ConversationMessages>(
+      'GET',
+      `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    );
+  }
+
+  deleteConversation(conversationId: string): Promise<{ deleted: boolean }> {
+    return this.request<{ deleted: boolean }>(
+      'DELETE',
+      `/api/conversations/${encodeURIComponent(conversationId)}`,
+    );
+  }
+
+  getChatModels(): Promise<ChatModelsResponse> {
+    return this.request<ChatModelsResponse>('GET', '/api/chat/models');
+  }
+
+  listOwnApprovals(
+    status: 'pending' | 'all' = 'pending',
+    conversationId?: string,
+  ): Promise<OwnApprovalList> {
+    const query = new URLSearchParams({ status, scope: 'mine' });
+    if (conversationId) {
+      query.set('conversation_id', conversationId);
+    }
+    return this.request<OwnApprovalList>('GET', `/api/approvals?${query.toString()}`);
+  }
+
+  decideOwnApproval(
+    approvalId: string,
+    decision: 'approve' | 'deny',
+    reason?: string | null,
+  ): Promise<OwnApprovalDecisionResponse> {
+    const body: Record<string, unknown> = { decision };
+    if (reason && reason.trim()) {
+      body['reason'] = reason.trim();
+    }
+    return this.request<OwnApprovalDecisionResponse>(
+      'POST',
+      `/api/approvals/${encodeURIComponent(approvalId)}/decision`,
+      body,
+    );
   }
 
   async request<T>(

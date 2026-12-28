@@ -89,10 +89,13 @@ def _iter_app_routes(routes):
             yield route
 
 
+_USER_CONTEXT_PATHS = ("/api/approvals", "/api/conversations", "/api/chat")
+
+
 def _assert_app_admin_routes_guarded(app: FastAPI) -> None:
     for route in _iter_app_routes(app.routes):
         path = getattr(route, "path", "")
-        if not path.startswith("/api/") or path.startswith("/api/approvals"):
+        if not path.startswith("/api/") or path.startswith(_USER_CONTEXT_PATHS):
             continue
         assert _admin_roles_in_route(route), f"admin route {path} missing role dependency"
 

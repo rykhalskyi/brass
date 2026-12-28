@@ -42,10 +42,22 @@ export class WorkspaceService {
     if (this.loaded || this.loading()) {
       return;
     }
+    if (!this.session.hasAdminRole()) {
+      this.loaded = true;
+      this.loading.set(false);
+      this.error.set(null);
+      return;
+    }
     await this.refresh();
   }
 
   async refresh(): Promise<void> {
+    if (!this.session.hasAdminRole()) {
+      this.loaded = true;
+      this.loading.set(false);
+      this.error.set(null);
+      return;
+    }
     const token = ++this.loadToken;
     this.loading.set(true);
     this.error.set(null);

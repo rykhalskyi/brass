@@ -7,7 +7,7 @@ summary: Phase 5 / A6 Brass Section Web UI implementation plan — Angular SPA +
 
 # Brass Section Web UI (Phase 5 / A6) — implementation plan
 
-Status: in-progress (Phases 0–2 and Phase 3 Monitor implementation complete locally, including admin approvals, audit feed and Langfuse trace links; Talos deploy pending). See [`brass-section-web-ui-phase-2.md`](brass-section-web-ui-phase-2.md) and [`brass-section-web-ui-phase-3.md`](brass-section-web-ui-phase-3.md).
+Status: in-progress (Phases 0–2, Phase 3 Monitor and Phase 4 Chat implementation complete locally, including admin approvals, audit feed, Langfuse trace links, user-scoped conversation history, streaming chat and inline approvals; Talos deploy pending). See [`brass-section-web-ui-phase-2.md`](brass-section-web-ui-phase-2.md), [`brass-section-web-ui-phase-3.md`](brass-section-web-ui-phase-3.md) and [`brass-section-web-ui-phase-4-chat.md`](brass-section-web-ui-phase-4-chat.md).
 Architecture analysis, stack choices, open-question answers and API gap details live in
 [`../research/brass-section-web-ui.md`](../research/brass-section-web-ui.md).
 
