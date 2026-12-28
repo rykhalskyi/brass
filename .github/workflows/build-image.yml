@@ -116,7 +116,7 @@ jobs:
         env:
           EXTRA_TAG: ${{ github.event.inputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
-          IMAGE: ghcr.io/${{ github.repository }}-web
+          IMAGE: ghcr.io/${{ github.repository }}
         run: |
           set -euo pipefail
           if [ -n "${EXTRA_TAG:-}" ]; then
@@ -127,10 +127,10 @@ jobs:
           fi
           {
             echo "tags<<EOF"
-            echo "${IMAGE}:sha-${GITHUB_SHA}"
-            echo "${IMAGE}:${VERSION}"
+            echo "${IMAGE}:web-sha-${GITHUB_SHA}"
+            echo "${IMAGE}:web-${VERSION}"
             if [ -n "${EXTRA_TAG:-}" ]; then
-              echo "${IMAGE}:${EXTRA_TAG}"
+              echo "${IMAGE}:web-${EXTRA_TAG}"
             fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
@@ -149,17 +149,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Make package public
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api --method PATCH /user/packages/container/brass-web/visibility \
-            -f visibility=public || echo "could not update package visibility automatically"
-
       - name: Show what was built
         run: |
           echo "Version: ${{ steps.version.outputs.version }}"
           echo "Commit:  ${{ github.sha }}"
-          echo "Image:   ghcr.io/${{ github.repository }}-web"
+          echo "Image:   ghcr.io/${{ github.repository }}:web-sha-${GITHUB_SHA}"
           echo "Digest:  ${{ steps.build.outputs.digest }}"
           echo "Pin this digest in homelab apps/brass/deployment-web.yaml."
