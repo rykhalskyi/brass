@@ -88,8 +88,10 @@ class _Factory:
 
     def build(self, card: AgentCard, bundle=None, **kwargs):
         queue = self._queues.get(card.id)
-        if queue:
-            output = queue.pop(0) if len(queue) > 1 else queue[0]
+        if queue is not None:
+            if not queue:
+                raise AssertionError(f"unexpected extra build for {card.id}")
+            output = queue.pop(0)
         else:
             output = self.outputs.get(card.id, "ok")
         agent = _Agent(card, output)
@@ -540,7 +542,24 @@ async def test_workflow_repairs_rejected_planner_output_on_retry(monkeypatch):
     )
     factory = _Factory(
         {
-            "planner": [json.dumps(invalid_payload), _VALID_PLANNER_JSON],
+            "planner": [
+                {
+                    "output": json.dumps(invalid_payload),
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "total_tokens": 15,
+                    },
+                },
+                {
+                    "output": _VALID_PLANNER_JSON,
+                    "usage": {
+                        "prompt_tokens": 20,
+                        "completion_tokens": 10,
+                        "total_tokens": 30,
+                    },
+                },
+            ],
             "developer": "CHANGES_READY\nSUMMARY: fixed empty username validation",
         }
     )
@@ -562,6 +581,11 @@ async def test_workflow_repairs_rejected_planner_output_on_retry(monkeypatch):
     assert planner_result["status"] == "ok"
     assert planner_result["output"].startswith("PLAN_READY")
     assert planner_result["capsule_attempts"] == 2
+    assert planner_result["usage"] == {
+        "prompt_tokens": 30,
+        "completion_tokens": 15,
+        "total_tokens": 45,
+    }
     developer_messages = factory.agents[2].calls[-1]
     handoff = "\n".join(str(message.get("content")) for message in developer_messages)
     assert "PLAN_READY" in handoff

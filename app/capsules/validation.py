@@ -149,6 +149,8 @@ def _unique_find_span(
     }
     matches: list[tuple[int, int]] = []
     for start_index, start_line in enumerate(line_numbers):
+        if not line_tokens[start_line]:
+            continue
         tokens: list[str] = []
         for end_index in range(start_index, len(line_numbers)):
             end_line = line_numbers[end_index]
@@ -157,11 +159,26 @@ def _unique_find_span(
             tokens.extend(line_tokens[end_line])
             if len(tokens) > len(wanted):
                 break
-            if tokens == wanted:
+            if tokens == wanted and line_tokens[end_line]:
                 matches.append((start_line, end_line))
     if len(matches) != 1:
         return None
     return matches[0]
+
+
+def _retry_evidence_range(capsule: Capsule, message: str) -> tuple[int, int] | None:
+    match = re.search(r"for lines (\d+)-(\d+)", message)
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    match = re.search(
+        r"lines (\d+)-(\d+) is outside capsule target span (\d+)-(\d+)",
+        message,
+    )
+    if match:
+        return int(match.group(3)), int(match.group(4))
+    if re.search(r"line \d+ is not present in capsule evidence", message):
+        return capsule.target.span.start, capsule.target.span.end
+    return None
 
 
 def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
@@ -169,10 +186,9 @@ def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
     message = str(error)
     lines = _capsule_source_lines(capsule)
     evidence = ""
-    span_match = re.search(r"for lines (\d+)-(\d+)", message)
-    if span_match:
-        start = int(span_match.group(1))
-        end = int(span_match.group(2))
+    evidence_range = _retry_evidence_range(capsule, message)
+    if evidence_range is not None:
+        start, end = evidence_range
         selected = [
             f"{number}: {lines[number]}"
             for number in range(start, end + 1)

@@ -703,6 +703,15 @@ def _normalize_result(card_id: str, result: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _accumulate_usage(total: dict[str, int], usage: Any) -> None:
+    if not isinstance(usage, dict):
+        return
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = usage.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            total[key] = total.get(key, 0) + value
+
+
 def _status_emitter(config: RunnableConfig | None) -> Callable[..., Any] | None:
     configurable = (config or {}).get("configurable") or {}
     emitter = configurable.get("status_emitter")
@@ -1459,6 +1468,7 @@ def _compile_workflow(
                     )
                 attempt_messages = messages
                 attempt = 0
+                attempt_usage: dict[str, int] = {}
                 while True:
                     attempt += 1
                     result = await runner.run(
@@ -1469,6 +1479,8 @@ def _compile_workflow(
                         node_id=node.id,
                         read_only=node.read_only,
                     )
+                    if capsule is not None:
+                        _accumulate_usage(attempt_usage, result.get("usage"))
                     if capsule is None or result.get("status") != "ok":
                         break
                     raw_output = str(result.get("output") or "")
@@ -1547,8 +1559,6 @@ def _compile_workflow(
                             "output": validation.handoff,
                             "structured": validation.structured,
                         }
-                        if attempt > 1:
-                            result["capsule_attempts"] = attempt
                         if validation.repairs:
                             repairs = [
                                 repair.describe() for repair in validation.repairs
@@ -1561,6 +1571,11 @@ def _compile_workflow(
                                 repairs=repairs,
                             )
                         break
+                if capsule is not None:
+                    if attempt_usage:
+                        result = {**result, "usage": attempt_usage}
+                    if attempt > 1:
+                        result = {**result, "capsule_attempts": attempt}
                 return {
                     "nodes_state": {node.id: result},
                     "agent_results": [result],
