@@ -1,18 +1,32 @@
 name: Build image
 
 # Manual, on-demand image build (adapted from pullini). Run it from Actions ->
-# "Build image" -> "Run workflow" (optionally with an extra tag). Nothing is
-# built automatically on push, so deploys stay deliberate.
+# "Build image" -> "Run workflow". Nothing is built automatically on push, so
+# deploys stay deliberate.
 #
-# Pushes ghcr.io/rykhalskyi/brass:sha-<commit> (plus the project version from
-# pyproject.toml and an optional extra tag) and prints the digest
-# to pin in the homelab repo (apps/brass/deployment.yaml).
+# The `component` input selects the backend image (`brass`), the Web UI image
+# (`web`), or both (`all`, default). The two images are built, tagged and pinned
+# independently:
+#   - backend: ghcr.io/rykhalskyi/brass:sha-<commit>, :<version>, :latest
+#   - web UI:  ghcr.io/rykhalskyi/brass:web-sha-<commit>, :web-<version>, :web-latest
+#
+# Prints each digest to pin in the homelab repo
+# (apps/brass/deployment.yaml and apps/brass/deployment-web.yaml).
 
 on:
   workflow_dispatch:
     inputs:
+      component:
+        description: "Image(s) to build: all, backend (brass), or web UI (web)."
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - brass
+          - web
       tag:
-        description: "Optional extra tag to push (e.g. 0.1.0). sha-<commit> and version are always pushed."
+        description: "Optional extra tag to push (e.g. 0.1.0). sha-<commit>, latest/web-latest and version are always pushed."
         required: false
         type: string
 
@@ -28,6 +42,7 @@ jobs:
   image:
     name: Build and push image
     runs-on: ubuntu-latest
+    if: github.event.inputs.component != 'web'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -64,6 +79,7 @@ jobs:
             echo "tags<<EOF"
             echo "${IMAGE}:sha-${GITHUB_SHA}"
             echo "${IMAGE}:${VERSION}"
+            echo "${IMAGE}:latest"
             if [ -n "${EXTRA_TAG:-}" ]; then
               echo "${IMAGE}:${EXTRA_TAG}"
             fi
@@ -93,6 +109,7 @@ jobs:
   web-image:
     name: Build and push web image
     runs-on: ubuntu-latest
+    if: github.event.inputs.component != 'brass'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -129,6 +146,7 @@ jobs:
             echo "tags<<EOF"
             echo "${IMAGE}:web-sha-${GITHUB_SHA}"
             echo "${IMAGE}:web-${VERSION}"
+            echo "${IMAGE}:web-latest"
             if [ -n "${EXTRA_TAG:-}" ]; then
               echo "${IMAGE}:web-${EXTRA_TAG}"
             fi
