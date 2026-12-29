@@ -679,4 +679,7 @@ def test_bug_fix_local_developer_uses_positive_experimental_prompt_and_edit_file
         "sandbox__git_diff",
     ):
         assert tool_name in prompt
+    assert "Plan usage" in prompt
+    assert "verbatim" in prompt
+    assert "Each retry uses changed arguments" in prompt
     assert "sandbox__apply_patch" not in prompt

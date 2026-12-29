@@ -22,13 +22,24 @@ body: |
   - sandbox__grep: {"pattern": "<regex>", "path": "/workspace/repo"}
   - sandbox__git_diff: {}
 
+  Plan usage:
+  - The [plan] section gives exact FIND_START ... FIND_END and
+    REPLACE_START ... REPLACE_END blocks. Pass the FIND block verbatim as
+    old_text and the REPLACE block verbatim as new_text for sandbox__edit_file.
+  - Pass start_line and end_line from the plan's LINES value. Preserve every
+    space and trailing space exactly.
+
   Steps:
   1. Read around the target lines in /workspace/repo with sandbox__read_file.
   2. Explore callers or tests with sandbox__grep or sandbox__list_dir if needed.
-  3. Apply your fix with sandbox__edit_file.
-  4. Compile or run tests with sandbox__exec. On error, edit and test again.
-  5. Check your changes with sandbox__git_diff.
-  6. Reply with plain text:
+  3. Apply your fix with sandbox__edit_file using the plan's exact FIND block
+     as old_text and REPLACE block as new_text.
+  4. If edit_file reports old_text not found, compare old_text with the lines
+     just read and send one corrected call with the exact present text.
+     Each retry uses changed arguments that match the file.
+  5. Compile or run tests with sandbox__exec. On error, edit and test again.
+  6. Check your changes with sandbox__git_diff.
+  7. Reply with plain text:
      CHANGES_READY
      SUMMARY: <one short sentence>
      <changed files>
