@@ -17,6 +17,7 @@ from app.capsules import (
     validate_capsule_output_with_meta,
 )
 from app.capsules.json_repair import repair_candidates
+from app.capsules.validation import capsule_retry_prompt
 from app.orchestration.expressions import render_value
 from app.orchestration.workflows import WorkflowCard, WorkflowRegistry
 from app.registries.script_registry import ScriptRegistry
@@ -192,6 +193,86 @@ def test_root_cause_v1_accepts_planner_find_without_boundary_whitespace(tmp_path
     payload["proposed_edits"][0]["find"] = "value = 2 total=value+2"
     with pytest.raises(CapsuleOutputError, match="does not match capsule evidence"):
         validate_capsule_output("root_cause_v1", json.dumps(payload), capsule)
+
+
+def test_root_cause_v1_resolves_off_by_one_find_span_from_unique_evidence():
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = _valid_planner_payload(expected)
+    payload["proposed_edits"][0]["lines"] = "5-6"
+    validation = validate_capsule_output_with_meta(
+        "root_cause_v1", json.dumps(payload), capsule
+    )
+    edit = validation.structured["proposed_edits"][0]
+    assert edit["lines"] == "4-5"
+    assert edit["find"] == expected["planner_edit"]["find"]
+    assert [repair.kind for repair in validation.repairs] == ["line_span"]
+    assert "4-5" in validation.repairs[0].describe()
+    assert "5-6" in validation.repairs[0].describe()
+
+
+def test_root_cause_v1_span_repair_ignores_adjacent_blank_lines(tmp_path):
+    repo = tmp_path / "blank_lines"
+    (repo / "app").mkdir(parents=True)
+    (repo / "app" / "trail.py").write_text(
+        "def f():\n"
+        "    x = 1\n"
+        "\n"
+        "    if x:\n"
+        "        return 1\n"
+        "\n"
+        "    return 0\n"
+    )
+    capsule = build_capsule(
+        BuildRequest(
+            repo_root=repo,
+            problem_text="if condition returns wrong value",
+            hints="trail if return",
+            explicit_target="py:app/trail.py#f",
+            max_tokens=2000,
+        )
+    )
+    payload = {
+        "root_cause": "The branch returns the wrong value.",
+        "evidence_ids": ["E1"],
+        "proposed_edits": [
+            {
+                "file": "app/trail.py",
+                "lines": "5-6",
+                "find": "    if x:\n        return 1",
+                "replace": "    if x:\n        return 2",
+            }
+        ],
+        "constraints": [],
+    }
+    validation = validate_capsule_output_with_meta(
+        "root_cause_v1", json.dumps(payload), capsule
+    )
+    edit = validation.structured["proposed_edits"][0]
+    assert edit["lines"] == "4-5"
+    assert edit["find"] == "    if x:\n        return 1"
+    assert [repair.kind for repair in validation.repairs] == ["line_span"]
+
+
+def test_capsule_retry_prompt_includes_evidence_for_span_and_missing_line_errors():
+    capsule, _ = _capsule_for_fixture("python_seeded_bug")
+    start = capsule.target.span.start
+    end = capsule.target.span.end
+    outside = capsule_retry_prompt(
+        capsule,
+        CapsuleOutputError(
+            f"proposed_edits[0].lines 1-2 is outside capsule target span {start}-{end}"
+        ),
+    )
+    assert f"Expected capsule evidence for lines {start}-{end}" in outside
+    assert "4:         if not username:" in outside
+    missing = capsule_retry_prompt(
+        capsule,
+        CapsuleOutputError(
+            "proposed_edits[0].lines line 99 is not present in capsule evidence"
+        ),
+    )
+    assert f"Expected capsule evidence for lines {start}-{end}" in missing
+    assert "5:             return True" in missing
 
 
 @pytest.mark.parametrize(
@@ -536,6 +617,7 @@ def test_bug_fix_local_sample_wires_capsule_and_hardened_planner_card():
     assert planner.resources.skills == []
     prompt = prompt_bodies["planner_local"]
     assert "root_cause_v1" in prompt
+    assert "do not count lines" in prompt
     for forbidden in ("sandbox__read_file", "sandbox__list_dir", "sandbox__grep", "PLAN_READY"):
         assert forbidden not in prompt
 

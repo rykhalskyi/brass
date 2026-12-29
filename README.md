@@ -11,7 +11,7 @@ between a chat interface (Open WebUI) and an existing local AI stack, routing ea
 request to the most suitable specialist agent or workflow, binding the right
 prompts, models, tools and knowledge, and streaming one unified response back.
 
-**Version:** 0.5.9
+**Version:** 0.5.10
 
 > **Note:** Brass Section is under active development. Configuration-driven
 > agents, workflows, MCP tools, durable approvals, the admin control plane and
