@@ -35,10 +35,25 @@ class CapsuleOutputError(ValueError):
 
 
 @dataclass(frozen=True)
+class CapsuleRepair:
+    kind: str
+    detail: str
+
+    def describe(self) -> str:
+        return self.detail
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "kind": self.kind,
+            "description": self.describe(),
+        }
+
+
+@dataclass(frozen=True)
 class CapsuleOutputValidation:
     structured: dict[str, Any]
     handoff: str
-    repairs: tuple[JsonRepair, ...] = ()
+    repairs: tuple[JsonRepair | CapsuleRepair, ...] = ()
 
 
 def _strip_json_fences(output: str) -> str:
@@ -114,6 +129,71 @@ def _capsule_source_lines(capsule: Capsule) -> dict[int, str]:
     return lines
 
 
+def _unique_find_span(
+    source_lines: dict[int, str],
+    target: Any,
+    find: str,
+) -> tuple[int, int] | None:
+    """Resolve a whitespace-insensitive find block to one evidence line range."""
+    wanted = _code_tokens(find)
+    if not wanted:
+        return None
+    line_numbers = sorted(
+        number
+        for number in source_lines
+        if target.span.start <= number <= target.span.end
+    )
+    line_tokens = {
+        number: _code_tokens(source_lines[number], {number})
+        for number in line_numbers
+    }
+    matches: list[tuple[int, int]] = []
+    for start_index, start_line in enumerate(line_numbers):
+        tokens: list[str] = []
+        for end_index in range(start_index, len(line_numbers)):
+            end_line = line_numbers[end_index]
+            if end_index > start_index and end_line != line_numbers[end_index - 1] + 1:
+                break
+            tokens.extend(line_tokens[end_line])
+            if len(tokens) > len(wanted):
+                break
+            if tokens == wanted:
+                matches.append((start_line, end_line))
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
+    """Build a bounded local-model repair instruction for rejected capsule output."""
+    message = str(error)
+    lines = _capsule_source_lines(capsule)
+    evidence = ""
+    span_match = re.search(r"for lines (\d+)-(\d+)", message)
+    if span_match:
+        start = int(span_match.group(1))
+        end = int(span_match.group(2))
+        selected = [
+            f"{number}: {lines[number]}"
+            for number in range(start, end + 1)
+            if number in lines
+        ]
+        if selected:
+            evidence = (
+                f"\nExpected capsule evidence for lines {start}-{end}:\n"
+                + "\n".join(selected)
+            )
+    return (
+        f"Your previous capsule output was rejected: {message}\n"
+        "Return ONLY one corrected root_cause_v1 JSON object.\n"
+        "Do not count line numbers manually: use the numbers printed in the capsule "
+        "evidence. Copy every complete line for your chosen start-end range exactly "
+        "into find, including trailing keywords such as then/do/end. replace must be "
+        "valid syntax and must not duplicate or drop existing conditions."
+        f"{evidence}"
+    )
+
+
 def _code_tokens(text: str, line_numbers: set[int] | None = None) -> list[str]:
     """Tokenize source text for whitespace-insensitive plan validation.
 
@@ -167,7 +247,10 @@ def _normalize_file(raw: str, target_file: str) -> str:
     return value
 
 
-def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[str, Any]:
+def _validate_root_cause_v1(
+    capsule: Capsule,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], tuple[CapsuleRepair, ...]]:
     allowed_top = {"root_cause", "evidence_ids", "proposed_edits", "constraints"}
     unknown = sorted(set(payload) - allowed_top)
     if unknown:
@@ -225,6 +308,7 @@ def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[s
     symbols = _capsule_symbols(capsule)
     target = capsule.target
     validated_edits: list[dict[str, Any]] = []
+    plan_repairs: list[CapsuleRepair] = []
     for index, raw_edit in enumerate(proposed_edits):
         context = f"proposed_edits[{index}]"
         if not isinstance(raw_edit, dict):
@@ -287,8 +371,27 @@ def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[s
         comparable_find = _code_tokens(normalized_find, expected_line_numbers)
         comparable_expected = _code_tokens(expected_find, expected_line_numbers)
         if comparable_find != comparable_expected:
-            raise CapsuleOutputError(
-                f"{context}.find does not match capsule evidence for lines {start}-{end}"
+            resolved = _unique_find_span(source_lines, target, find)
+            if resolved is None:
+                raise CapsuleOutputError(
+                    f"{context}.find does not match capsule evidence for lines {start}-{end}"
+                )
+            declared_start, declared_end = start, end
+            start, end = resolved
+            expected_lines = [
+                source_lines[line_number] for line_number in range(start, end + 1)
+            ]
+            expected_find = (
+                "\n".join(expected_lines).replace("\r\n", "\n").strip("\n")
+            )
+            plan_repairs.append(
+                CapsuleRepair(
+                    kind="line_span",
+                    detail=(
+                        f"resolved {context}.find to capsule evidence lines "
+                        f"{start}-{end} (model declared {declared_start}-{declared_end})"
+                    ),
+                )
             )
         if len(find) > 2000 or len(replace) > 2000:
             raise CapsuleOutputError(f"{context} find/replace exceeds 2000 characters")
@@ -320,13 +423,16 @@ def _validate_root_cause_v1(capsule: Capsule, payload: dict[str, Any]) -> dict[s
             edit["description"] = description
         validated_edits.append(edit)
 
-    return {
-        "contract": "root_cause_v1",
-        "root_cause": root_cause,
-        "evidence_ids": validated_evidence_ids,
-        "proposed_edits": validated_edits,
-        "constraints": validated_constraints,
-    }
+    return (
+        {
+            "contract": "root_cause_v1",
+            "root_cause": root_cause,
+            "evidence_ids": validated_evidence_ids,
+            "proposed_edits": validated_edits,
+            "constraints": validated_constraints,
+        },
+        tuple(plan_repairs),
+    )
 
 
 def render_validated_plan(validated: dict[str, Any], capsule: Capsule) -> str:
@@ -376,7 +482,7 @@ def validate_capsule_output_with_meta(
     first_error: CapsuleOutputError | None = None
     for payload, repairs in _parse_json_output_candidates(output):
         try:
-            validated = _validate_root_cause_v1(capsule, payload)
+            validated, plan_repairs = _validate_root_cause_v1(capsule, payload)
             handoff = render_validated_plan(validated, capsule)
         except CapsuleOutputError as exc:
             if first_error is None:
@@ -385,7 +491,7 @@ def validate_capsule_output_with_meta(
         return CapsuleOutputValidation(
             structured=validated,
             handoff=handoff,
-            repairs=repairs,
+            repairs=(*repairs, *plan_repairs),
         )
     assert first_error is not None
     raise first_error

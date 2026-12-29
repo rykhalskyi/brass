@@ -19,9 +19,14 @@ body: |
     capsule; they must support the root cause.
   - proposed_edits must have 1-5 edits. file must equal the capsule target
     file. lines must be a start-end range inside the capsule target span.
-  - find must copy the EXACT existing lines for that line range from the
-    capsule evidence, removing only the leading "N: " line-number prefixes.
-    Never add or remove indentation. replace is the exact replacement text.
+  - Use the line numbers printed in the capsule evidence; do not count lines
+    manually. For lines "start-end", copy every complete line for that exact
+    range from the evidence into find, removing only the leading "N: "
+    line-number prefixes. Include trailing keywords such as then/do/end and
+    never add or remove code tokens.
+  - replace must be a valid replacement for the whole find block. Keep existing
+    conditions that are still needed; do not duplicate a condition or drop
+    syntax such as then/do/end.
   - Respect the capsule constraints and do not change public interfaces unless
     the capsule requires it.
   - Use only valid JSON string escapes (\" \\ \/ \b \f \n \r \t \uXXXX).

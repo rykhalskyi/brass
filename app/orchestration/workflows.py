@@ -39,6 +39,7 @@ from ..capsules.renderer import render_capsule
 from ..capsules.schema import Capsule, CapsuleRef
 from ..capsules.validation import (
     CapsuleOutputError,
+    capsule_retry_prompt,
     validate_capsule_output_with_meta,
 )
 from ..config import get_settings
@@ -74,6 +75,7 @@ START_ID = "START"
 END_ID = "END"
 CAPSULE_BUILD_SCRIPT_ID = "capsule_build"
 MAX_EVENT_RAW_OUTPUT_CHARS = 2000
+MAX_CAPSULE_OUTPUT_ATTEMPTS = 2
 
 
 class BranchCase(BaseModel):
@@ -1455,15 +1457,20 @@ def _compile_workflow(
                         state.get("nodes_state") or {},
                         exclude={node.id},
                     )
-                result = await runner.run(
-                    node.ref or "",
-                    messages,
-                    state,
-                    config,
-                    node_id=node.id,
-                    read_only=node.read_only,
-                )
-                if capsule is not None and result.get("status") == "ok":
+                attempt_messages = messages
+                attempt = 0
+                while True:
+                    attempt += 1
+                    result = await runner.run(
+                        node.ref or "",
+                        attempt_messages,
+                        state,
+                        config,
+                        node_id=node.id,
+                        read_only=node.read_only,
+                    )
+                    if capsule is None or result.get("status") != "ok":
+                        break
                     raw_output = str(result.get("output") or "")
                     try:
                         validation = validate_capsule_output_with_meta(
@@ -1472,6 +1479,23 @@ def _compile_workflow(
                             capsule,
                         )
                     except CapsuleOutputError as exc:
+                        if attempt < MAX_CAPSULE_OUTPUT_ATTEMPTS:
+                            emit_event(
+                                "capsule_output_retry",
+                                workflow_id=card.id,
+                                node_id=node.id,
+                                attempt=attempt + 1,
+                                reason=str(exc),
+                            )
+                            attempt_messages = [
+                                *messages,
+                                {"role": "assistant", "content": raw_output},
+                                {
+                                    "role": "user",
+                                    "content": capsule_retry_prompt(capsule, exc),
+                                },
+                            ]
+                            continue
                         settings = get_settings()
                         raw_output_chars = len(raw_output)
                         raw_output_sha256 = hashlib.sha256(
@@ -1516,12 +1540,15 @@ def _compile_workflow(
                                 raw_output_chars > preview_limit
                             )
                         emit_event("capsule_output_invalid", **event_fields)
+                        break
                     else:
                         result = {
                             **result,
                             "output": validation.handoff,
                             "structured": validation.structured,
                         }
+                        if attempt > 1:
+                            result["capsule_attempts"] = attempt
                         if validation.repairs:
                             repairs = [
                                 repair.describe() for repair in validation.repairs
@@ -1533,6 +1560,7 @@ def _compile_workflow(
                                 node_id=node.id,
                                 repairs=repairs,
                             )
+                        break
                 return {
                     "nodes_state": {node.id: result},
                     "agent_results": [result],

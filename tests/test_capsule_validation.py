@@ -194,6 +194,21 @@ def test_root_cause_v1_accepts_planner_find_without_boundary_whitespace(tmp_path
         validate_capsule_output("root_cause_v1", json.dumps(payload), capsule)
 
 
+def test_root_cause_v1_resolves_off_by_one_find_span_from_unique_evidence():
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = _valid_planner_payload(expected)
+    payload["proposed_edits"][0]["lines"] = "5-6"
+    validation = validate_capsule_output_with_meta(
+        "root_cause_v1", json.dumps(payload), capsule
+    )
+    edit = validation.structured["proposed_edits"][0]
+    assert edit["lines"] == "4-5"
+    assert edit["find"] == expected["planner_edit"]["find"]
+    assert [repair.kind for repair in validation.repairs] == ["line_span"]
+    assert "4-5" in validation.repairs[0].describe()
+    assert "5-6" in validation.repairs[0].describe()
+
+
 @pytest.mark.parametrize(
     ("case", "message"),
     [
@@ -536,6 +551,7 @@ def test_bug_fix_local_sample_wires_capsule_and_hardened_planner_card():
     assert planner.resources.skills == []
     prompt = prompt_bodies["planner_local"]
     assert "root_cause_v1" in prompt
+    assert "do not count lines" in prompt
     for forbidden in ("sandbox__read_file", "sandbox__list_dir", "sandbox__grep", "PLAN_READY"):
         assert forbidden not in prompt
 

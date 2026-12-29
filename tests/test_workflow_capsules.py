@@ -79,10 +79,20 @@ class _Agent:
 class _Factory:
     def __init__(self, outputs: dict[str, Any]) -> None:
         self.outputs = outputs
+        self._queues = {
+            key: list(value)
+            for key, value in outputs.items()
+            if isinstance(value, list)
+        }
         self.agents: list[_Agent] = []
 
     def build(self, card: AgentCard, bundle=None, **kwargs):
-        agent = _Agent(card, self.outputs.get(card.id, "ok"))
+        queue = self._queues.get(card.id)
+        if queue:
+            output = queue.pop(0) if len(queue) > 1 else queue[0]
+        else:
+            output = self.outputs.get(card.id, "ok")
+        agent = _Agent(card, output)
         agent.kwargs = kwargs
         self.agents.append(agent)
         return agent
@@ -489,7 +499,15 @@ async def test_workflow_invalid_planner_output_fails_closed(monkeypatch, capture
     workflow = _capsule_workflow(with_develop=True)
     result = await _run(workflow, factory, "planner", "developer")
     assert result["status"] == "failed"
-    assert [agent.card.id for agent in factory.agents] == ["planner"]
+    assert [agent.card.id for agent in factory.agents] == ["planner", "planner"]
+    retry_messages = factory.agents[1].calls[-1]
+    assert "Your previous capsule output was rejected" in retry_messages[-1]["content"]
+    assert "evidence id 'E99'" in retry_messages[-1]["content"]
+    retry_event = next(
+        fields for name, fields in events if name == "capsule_output_retry"
+    )
+    assert retry_event["attempt"] == 2
+    assert "evidence id 'E99'" in retry_event["reason"]
     planner_result = result["agent_results"][0]
     assert planner_result["status"] == "failed"
     assert "Capsule output rejected" in planner_result["output"]
@@ -510,6 +528,44 @@ async def test_workflow_invalid_planner_output_fails_closed(monkeypatch, capture
         invalid.encode("utf-8")
     ).hexdigest()
     assert "Capsule output rejected" in result["final"]
+
+
+async def test_workflow_repairs_rejected_planner_output_on_retry(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    invalid_payload = json.loads(_VALID_PLANNER_JSON)
+    invalid_payload["proposed_edits"][0]["find"] = (
+        "        if not username:\n            return False"
+    )
+    factory = _Factory(
+        {
+            "planner": [json.dumps(invalid_payload), _VALID_PLANNER_JSON],
+            "developer": "CHANGES_READY\nSUMMARY: fixed empty username validation",
+        }
+    )
+    workflow = _capsule_workflow(with_develop=True)
+    result = await _run(workflow, factory, "planner", "developer")
+    assert result["status"] == "ok", result.get("final")
+    planner_agents = [
+        agent for agent in factory.agents if agent.card.id == "planner"
+    ]
+    assert len(planner_agents) == 2
+    retry_message = planner_agents[1].calls[-1][-1]["content"]
+    assert "Your previous capsule output was rejected" in retry_message
+    assert "proposed_edits[0].find does not match" in retry_message
+    assert "7:         if not username:" in retry_message
+    assert "8:             return True" in retry_message
+    planner_result = next(
+        item for item in result["agent_results"] if item["agent_id"] == "planner"
+    )
+    assert planner_result["status"] == "ok"
+    assert planner_result["output"].startswith("PLAN_READY")
+    assert planner_result["capsule_attempts"] == 2
+    developer_messages = factory.agents[2].calls[-1]
+    handoff = "\n".join(str(message.get("content")) for message in developer_messages)
+    assert "PLAN_READY" in handoff
+    assert "FIND_START" in handoff
 
 
 async def test_workflow_rejected_raw_output_is_gated_by_debug_setting(
