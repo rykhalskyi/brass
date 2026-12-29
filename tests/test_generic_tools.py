@@ -949,6 +949,25 @@ async def test_text_json_protocol_parses_fenced_tool_call_without_tools_param():
 
 
 @pytest.mark.asyncio
+async def test_text_json_streaming_streams_plain_final_answer_incrementally():
+    agent = _agent(
+        [_response(content="Final answer")],
+        tool_protocol="text_json",
+    )
+
+    with patch("app.agents.generic.list_tools_cached", AsyncMock(return_value=[_tool()])):
+        frames = [frame async for frame in agent.astream_chunks([])]
+
+    content_frames = [
+        frame["choices"][0]["delta"].get("content", "")
+        for frame in frames
+        if frame["choices"] and frame["choices"][0]["delta"].get("content")
+    ]
+    assert len(content_frames) > 1
+    assert "".join(content_frames) == "Final answer"
+
+
+@pytest.mark.asyncio
 async def test_text_json_protocol_accepts_tagged_tool_call():
     agent = _agent(
         [

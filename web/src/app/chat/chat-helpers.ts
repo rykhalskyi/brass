@@ -17,14 +17,31 @@ export interface ChatApprovalPayload {
   reason?: string | null;
 }
 
+export interface ChatRouteMetadata {
+  agent_id?: string | null;
+  workflow_id?: string | null;
+  reason?: string | null;
+  confidence?: number | null;
+  tier?: number | null;
+  switched?: boolean | null;
+}
+
+export interface ChatActivityEvent {
+  kind?: string;
+  text: string;
+  done?: boolean;
+  created_at?: string | null;
+}
+
 export interface ChatBrassMetadata {
   conversation_id?: string;
   workflow_id?: string | null;
   agent_id?: string | null;
-  route?: unknown;
+  route?: ChatRouteMetadata | null;
   citations?: unknown[];
   status?: string | null;
   approval?: ChatApprovalPayload | null;
+  activity?: ChatActivityEvent[];
   trace_id?: string | null;
   trace_url?: string | null;
 }

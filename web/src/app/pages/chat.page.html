@@ -22,7 +22,6 @@
           (click)="newConversation()"
           [disabled]="streaming()"
         >
-          <svg lucidePlus [size]="14" [strokeWidth]="1.5"></svg>
           <span>New chat</span>
         </button>
       </div>
@@ -123,6 +122,17 @@
             >
               <header class="message-head">
                 <span class="message-role mono">{{ message.role === 'user' ? 'You' : 'Brass' }}</span>
+                @if (message.role !== 'user') {
+                  @let target = messageTarget(message);
+                  @if (target) {
+                    <span class="target-badge mono" [attr.data-kind]="target.kind">
+                      {{ target.label }} · {{ target.name }}
+                    </span>
+                  }
+                  @if (routeReason(message)) {
+                    <span class="route-note mono">{{ routeReason(message) }}</span>
+                  }
+                }
                 @if (message.status === 'cancelled' || message.status === 'failed') {
                   <span class="status-badge" data-tone="bad">
                     <span class="status-dot"></span>
@@ -131,6 +141,21 @@
                 }
                 <span class="message-time mono">{{ formatTime(message.created_at) }}</span>
               </header>
+
+              @if (message.role !== 'user' && (message.activity?.length ?? 0) > 0) {
+                <div class="meta-messages" role="status" aria-label="Run activity">
+                  @for (event of message.activity; track $index) {
+                    <div
+                      class="meta-message"
+                      [class.is-active]="message.streaming && $last && !event.done"
+                      [class.is-done]="event.done"
+                    >
+                      <span class="meta-dot"></span>
+                      <span class="meta-text">{{ event.text }}</span>
+                    </div>
+                  }
+                </div>
+              }
 
               @if (message.role === 'user') {
                 <div class="user-text">{{ message.content }}</div>
@@ -222,12 +247,6 @@
     </div>
 
     <footer class="composer">
-      @if (statusLine()) {
-        <div class="status-line" role="status">
-          <span class="status-dot"></span>
-          <span>{{ statusLine() }}</span>
-        </div>
-      }
       @if (sendError()) {
         <div class="inline-error" role="alert">
           <span>{{ sendError() }}</span>

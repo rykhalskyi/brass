@@ -441,6 +441,14 @@
       },
       "ChatMessageView": {
         "properties": {
+          "activity": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Activity",
+            "type": "array"
+          },
           "agent_id": {
             "anyOf": [
               {
@@ -503,6 +511,18 @@
           "role": {
             "title": "Role",
             "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route"
           },
           "status": {
             "anyOf": [

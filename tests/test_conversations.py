@@ -347,6 +347,11 @@ def test_streaming_chat_persists_and_emits_brass_metadata(monkeypatch):
             assert metadata["status"] == "ok"
             assert metadata["trace_id"] == "trace-stream-1"
             assert metadata["trace_url"] == "https://langfuse.test/trace/trace-stream-1"
+            assert metadata["route"]["agent_id"] == "general_assistant"
+            assert [event["text"] for event in metadata["activity"]] == [
+                "Agent General Assistant is working…",
+                "Agent General Assistant finished",
+            ]
 
             detail = client.get("/api/conversations/conv-stream-1", headers=_user_headers("alice"))
             assert detail.status_code == 200
@@ -355,6 +360,11 @@ def test_streaming_chat_persists_and_emits_brass_metadata(monkeypatch):
             assert messages[1]["content"] == "hello stream"
             assert messages[1]["trace_id"] == "trace-stream-1"
             assert messages[1]["trace_url"] == "https://langfuse.test/trace/trace-stream-1"
+            assert messages[1]["route"]["agent_id"] == "general_assistant"
+            assert [event["text"] for event in messages[1]["activity"]] == [
+                "Agent General Assistant is working…",
+                "Agent General Assistant finished",
+            ]
 
 
 def test_approval_resume_appends_result_and_updates_card():

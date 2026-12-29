@@ -25,7 +25,9 @@ from ..persistence.conversations import (
 from ..security.auth import require_user
 from ..security.context import UserContext
 from ..services.redaction import (
+    sanitize_activity,
     sanitize_approval_metadata,
+    sanitize_route_metadata,
     sanitize_stored_chat_content,
 )
 from ..services.tracing import trace_url_for
@@ -80,6 +82,8 @@ class ChatMessageView(BaseModel):
     status: str | None = None
     citations: list[dict[str, Any]] = Field(default_factory=list)
     approval: dict[str, Any] | None = None
+    route: dict[str, Any] | None = None
+    activity: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ConversationDetailResponse(BaseModel):
@@ -128,6 +132,8 @@ def _message_view(message: ChatMessage) -> ChatMessageView:
     if message.role == "assistant":
         payload["content"] = sanitize_stored_chat_content(message.content)
     payload["approval"] = sanitize_approval_metadata(message.approval)
+    payload["route"] = sanitize_route_metadata(message.route)
+    payload["activity"] = sanitize_activity(message.activity)
     payload["trace_url"] = trace_url_for(message.trace_id)
     return ChatMessageView.model_validate(payload)
 
