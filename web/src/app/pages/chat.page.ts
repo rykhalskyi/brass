@@ -1,6 +1,5 @@
 import { Component, OnDestroy, OnInit, computed, inject, signal } from '@angular/core';
 import {
-  LucidePlus,
   LucideRefreshCw,
   LucideSend,
   LucideSquare,
@@ -15,8 +14,10 @@ import {
 } from '../api/api-client';
 import { SessionService } from '../auth/session.service';
 import {
+  ChatActivityEvent,
   ChatApprovalPayload,
   ChatBrassMetadata,
+  ChatRouteMetadata,
   ChatStreamFrame,
   approvalTone,
   extractApprovalMarkers,
@@ -44,11 +45,22 @@ export interface DisplayMessage {
   status?: string | null;
   citations?: Array<Record<string, unknown>>;
   approval?: ChatApprovalPayload | null;
+  route?: ChatRouteMetadata | null;
+  activity?: ChatActivityEvent[];
   streaming?: boolean;
   error?: string | null;
 }
 
+export interface MessageTarget {
+  kind: 'agent' | 'workflow' | 'gateway';
+  id: string;
+  label: string;
+  name: string;
+}
+
 function fromServerMessage(message: ChatMessageView): DisplayMessage {
+  const route = (message.route as ChatRouteMetadata | null | undefined) ?? null;
+  const activity = (message.activity as ChatActivityEvent[] | undefined) ?? [];
   return {
     id: message.id,
     conversation_id: message.conversation_id,
@@ -63,13 +75,15 @@ function fromServerMessage(message: ChatMessageView): DisplayMessage {
     status: message.status ?? null,
     citations: message.citations ?? [],
     approval: (message.approval as ChatApprovalPayload | null | undefined) ?? null,
+    route,
+    activity,
   };
 }
 
 @Component({
   selector: 'app-chat-page',
   standalone: true,
-  imports: [LucidePlus, LucideRefreshCw, LucideSend, LucideSquare],
+  imports: [LucideRefreshCw, LucideSend, LucideSquare],
   styleUrl: './chat.page.css',
   templateUrl: './chat.page.html',
 })
@@ -103,7 +117,6 @@ export class ChatPage implements OnInit, OnDestroy {
 
   readonly draft = signal('');
   readonly streaming = signal(false);
-  readonly statusLine = signal<string | null>(null);
   readonly sendError = signal<string | null>(null);
   readonly approvalBusy = signal<string | null>(null);
   readonly approvalReasons = signal<Record<string, string>>({});
@@ -194,7 +207,6 @@ export class ChatPage implements OnInit, OnDestroy {
     this.messages.set([]);
     this.messagesError.set(null);
     this.sendError.set(null);
-    this.statusLine.set(null);
     this.approvalReasons.set({});
   }
 
@@ -203,7 +215,6 @@ export class ChatPage implements OnInit, OnDestroy {
     this.activeConversationId.set(conversation.id);
     this.messagesError.set(null);
     this.sendError.set(null);
-    this.statusLine.set(null);
     this.approvalReasons.set({});
     await this.loadMessages(conversation.id);
   }
@@ -238,7 +249,6 @@ export class ChatPage implements OnInit, OnDestroy {
     const content = this.draft().trim();
     if (!content || this.streaming()) return;
     this.sendError.set(null);
-    this.statusLine.set(null);
     let conversationId = this.activeConversationId();
     if (!conversationId) {
       conversationId = newConversationId();
@@ -268,6 +278,11 @@ export class ChatPage implements OnInit, OnDestroy {
       created_at: now,
     };
     const assistantId = newLocalMessageId('assistant');
+    const selectedOption = this.selectedModelOption();
+    const initialStatus =
+      selectedOption && selectedOption.kind !== 'gateway'
+        ? `Starting ${selectedOption.kind} ${selectedOption.name}…`
+        : 'Routing request through Brass…';
     const assistantMessage: DisplayMessage = {
       id: assistantId,
       conversation_id: conversationId,
@@ -276,6 +291,14 @@ export class ChatPage implements OnInit, OnDestroy {
       created_at: now,
       status: 'streaming',
       streaming: true,
+      activity: [
+        {
+          kind: 'status',
+          text: initialStatus,
+          done: false,
+          created_at: now,
+        },
+      ],
     };
     this.messages.set([...this.messages(), userMessage, assistantMessage]);
     this.draft.set('');
@@ -361,8 +384,14 @@ export class ChatPage implements OnInit, OnDestroy {
         ...message,
         streaming: false,
         status: message.status === 'streaming' ? metadata?.status ?? 'ok' : message.status,
+        activity: (message.activity ?? []).map((event) => ({ ...event, done: true })),
       }));
       if (commentError) {
+        this.appendActivity(assistantId, {
+          kind: 'status',
+          text: 'The response stream reported an error.',
+          done: true,
+        });
         this.sendError.set('The response stream reported an error. Partial output is shown.');
       }
       this.scheduleApprovalPoll();
@@ -373,10 +402,19 @@ export class ChatPage implements OnInit, OnDestroy {
           streaming: false,
           status: 'cancelled',
           content: message.content || 'Run cancelled.',
+          activity: [
+            ...(message.activity ?? []).map((event) => ({ ...event, done: true })),
+            { kind: 'status', text: 'Run stopped.', done: true },
+          ],
         }));
       } else {
         const detail = this.describeError(error, 'Chat request failed');
         this.sendError.set(detail);
+        this.appendActivity(assistantId, {
+          kind: 'status',
+          text: detail,
+          done: true,
+        });
         this.messages.update((list) =>
           list
             .map((message) =>
@@ -392,7 +430,6 @@ export class ChatPage implements OnInit, OnDestroy {
       }
     } finally {
       this.streaming.set(false);
-      this.statusLine.set(null);
       this.abortController = null;
       await this.loadConversations();
       this.scheduleApprovalPoll();
@@ -401,7 +438,14 @@ export class ChatPage implements OnInit, OnDestroy {
 
   stopStreaming(): void {
     if (!this.streaming()) return;
-    this.statusLine.set('Stopping…');
+    const assistant = this.messages().find((message) => message.streaming);
+    if (assistant) {
+      this.appendActivity(assistant.id, {
+        kind: 'status',
+        text: 'Stopping…',
+        done: false,
+      });
+    }
     this.abortController?.abort();
   }
 
@@ -421,7 +465,11 @@ export class ChatPage implements OnInit, OnDestroy {
     assistantId: string,
   ): ChatBrassMetadata | null {
     if (frame.brass_status?.description) {
-      this.statusLine.set(frame.brass_status.description);
+      this.addStatusEvent(
+        assistantId,
+        frame.brass_status.description,
+        Boolean(frame.brass_status.done),
+      );
     }
     let text = '';
     for (const choice of frame.choices ?? []) {
@@ -450,6 +498,7 @@ export class ChatPage implements OnInit, OnDestroy {
         trace_url: metadata.trace_url ?? message.trace_url ?? null,
         agent_id: metadata.agent_id ?? message.agent_id ?? null,
         workflow_id: metadata.workflow_id ?? message.workflow_id ?? null,
+        route: metadata.route ?? message.route ?? null,
         status: metadata.status ?? message.status,
         citations: (metadata.citations as Array<Record<string, unknown>> | undefined) ?? message.citations ?? [],
         approval: metadata.approval ?? message.approval ?? null,
@@ -457,6 +506,39 @@ export class ChatPage implements OnInit, OnDestroy {
       return metadata;
     }
     return null;
+  }
+
+  private addStatusEvent(assistantId: string, text: string, done: boolean): void {
+    const description = text.trim();
+    if (!description) return;
+    this.updateMessage(assistantId, (message) => {
+      const activity = [...(message.activity ?? [])];
+      const last = activity[activity.length - 1];
+      if (last && last.text === description) {
+        activity[activity.length - 1] = { ...last, done };
+      } else {
+        activity.push({
+          kind: 'status',
+          text: description,
+          done,
+          created_at: new Date().toISOString(),
+        });
+      }
+      return { ...message, activity };
+    });
+  }
+
+  private appendActivity(
+    assistantId: string,
+    event: ChatActivityEvent,
+  ): void {
+    this.updateMessage(assistantId, (message) => ({
+      ...message,
+      activity: [
+        ...(message.activity ?? []),
+        { ...event, created_at: event.created_at ?? new Date().toISOString() },
+      ],
+    }));
   }
 
   private updateMessage(
@@ -599,6 +681,55 @@ export class ChatPage implements OnInit, OnDestroy {
     } finally {
       this.scheduleApprovalPoll();
     }
+  }
+
+  messageTarget(message: DisplayMessage): MessageTarget | null {
+    if (message.role === 'user') return null;
+    const route = message.route;
+    const workflowId =
+      message.workflow_id && !message.workflow_id.startsWith('agent:')
+        ? message.workflow_id
+        : route?.workflow_id && !String(route.workflow_id).startsWith('agent:')
+          ? String(route.workflow_id)
+          : null;
+    let agentId = message.agent_id ?? route?.agent_id ?? null;
+    if (!agentId && message.workflow_id?.startsWith('agent:')) {
+      agentId = message.workflow_id.slice('agent:'.length);
+    }
+    if (!agentId && typeof route?.workflow_id === 'string' && route.workflow_id.startsWith('agent:')) {
+      agentId = route.workflow_id.slice('agent:'.length);
+    }
+    const models = this.models();
+    if (workflowId) {
+      const option = models.find((item) => item.id === workflowId);
+      return {
+        kind: 'workflow',
+        id: workflowId,
+        label: 'Workflow',
+        name: option?.name ?? workflowId,
+      };
+    }
+    if (agentId) {
+      const option = models.find((item) => item.id === agentId);
+      return {
+        kind: 'agent',
+        id: agentId,
+        label: 'Agent',
+        name: option?.name ?? agentId,
+      };
+    }
+    return null;
+  }
+
+  routeReason(message: DisplayMessage): string {
+    const reason = message.route?.reason;
+    if (!reason) return '';
+    const text = String(reason).replace(/_/g, ' ');
+    const confidence = message.route?.confidence;
+    if (typeof confidence === 'number' && reason !== 'explicit') {
+      return `${text} · ${Math.round(confidence * 100)}%`;
+    }
+    return text;
   }
 
   modelLabel(option: ChatModelOption): string {

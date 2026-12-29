@@ -3,6 +3,7 @@ import json
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -17,7 +18,11 @@ from ..security.auth import require_user
 from ..security.context import UserContext
 from ..services.audit import audit_security_event
 from ..services.chat_history import record_chat_turn
-from ..services.redaction import sanitize_approval_metadata, scrub_approval_secrets
+from ..services.redaction import (
+    sanitize_activity,
+    sanitize_approval_metadata,
+    scrub_approval_secrets,
+)
 from ..services.tracing import request_trace, trace_url_for
 
 router = APIRouter()
@@ -343,6 +348,7 @@ async def chat_completions(
             meta_citations: list[dict[str, Any]] = []
             meta_approval: dict[str, Any] | None = None
             meta_route: dict[str, Any] | None = None
+            meta_activity: list[dict[str, Any]] = []
             persist = True
             persisted = False
 
@@ -369,6 +375,8 @@ async def chat_completions(
                     status=status,
                     citations=meta_citations,
                     approval=meta_approval,
+                    route=meta_route,
+                    activity=meta_activity,
                 )
 
             async def run_graph_stream() -> None:
@@ -424,6 +432,21 @@ async def chat_completions(
                                 content = _chunk_text(payload)
                                 if content:
                                     parts.append(content)
+                                if isinstance(payload, dict):
+                                    status = payload.get("brass_status")
+                                    if isinstance(status, dict):
+                                        description = status.get("description")
+                                        if isinstance(description, str) and description.strip():
+                                            meta_activity.append(
+                                                {
+                                                    "kind": "status",
+                                                    "text": description.strip(),
+                                                    "done": bool(status.get("done")),
+                                                    "created_at": datetime.now(
+                                                        UTC
+                                                    ).isoformat(),
+                                                }
+                                            )
                                 started = True
                                 yield f"data: {json.dumps(payload)}\n\n"
                             elif kind == "error":
@@ -548,6 +571,7 @@ async def chat_completions(
                 "citations": meta_citations,
                 "status": status,
                 "approval": sanitize_approval_metadata(meta_approval),
+                "activity": sanitize_activity(meta_activity),
                 "trace_id": trace_id,
                 "trace_url": trace_url_for(trace_id),
             }
@@ -743,6 +767,7 @@ async def chat_completions(
         status=result.get("status") or "ok",
         citations=result.get("citations") or [],
         approval=result.get("approval"),
+        route=result.get("route"),
     )
     return {
         "id": request_id,
@@ -764,6 +789,7 @@ async def chat_completions(
             "citations": result.get("citations", []),
             "status": result.get("status"),
             "approval": sanitize_approval_metadata(result.get("approval")),
+            "activity": [],
             "trace_id": trace_id,
             "trace_url": trace_url_for(trace_id),
         },

@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SCHEMA_LOCK_KEY = 734632202
 
 _CONVERSATION_COLUMNS = (
@@ -39,6 +39,8 @@ _MESSAGE_COLUMNS = (
     "status",
     "citations",
     "approval",
+    "route",
+    "activity",
     "created_at",
 )
 _MESSAGE_SELECT = ", ".join(_MESSAGE_COLUMNS)
@@ -73,6 +75,8 @@ _SCHEMA_STATEMENTS = (
         status text,
         citations jsonb NOT NULL DEFAULT '[]'::jsonb,
         approval jsonb,
+        route jsonb,
+        activity jsonb NOT NULL DEFAULT '[]'::jsonb,
         created_at timestamptz NOT NULL,
         FOREIGN KEY (actor, conversation_id)
             REFERENCES brass_chat_conversations (actor, id) ON DELETE CASCADE
@@ -92,6 +96,14 @@ _SCHEMA_STATEMENTS = (
     """
     CREATE INDEX IF NOT EXISTS brass_chat_messages_conversation_sequence_idx
         ON brass_chat_messages (actor, conversation_id, sequence)
+    """,
+    """
+    ALTER TABLE brass_chat_messages
+        ADD COLUMN IF NOT EXISTS route jsonb
+    """,
+    """
+    ALTER TABLE brass_chat_messages
+        ADD COLUMN IF NOT EXISTS activity jsonb NOT NULL DEFAULT '[]'::jsonb
     """,
 )
 
@@ -166,6 +178,8 @@ class ChatMessage:
     status: str | None = None
     citations: list[dict[str, Any]] = field(default_factory=list)
     approval: dict[str, Any] | None = None
+    route: dict[str, Any] | None = None
+    activity: list[dict[str, Any]] = field(default_factory=list)
 
     def public_dict(self) -> dict[str, Any]:
         return {
@@ -181,6 +195,8 @@ class ChatMessage:
             "status": self.status,
             "citations": list(self.citations),
             "approval": self.approval,
+            "route": self.route,
+            "activity": list(self.activity),
         }
 
 
@@ -385,6 +401,10 @@ def _row_to_message(row: Any) -> ChatMessage:
     citations = _json_value(row["citations"], [])
     if not isinstance(citations, list):
         citations = []
+    route = _json_value(row["route"], None)
+    activity = _json_value(row["activity"], [])
+    if not isinstance(activity, list):
+        activity = []
     return ChatMessage(
         id=str(row["id"]),
         conversation_id=str(row["conversation_id"]),
@@ -398,6 +418,8 @@ def _row_to_message(row: Any) -> ChatMessage:
         status=row["status"],
         citations=citations,
         approval=approvals if isinstance(approvals, dict) else None,
+        route=route if isinstance(route, dict) else None,
+        activity=[item for item in activity if isinstance(item, dict)],
     )
 
 
@@ -571,11 +593,11 @@ class PostgresConversationStore:
                     INSERT INTO brass_chat_messages (
                         id, actor, conversation_id, role, content, request_id,
                         trace_id, agent_id, workflow_id, status, citations,
-                        approval, created_at
+                        approval, route, activity, created_at
                     )
                     VALUES (
                         %s, %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s
+                        %s, %s, %s, %s, %s, %s, %s, %s
                     )
                     """,
                     (
@@ -591,6 +613,8 @@ class PostgresConversationStore:
                         message.status,
                         Jsonb(message.citations),
                         Jsonb(message.approval) if message.approval is not None else None,
+                        Jsonb(message.route) if message.route is not None else None,
+                        Jsonb(message.activity),
                         message.created_at,
                     ),
                 )

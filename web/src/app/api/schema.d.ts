@@ -2271,6 +2271,10 @@ export interface components {
         };
         /** ChatMessageView */
         ChatMessageView: {
+            /** Activity */
+            activity?: {
+                [key: string]: unknown;
+            }[];
             /** Agent Id */
             agent_id?: string | null;
             /** Approval */
@@ -2296,6 +2300,10 @@ export interface components {
             request_id?: string | null;
             /** Role */
             role: string;
+            /** Route */
+            route?: {
+                [key: string]: unknown;
+            } | null;
             /** Status */
             status?: string | null;
             /** Trace Id */

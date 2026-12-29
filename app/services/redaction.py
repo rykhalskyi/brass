@@ -157,6 +157,59 @@ def sanitize_approval_metadata(approval: Any) -> dict[str, Any] | None:
     return clean or None
 
 
+_ROUTE_DISPLAY_FIELDS = ("agent_id", "workflow_id", "reason")
+_ROUTE_NUMERIC_FIELDS = ("confidence",)
+_ROUTE_INT_FIELDS = ("tier",)
+_ROUTE_BOOL_FIELDS = ("switched",)
+
+
+def sanitize_route_metadata(route: Any) -> dict[str, Any] | None:
+    """Keep only display-safe router decision fields for history/API responses."""
+    if not isinstance(route, dict):
+        return None
+    clean: dict[str, Any] = {}
+    for key in _ROUTE_DISPLAY_FIELDS:
+        value = route.get(key)
+        if value is not None:
+            clean[key] = redact_text(value, 128)
+    for key in _ROUTE_NUMERIC_FIELDS:
+        value = route.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            clean[key] = float(value)
+    for key in _ROUTE_INT_FIELDS:
+        value = route.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            clean[key] = value
+    for key in _ROUTE_BOOL_FIELDS:
+        value = route.get(key)
+        if isinstance(value, bool):
+            clean[key] = value
+    return clean or None
+
+
+def sanitize_activity(activity: Any, *, limit: int = 100) -> list[dict[str, Any]]:
+    """Bound and redact streamed status/activity meta messages for display/storage."""
+    if not isinstance(activity, list):
+        return []
+    clean: list[dict[str, Any]] = []
+    for item in activity[-limit:]:
+        if not isinstance(item, dict):
+            continue
+        text = redact_text(item.get("text"), 300)
+        if not text:
+            continue
+        entry: dict[str, Any] = {
+            "kind": redact_text(item.get("kind") or "status", 32),
+            "text": text,
+            "done": bool(item.get("done")),
+        }
+        created_at = item.get("created_at")
+        if isinstance(created_at, str) and created_at:
+            entry["created_at"] = created_at[:64]
+        clean.append(entry)
+    return clean
+
+
 def redact_text(value: Any, limit: int = 200) -> str:
     """Return a one-line, secret-redacted, bounded string for user-facing progress."""
     text = _redact_value_patterns(scrub_approval_secrets(str(value)))

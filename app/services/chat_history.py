@@ -15,7 +15,12 @@ from ..persistence.conversations import (
     new_message_id,
     valid_conversation_id,
 )
-from .redaction import sanitize_approval_metadata, sanitize_stored_chat_content
+from .redaction import (
+    sanitize_activity,
+    sanitize_approval_metadata,
+    sanitize_route_metadata,
+    sanitize_stored_chat_content,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,8 @@ async def record_chat_turn(
     status: str | None = None,
     citations: list[dict[str, Any]] | None = None,
     approval: dict[str, Any] | None = None,
+    route: dict[str, Any] | None = None,
+    activity: list[dict[str, Any]] | None = None,
 ) -> None:
     """Append the latest user turn and assistant reply; never break chat on store errors."""
     if store is None:
@@ -66,6 +73,8 @@ async def record_chat_turn(
         else None
     )
     stored_approval = sanitize_approval_metadata(approval)
+    stored_route = sanitize_route_metadata(route)
+    stored_activity = sanitize_activity(activity)
     try:
         if user_content:
             await store.append(
@@ -99,6 +108,8 @@ async def record_chat_turn(
                     status=status,
                     citations=list(citations or []),
                     approval=stored_approval,
+                    route=stored_route,
+                    activity=stored_activity,
                 ),
                 title_hint=title_hint,
                 model=model,

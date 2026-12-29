@@ -153,6 +153,40 @@ def _expose_name(server_id: str, tool_name: str, used: set[str]) -> str:
 _TEXT_TOOL_BLOCK = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 _TEXT_TOOL_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 _TEXT_JSON_DECODER = json.JSONDecoder(strict=False)
+_TEXT_TOOL_MARKERS = ("<tool_call", "```")
+
+
+def _streamable_text_prose(text: str, mode: str) -> tuple[str, str, str]:
+    """Split buffer into safe-to-stream prose and a possible tool-call tail.
+
+    ``text_json`` agents buffer a full turn only when the response may be a tool
+    call. Plain prose can stream as tokens arrive. ``mode`` is ``unknown``
+    before the first non-whitespace character, ``prose`` while streaming, and
+    ``buffered`` once a tool-call marker (or possible prefix) is seen.
+    """
+    if mode == "buffered":
+        return "", text, mode
+    if mode == "unknown":
+        stripped = text.lstrip()
+        if not stripped:
+            return "", text, mode
+        if stripped[0] in "{<`":
+            return "", text, "buffered"
+        mode = "prose"
+    for marker in _TEXT_TOOL_MARKERS:
+        index = text.find(marker)
+        if index >= 0:
+            return text[:index], text[index:], "buffered"
+    hold = 0
+    for marker in _TEXT_TOOL_MARKERS:
+        max_suffix = min(len(marker) - 1, len(text))
+        for size in range(max_suffix, 0, -1):
+            if text.endswith(marker[:size]):
+                hold = max(hold, size)
+                break
+    if hold:
+        return text[:-hold], text[-hold:], mode
+    return text, "", mode
 
 
 class _TextToolParseError(ValueError):
@@ -1364,10 +1398,19 @@ class GenericAgent:
                 sink: dict[str, Any] = {}
                 content_parts: list[str] = []
                 if text_protocol:
+                    pending = ""
+                    prose_mode = "unknown"
                     async for content in self._astream_turn(
                         chat_messages, tools=None, sink=sink
                     ):
                         content_parts.append(content)
+                        pending += content
+                        emitted, pending, prose_mode = _streamable_text_prose(
+                            pending, prose_mode
+                        )
+                        if emitted:
+                            output_parts.append(emitted)
+                            yield _content_chunk(self.card, emitted)
                     raw_content = "".join(content_parts)
                     _merge_usage(usage, sink.get("usage"))
                     try:
@@ -1390,9 +1433,12 @@ class GenericAgent:
                         )
                         continue
                     if parsed_call is None:
-                        if raw_content:
-                            output_parts.append(raw_content)
-                            yield _content_chunk(self.card, raw_content)
+                        # Anything held back (e.g. a regular code fence or a
+                        # buffered JSON answer) is final prose, so flush it.
+                        if pending:
+                            output_parts.append(pending)
+                            yield _content_chunk(self.card, pending)
+                            pending = ""
                         footer = self._sources_footer(has_output=bool(output_parts))
                         if footer:
                             output_parts.append(footer)

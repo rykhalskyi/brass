@@ -56,6 +56,35 @@ describe('ChatPage', () => {
     );
   });
 
+  it('renders assistant run metadata and activity meta messages', async () => {
+    const fixture = createPage();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.componentInstance.messages.set([
+      {
+        id: 'msg-meta',
+        conversation_id: 'conv-1',
+        role: 'assistant',
+        content: 'Hello',
+        created_at: '2026-12-28T00:00:00Z',
+        agent_id: 'general_assistant',
+        workflow_id: 'agent:general_assistant',
+        route: { agent_id: 'general_assistant', reason: 'priority_fallback', confidence: 0.1 },
+        activity: [
+          { kind: 'status', text: 'Agent General Assistant is working…', done: true },
+          { kind: 'status', text: 'Agent General Assistant finished', done: true },
+        ],
+      },
+    ]);
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const text = element.textContent ?? '';
+    expect(text).toContain('Agent · General Assistant');
+    expect(text).toContain('priority fallback · 10%');
+    expect(text).toContain('Agent General Assistant is working…');
+    expect(text).toContain('Agent General Assistant finished');
+  });
+
   it('renders approval markers as inline cards with role-safe actions', async () => {
     const fixture = createPage();
     fixture.detectChanges();
