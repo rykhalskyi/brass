@@ -723,7 +723,11 @@ def test_trace_url_for_builds_langfuse_link(monkeypatch):
     get_settings.cache_clear()
     assert trace_url_for(None) is None
     assert trace_url_for("abc") == "https://langfuse.test/trace/abc"
+    monkeypatch.setenv("LANGFUSE_PUBLIC_URL", "https://langfuse.lan.test/")
+    get_settings.cache_clear()
+    assert trace_url_for("abc") == "https://langfuse.lan.test/trace/abc"
     monkeypatch.setenv("LANGFUSE_BASE_URL", "")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_URL", "")
     get_settings.cache_clear()
     assert trace_url_for("abc") is None
 

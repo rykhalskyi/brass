@@ -88,10 +88,9 @@ def _view(record: RunRecord) -> RunRecordResponse:
     payload = record.public_dict()
     settings = get_settings()
     trace_id = payload.get("trace_id")
-    if trace_id and settings.langfuse_base_url:
-        payload["trace_url"] = (
-            f"{settings.langfuse_base_url.rstrip('/')}/trace/{trace_id}"
-        )
+    base_url = settings.langfuse_public_url or settings.langfuse_base_url
+    if trace_id and base_url:
+        payload["trace_url"] = f"{base_url.rstrip('/')}/trace/{trace_id}"
     return RunRecordResponse.model_validate(payload)
 
 
