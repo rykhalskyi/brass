@@ -1,8 +1,8 @@
 ---
 created: 2026-12-27
 type: plan
-status: in-progress
-summary: Phase 3 of the Brass Section Web UI — Monitor service with active/recent runs and cancellation, approvals queue, health/reload status, and remaining audit/Langfuse API gaps.
+status: implemented
+summary: Phase 3 of the Brass Section Web UI — Monitor service with active/recent runs and cancellation, approvals queue, health/reload status, and remaining audit/Langfuse API gaps (Talos deployment verification postponed).
 ---
 
 # Brass Section Web UI Phase 3 — Monitor Service
@@ -41,8 +41,9 @@ viewers read, operators cancel runs, admins decide approvals.
   `/api/admin/approvals/{id}/decision` (admin) on the admin router so approvals
   work with admin bearer tokens, including the Talos `brass-web` setup; Monitor
   calls these admin routes.
-- [ ] **Talos deployment.** Deploy the updated Brass + `brass-web` images to
-  Talos and verify the Monitor tabs against the cluster.
+- [ ] **Talos deployment (postponed).** Deploy the updated Brass + `brass-web`
+  images to Talos and verify the Monitor tabs against the cluster. This is
+  deferred as a future improvement and is not required for Web UI v1 readiness.
 - [x] **Verification.** Angular build/tests, BFF tests and backend API tests.
 
 ## Outcome
@@ -50,5 +51,6 @@ viewers read, operators cancel runs, admins decide approvals.
 Implemented Monitor runs, approvals and health/audit tabs in
 `web/src/app/pages/monitor.*`, added typed API client methods, the admin
 approvals API, the in-process audit feed endpoint, Langfuse trace IDs/URLs on
-runs, and BFF `/api/approvals*` identity forwarding. Only the Talos deployment
-verification remains tracked above.
+runs, and BFF `/api/approvals*` identity forwarding. The remaining Talos
+deployment verification is postponed as a future improvement; Monitor is
+complete for Web UI v1.

@@ -119,3 +119,5 @@
 ## [2026-12-28] fix | Chat Phase 4 review fixes: sanitize approval markers/capability fields before history persistence and API responses, fail startup on configured conversation-store schema errors, persist aborted SSE turns, strip BFF client identity headers, align approval update semantics, validate conversation IDs; tests/build/ruff/mypy green except 2 pre-existing HEAD test_chat failures
 ## [2026-12-28] release | Bump Brass to 0.5.9 for Phase 4 native Chat service and review hardening
 ## [2026-12-29] release | Bump Brass to 0.5.10 for capsule planner span repair, validation-feedback retry, and retry usage accounting
+## [2026-12-30] update | Marked Brass Section Web UI plan (Phases 0–4) implemented and ready; postponed Talos deployment verification and Phase 5 optional enhancements as future improvements
+## [2026-12-30] update | Documented deferred future Chat UI delete-conversation action (backend DELETE API and typed client already exist; sidebar UI wiring postponed)
