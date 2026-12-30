@@ -1,8 +1,8 @@
 ---
 created: 2026-12-28
 type: plan
-status: in-progress
-summary: Phase 4 of the Brass Section Web UI — native Chat service with user-scoped conversation history, streaming replies, picker metadata, inline approvals, trace links and chat-only BFF accounts.
+status: implemented
+summary: Phase 4 of the Brass Section Web UI — native Chat service with user-scoped conversation history, streaming replies, picker metadata, inline approvals, trace links and chat-only BFF accounts (Talos deployment verification postponed).
 ---
 
 # Brass Section Web UI Phase 4 — Chat Service
@@ -50,9 +50,10 @@ approval decisions and Langfuse trace links.
 - [x] **Verification.** Backend conversation/chat/BFF tests, PostgreSQL store test
   (skipped without `TEST_DATABASE_URL`), Angular helper/page tests, production
   build, ruff and mypy.
-- [ ] **Talos deployment.** Deploy the updated Brass + `brass-web` images to Talos
-  with a chat-only account secret entry and verify Chat streaming/approvals against
-  the cluster.
+- [ ] **Talos deployment (postponed).** Deploy the updated Brass + `brass-web`
+  images to Talos with a chat-only account secret entry and verify Chat
+  streaming/approvals against the cluster. This is deferred as a future
+  improvement and is not required for Web UI v1 readiness.
 
 ## Outcome
 
@@ -63,7 +64,13 @@ approval-to-conversation sync in `app/api/approvals.py`, BFF `user` role and
 user-context proxy paths in `bff/config.py` / `bff/app.py`, and the native Chat UI
 in `web/src/app/pages/chat.*` plus `web/src/app/chat/chat-helpers.ts`. OpenAPI and
 the typed Angular schema were regenerated; `config/web/accounts.local.yaml` gained
-`user` / `user` (chat-only). Talos deployment verification remains open.
+`user` / `user` (chat-only). Talos deployment verification is postponed as a
+future improvement; Chat is complete for Web UI v1.
+
+Deferred future improvement: delete-conversation action in the Chat UI sidebar
+(with confirmation). The backend `DELETE /api/conversations/{conversation_id}`
+endpoint and typed `ApiClient.deleteConversation()` method already exist; only
+the sidebar UI wiring is postponed.
 
 Review hardening followed: conversation history stores display-only approval
 metadata and scrubbed assistant content (no approval capability tokens/links);

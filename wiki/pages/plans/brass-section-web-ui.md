@@ -1,13 +1,13 @@
 ---
 created: 2026-12-24
 type: plan
-status: in-progress
-summary: Phase 5 / A6 Brass Section Web UI implementation plan — Angular SPA + local Talos BFF, AWS-Console-style Config/Monitor/Chat service shell, delivered Config Console first, Monitor next, native Chat last.
+status: implemented
+summary: Phase 5 / A6 Brass Section Web UI implementation plan — Angular SPA + local Talos BFF, AWS-Console-style Config/Monitor/Chat service shell, delivered Config Console first, Monitor next, native Chat last (implemented; optional enhancements postponed).
 ---
 
 # Brass Section Web UI (Phase 5 / A6) — implementation plan
 
-Status: in-progress (Phases 0–2, Phase 3 Monitor and Phase 4 Chat implementation complete locally, including admin approvals, audit feed, Langfuse trace links, user-scoped conversation history, streaming chat and inline approvals; Talos deploy pending). See [`brass-section-web-ui-phase-2.md`](brass-section-web-ui-phase-2.md), [`brass-section-web-ui-phase-3.md`](brass-section-web-ui-phase-3.md) and [`brass-section-web-ui-phase-4-chat.md`](brass-section-web-ui-phase-4-chat.md).
+Status: implemented — Brass Section Web UI v1 is considered ready in its current state. Phases 0–2, Phase 3 Monitor and Phase 4 Chat are complete, including admin approvals, audit feed, Langfuse trace links, user-scoped conversation history, streaming chat and inline approvals. Remaining Talos deployment verification and Phase 5 optional enhancements are postponed as future improvements and are not required for v1 readiness. See [`brass-section-web-ui-phase-2.md`](brass-section-web-ui-phase-2.md), [`brass-section-web-ui-phase-3.md`](brass-section-web-ui-phase-3.md) and [`brass-section-web-ui-phase-4-chat.md`](brass-section-web-ui-phase-4-chat.md).
 Architecture analysis, stack choices, open-question answers and API gap details live in
 [`../research/brass-section-web-ui.md`](../research/brass-section-web-ui.md).
 
@@ -149,12 +149,20 @@ Exit: operator can inspect and cancel active runs and see pending approvals from
 Exit: a local user holds a real conversation with Brass end-to-end without Open WebUI,
 with history persisting per user and approvals resolvable in the UI.
 
-### Phase 5 — Later / optional
+### Phase 5 — Postponed / later improvements
+
+Postponed — not part of Web UI v1 readiness; treat these as future improvements.
 
 - Chat attachments, richer tool-call rendering, decide whether Chat replaces or
   coexists with Open WebUI.
+- Delete chat conversation from the Chat UI sidebar with confirmation (the
+  backend `DELETE /api/conversations/{conversation_id}` endpoint and typed
+  `ApiClient.deleteConversation()` already exist; the sidebar action is not
+  wired yet).
 - Server-side `?q=&limit=&offset=` pagination/search when lists exceed ~200 items.
 - OIDC/SSO if an IdP is added to the cluster; possible backend split per service.
+- Remaining Talos deployment verification for the Config, Monitor and Chat
+  services (tracked in the Phase 3 and Phase 4 plans).
 
 ## Verification
 
@@ -163,5 +171,5 @@ with history persisting per user and approvals resolvable in the UI.
   to browser, SSE chunk streaming + disconnect cancellation, NetworkPolicy isolation.
 - UI role smoke tests (`viewer`/`operator`/`admin`) and create/edit/delete/YAML
   round-trips against a test registry; Playwright visual check of key screens.
-- Talos deploy check: LAN ingress → `brass-web` → Brass reachable, Brass not directly
-  reachable from LAN.
+- Talos deploy check (postponed): LAN ingress → `brass-web` → Brass reachable,
+  Brass not directly reachable from LAN.

@@ -265,6 +265,28 @@ def test_run_exposes_langfuse_trace_metadata(monkeypatch):
     assert get_settings() is not None
 
 
+def test_run_uses_public_langfuse_url_for_trace_links(monkeypatch):
+    manager = RunManager()
+    manager.start("req-trace-public", agent_id="general_assistant")
+    manager.update_trace("req-trace-public", "trace-public")
+    monkeypatch.setattr(
+        "app.api.admin_runs.get_settings",
+        lambda: Settings(
+            _env_file=None,
+            langfuse_base_url="http://langfuse-web.langfuse.svc.cluster.local:3000",
+            langfuse_public_url="https://langfuse.lan.test/",
+            langfuse_public_key="pk",
+            langfuse_secret_key="sk",
+        ),
+    )
+    client = TestClient(_app_with_admin(run_manager=manager))
+    detail = client.get(
+        "/api/runs/req-trace-public", headers=_auth("viewer-token")
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["trace_url"] == "https://langfuse.lan.test/trace/trace-public"
+
+
 def test_update_trace_bumps_updated_at():
     manager = RunManager()
     record = manager.start("req-trace-time")

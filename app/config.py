@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     registry_backend: Literal["yaml", "postgres"] = "yaml"
 
     langfuse_base_url: str | None = None
+    # Browser-reachable Langfuse origin for trace links; falls back to
+    # langfuse_base_url when unset. In-cluster base URLs (svc.cluster.local)
+    # are not reachable from the user's browser.
+    langfuse_public_url: str | None = None
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
 

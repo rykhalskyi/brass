@@ -45,9 +45,10 @@ def trace_url_for(trace_id: str | None) -> str | None:
     if not trace_id:
         return None
     settings = get_settings()
-    if not settings.langfuse_base_url:
+    base_url = settings.langfuse_public_url or settings.langfuse_base_url
+    if not base_url:
         return None
-    return f"{settings.langfuse_base_url.rstrip('/')}/trace/{trace_id}"
+    return f"{base_url.rstrip('/')}/trace/{trace_id}"
 
 
 class _NullSpan:
