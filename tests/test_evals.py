@@ -32,6 +32,7 @@ from app.evals.models import (
     EvalTarget,
     EvalWorkspace,
 )
+from app.evals.results import attempt_console_lines
 from app.evals.targets import build_target_messages
 from app.services.prompts import PromptRegistry
 from app.services.sandbox import SandboxConfig, SandboxManager
@@ -239,6 +240,10 @@ def test_flow_eval_records_patch_failure_and_false_verification_claim(tmp_path: 
     assert attempt.scores["patch_scope"].failure_kind == "no_changes"
     assert attempt.scores["claim_honesty"].failure_kind == "false_verification_claim"
     assert attempt.failure_stage == "patch_not_applied"
+    lines = attempt_console_lines(attempt)
+    assert any("scorer hidden_tests: patch_not_applied" in line for line in lines)
+    assert any("output preview:" in line for line in lines)
+    assert any("All tests passed" in line for line in lines)
 
 
 def test_preflight_failure_aborts_before_target_execution(tmp_path: Path):

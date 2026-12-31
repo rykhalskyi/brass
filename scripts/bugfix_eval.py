@@ -37,7 +37,7 @@ from app.evals import (
     prepare_project,
     validate_definition,
 )
-from app.evals.results import print_summary
+from app.evals.results import attempt_console_lines, print_summary
 from app.registries.mcp_registry import McpRegistry
 from app.registries.skill_registry import SkillRegistry
 from app.services.sandbox import SandboxConfig, SandboxManager
@@ -211,9 +211,8 @@ async def _run(args: argparse.Namespace) -> int:
             repeats=args.repeat,
             output_dir=output_dir,
             on_attempt=lambda attempt: print(
-                f"  attempt {attempt.case_id}#{attempt.repeat_index}: "
-                f"{'PASS' if attempt.passed else 'FAIL'}"
-                + (f" ({attempt.failure_stage})" if attempt.failure_stage else "")
+                "\n".join(attempt_console_lines(attempt)),
+                flush=True,
             ),
         )
     finally:

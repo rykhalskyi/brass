@@ -120,6 +120,60 @@ def write_run_results(run: EvalRun, output_dir: Path) -> dict[str, Path]:
     }
 
 
+def _truncate(text: Any, limit: int = 400) -> str:
+    value = str(text)
+    if len(value) <= limit:
+        return value
+    return f"{value[:limit]}… [truncated; see attempts.jsonl]"
+
+
+def _score_detail(score: Any) -> str:
+    details = score.details or {}
+    if details.get("error"):
+        return _truncate(details["error"], 500)
+    if details.get("failed_checks"):
+        return "failed checks: " + ", ".join(str(item) for item in details["failed_checks"])
+    if details.get("missing"):
+        return "missing: " + ", ".join(str(item) for item in details["missing"])
+    if details.get("disallowed_files"):
+        return "disallowed files: " + ", ".join(
+            str(item) for item in details["disallowed_files"]
+        )
+    if details.get("commands"):
+        for command in details["commands"]:
+            if not command.get("passed"):
+                output = command.get("output") or command.get("error") or ""
+                return (
+                    f"command failed: {command.get('command')!r} "
+                    f"(exit={command.get('exit_code')}): {_truncate(output, 300)}"
+                )
+    return _truncate(details, 300)
+
+
+def attempt_console_lines(attempt: Any) -> list[str]:
+    status = "PASS" if attempt.passed else "FAIL"
+    suffix = f" ({attempt.failure_stage})" if attempt.failure_stage else ""
+    lines = [f"  attempt {attempt.case_id}#{attempt.repeat_index}: {status}{suffix}"]
+    if attempt.passed:
+        return lines
+    if attempt.preflight and not attempt.preflight.get("passed"):
+        lines.append(f"    preflight: {attempt.preflight.get('detail')}")
+    if attempt.target.error:
+        lines.append(
+            f"    target {attempt.target.status}: {_truncate(attempt.target.error, 500)}"
+        )
+    for key, score in attempt.scores.items():
+        if score.passed:
+            continue
+        lines.append(
+            f"    scorer {key}: {score.failure_kind or 'failed'} — {_score_detail(score)}"
+        )
+    output = (attempt.target.output or "").strip()
+    if output:
+        lines.append(f"    output preview: {_truncate(repr(output), 600)}")
+    return lines
+
+
 def print_summary(run: EvalRun) -> None:
     summary = run.summary
     print(
