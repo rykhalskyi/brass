@@ -1,0 +1,66 @@
+id: bug_fix_local
+kind: workflow
+name: Bug Fix (Local Eval)
+description: >-
+  Evaluation variant of bug_fix_local that starts from an already-prepared
+  workspace repository. It runs capsule build, capsule-bound planner and local
+  developer, and omits intake/git_prep/publish/review side effects.
+enabled: true
+sandbox: default
+nodes:
+  - id: task
+    kind: transform
+    set:
+      problem: "$state.messages[0].content"
+      question: "What is the root cause of the reported bug and what is the minimal fix?"
+      hints: "reported bug in repository"
+  - id: bug_context
+    kind: script
+    ref: capsule_build
+    args:
+      - "--node-id"
+      - "bug_context"
+      - "--workflow-id"
+      - "bug_fix_local"
+      - "--task-kind"
+      - "investigate_bug"
+      - "--output-contract"
+      - "root_cause_v1"
+      - "--problem"
+      - "$state.task.problem"
+      - "--question"
+      - "$state.task.question"
+      - "--hints"
+      - "$state.task.hints"
+      - "--target"
+      - "auto"
+      - "--adapters"
+      - "auto"
+      - "--include"
+      - "source,scope,deps=1,callers=1,tests,contracts"
+      - "--max-tokens"
+      - "1200"
+      - "--constraint"
+      - "do not modify public interfaces"
+    cwd: /workspace
+  - id: plan
+    kind: agent
+    ref: planner_local
+    context:
+      mode: required
+      capsule: bug_context
+  - id: develop
+    kind: agent
+    ref: developer_local
+edges:
+  - from: task
+    to: bug_context
+  - from: bug_context
+    to: plan
+    when: "$state.bug_context.status == 'ok'"
+  - from: plan
+    to: develop
+    when: "'PLAN_READY' in $state.plan.output and $state.plan.status == 'ok'"
+execution:
+  max_steps: 5
+  timeout_seconds: 600

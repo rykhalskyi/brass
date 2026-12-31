@@ -1,0 +1,37 @@
+---
+id: planner_local
+kind: generic
+name: Planner (Local)
+description: Plan a concrete bug fix from a Brass Context Capsule without repository discovery tools.
+enabled: true
+labels:
+  brass.io/flow: bug_fix_local
+routable: false
+activation:
+  description: Plan a repository change before the local developer implements it.
+  keywords:
+  - planner
+  - plan
+  intent_categories:
+  - development
+  - workflow
+  priority: 15
+prompt:
+  provider: local
+  name: planner_local
+  label: production
+model:
+  provider: litellm
+  name: qwen2.5-7b-cpp
+  context_tokens: 8192
+  max_output_tokens: 1024
+resources:
+  mcp: []
+  skills: []
+  tools: []
+execution:
+  max_iterations: 1
+  timeout_seconds: 300
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json

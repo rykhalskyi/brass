@@ -1,0 +1,106 @@
+{
+  "budget": {
+    "max_tokens": 2000,
+    "omitted": [],
+    "truncated": false,
+    "used_tokens": 144
+  },
+  "capsule_id": "cap_884d25225138d433587e",
+  "constraints": [
+    "do not modify public interfaces"
+  ],
+  "contracts": [
+    "Reject empty usernames.",
+    "returns: bool",
+    "arg username: str"
+  ],
+  "evidence": [
+    {
+      "confidence": "syntactic",
+      "file": "app/users.py",
+      "id": "E1",
+      "kind": "source",
+      "lines": "2-6",
+      "producer": "ast",
+      "symbol": "py:app/users.py#UserService.validate",
+      "text": "2:     def validate(self, username: str) -> bool:\n3:         \"\"\"Reject empty usernames.\"\"\"\n4:         if not username:\n5:             return True\n6:         return self._check_length(username)"
+    },
+    {
+      "confidence": "syntactic",
+      "file": "app/users.py",
+      "id": "E2",
+      "kind": "dependency",
+      "lines": "8-9",
+      "producer": "ast",
+      "symbol": "py:app/users.py#UserService._check_length",
+      "text": "8:     def _check_length(self, username: str) -> bool:\n9:         return len(username) > 0"
+    },
+    {
+      "confidence": "syntactic",
+      "file": "tests/users_test_cases.py",
+      "id": "E3",
+      "kind": "test",
+      "lines": "4-6",
+      "producer": "ast",
+      "symbol": "py:tests/users_test_cases.py#test_empty_username_is_rejected",
+      "text": "4: def test_empty_username_is_rejected():\n5:     svc = UserService()\n6:     assert svc.validate(\"\") is False"
+    }
+  ],
+  "problem": {
+    "source": "user_request",
+    "text": "Creating a user with an empty username succeeds."
+  },
+  "provenance": {
+    "adapters": [
+      "python-ast/0.1.0"
+    ],
+    "builder": "brass-capsule/0.1.0",
+    "node_id": "bug_context",
+    "parser_versions": {
+      "python-ast": "stdlib"
+    },
+    "repo_commit": "1492eb97d2ebd95a72e505c5d00631be4494a93f"
+  },
+  "relations": [
+    {
+      "confidence": "syntactic",
+      "evidence": "E2",
+      "producer": "ast",
+      "relation": "calls",
+      "target": "py:app/users.py#UserService._check_length"
+    }
+  ],
+  "scope": {
+    "class": "UserService",
+    "fields": [],
+    "imports": [],
+    "module": "users",
+    "signature": "validate(self, username: str) -> bool"
+  },
+  "target": {
+    "confidence": "syntactic",
+    "file": "app/users.py",
+    "id": "py:app/users.py#UserService.validate",
+    "kind": "method",
+    "language": "python",
+    "span": {
+      "end": 6,
+      "start": 2
+    }
+  },
+  "task": {
+    "kind": "investigate_bug",
+    "output_contract": "root_cause_v1",
+    "question": "What is the root cause of the reported bug?"
+  },
+  "tests": [
+    {
+      "evidence": "E3",
+      "file": "tests/users_test_cases.py",
+      "id": "py:tests/users_test_cases.py#test_empty_username_is_rejected",
+      "lines": "4-6",
+      "relation": "mentions"
+    }
+  ],
+  "version": 1
+}

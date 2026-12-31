@@ -17,6 +17,8 @@ deferred, and what should be discarded.
 Related: [`../specs/brass-context-capsule.md`](../specs/brass-context-capsule.md),
 [`brass-context-capsule.md`](brass-context-capsule.md),
 [`phase-4-5-multiagent-workflows-v1.md`](phase-4-5-multiagent-workflows-v1.md),
+[`phase-6-evaluations.md`](phase-6-evaluations.md) (eval-first gate for 3B–7B
+bug-fix viability),
 [`../workflows-and-sandboxes.md`](../workflows-and-sandboxes.md),
 [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md),
 [`../../decisions.md`](../../decisions.md) D-34…D-40, D-49, D-50.

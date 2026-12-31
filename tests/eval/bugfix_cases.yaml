@@ -1,0 +1,23 @@
+- id: python_empty_username
+  language: python
+  difficulty: easy
+  split: train
+  prompt: >-
+    Creating a user with an empty username currently succeeds; empty usernames
+    should be rejected.
+  repo: tests/fixtures/bugfix_eval/python_empty_username
+  hidden_tests:
+    - src: tests/fixtures/bugfix_eval/hidden/python_empty_username/empty_username_check.py
+      dest: tests/test_empty_username.py
+  test_commands:
+    - python -m pytest -q tests/user_service_cases.py tests/test_empty_username.py
+  expected:
+    allowed_files:
+      - app/users.py
+    root_cause_files:
+      - app/users.py
+    root_cause_symbols:
+      - py:app/users.py#UserService.validate
+  tags:
+    - pilot
+    - seeded-bug

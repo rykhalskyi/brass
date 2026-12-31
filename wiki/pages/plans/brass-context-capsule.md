@@ -13,6 +13,7 @@ follow-ups.
 
 Related: [`../specs/brass-context-capsule.md`](../specs/brass-context-capsule.md),
 [`brass-bugfix-local-strategy.md`](brass-bugfix-local-strategy.md),
+[`phase-6-evaluations.md`](phase-6-evaluations.md) (eval-first gate),
 [`../workflows-and-sandboxes.md`](../workflows-and-sandboxes.md),
 [`../plans/phase-4-5-multiagent-workflows-v1.md`](phase-4-5-multiagent-workflows-v1.md),
 [`../specs/admin-control-plane.md`](../specs/admin-control-plane.md),

@@ -10,6 +10,9 @@ venv/
 # Node (wiki tooling)
 node_modules/
 
+# Eval run artifacts (generated locally; versioned reports live in wiki/)
+eval-results/
+
 # Env / secrets
 .env
 .env.*

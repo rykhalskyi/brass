@@ -1,0 +1,22 @@
+id: planner_local_pilot
+kind: eval
+project:
+  source: local
+  path: .
+target:
+  type: agent
+  ref: planner_local
+dataset: tests/eval/agent_cases.yaml
+workspace:
+  mode: none
+input:
+  adapter: agent_messages
+  context: "$case.capsule"
+scorers:
+  - profile: root_cause_v1
+  - profile: evidence_validity
+repeats: 1
+overrides:
+  model: qwen2.5-7b-cpp
+  prompt_label: production
+timeout_seconds: 300

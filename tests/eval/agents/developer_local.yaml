@@ -1,0 +1,41 @@
+id: developer_local
+kind: generic
+name: Developer (Local)
+description: Implement a bug fix in an existing repository checkout with a local model
+  and leave the changes in the working tree.
+enabled: true
+labels:
+  brass.io/flow: bug_fix_local
+routable: false
+activation:
+  description: Implement a bug fix in a repository checkout with a local model.
+  keywords:
+  - developer
+  - implement
+  - bug fix
+  intent_categories:
+  - development
+  priority: 15
+prompt:
+  provider: local
+  name: developer_local
+  label: production
+model:
+  provider: litellm
+  name: qwen2.5-7b-cpp
+  context_tokens: 8192
+  max_output_tokens: 1024
+resources:
+  tools:
+  - sandbox:read_file
+  - sandbox:edit_file
+  - sandbox:exec
+  - sandbox:list_dir
+  - sandbox:grep
+  - sandbox:git_diff
+execution:
+  max_iterations: 20
+  timeout_seconds: 900
+  allow_delegation: false
+  citations: 'off'
+  tool_protocol: text_json
