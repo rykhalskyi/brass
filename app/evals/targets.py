@@ -265,6 +265,107 @@ class _SeededSandboxManager:
         return getattr(self._inner, name)
 
 
+_WORKFLOW_STAGE_ALIASES = {
+    "bug_context": "capsule_build",
+    "capsule_build": "capsule_build",
+    "plan": "planner",
+    "planner_local": "planner",
+    "develop": "developer",
+    "developer_local": "developer",
+}
+
+
+def _workflow_node_stage(node_id: str, entry: dict[str, Any]) -> str:
+    for candidate in (entry.get("ref"), node_id):
+        if not candidate:
+            continue
+        value = str(candidate)
+        if value in _WORKFLOW_STAGE_ALIASES:
+            return _WORKFLOW_STAGE_ALIASES[value]
+        slug = "".join(ch if ch.isalnum() else "_" for ch in value).strip("_")
+        if slug:
+            return slug
+    return "workflow"
+
+
+class _WorkflowProgressObserver:
+    """Collect partial node progress from workflow execution for diagnostics."""
+
+    def __init__(self) -> None:
+        self._nodes: dict[str, dict[str, Any]] = {}
+        self.order: list[str] = []
+        self.active_node_id: str | None = None
+
+    def __call__(self, event: dict[str, Any]) -> None:
+        node_id = str(event.get("node_id") or "")
+        if not node_id:
+            return
+        entry = self._nodes.get(node_id)
+        if entry is None:
+            entry = {"node_id": node_id}
+            self._nodes[node_id] = entry
+            self.order.append(node_id)
+        if "kind" in event:
+            entry["kind"] = event.get("kind")
+        if "ref" in event:
+            entry["ref"] = event.get("ref")
+        if event.get("event") == "node_started":
+            self.active_node_id = node_id
+            entry["status"] = "running"
+            entry.pop("error", None)
+            return
+        if self.active_node_id == node_id:
+            self.active_node_id = None
+        entry["status"] = str(event.get("status") or "ok")
+        error = event.get("error")
+        if error:
+            entry["error"] = str(error)
+        else:
+            entry.pop("error", None)
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        return {node_id: dict(self._nodes[node_id]) for node_id in self.order}
+
+    def node_statuses(self) -> dict[str, str]:
+        return {
+            node_id: str(self._nodes[node_id].get("status") or "unknown")
+            for node_id in self.order
+        }
+
+    def counts(self) -> tuple[int, int]:
+        agents = sum(1 for entry in self._nodes.values() if entry.get("kind") == "agent")
+        scripts = sum(1 for entry in self._nodes.values() if entry.get("kind") == "script")
+        return agents, scripts
+
+    def failure_stage(self, *, timed_out: bool) -> str | None:
+        candidate: str | None = None
+        if timed_out and self.active_node_id:
+            candidate = self.active_node_id
+        if candidate is None:
+            for node_id in reversed(self.order):
+                status = self._nodes[node_id].get("status")
+                if status in {
+                    "timeout",
+                    "failed",
+                    "forbidden",
+                    "error",
+                    "cancelled",
+                    "running",
+                }:
+                    candidate = node_id
+                    break
+        if candidate is None:
+            return None
+        entry = self._nodes[candidate]
+        stage = _workflow_node_stage(candidate, entry)
+        status = str(entry.get("status") or "")
+        if timed_out or status in {"timeout", "running"}:
+            return f"{stage}_timeout"
+        if status == "cancelled":
+            return f"{stage}_failed"
+        return f"{stage}_{status or 'failed'}"
+
+
 class LiveWorkflowTargetExecutor:
     """Execute a workflow target through the compiled workflow graph."""
 
@@ -378,6 +479,7 @@ class LiveWorkflowTargetExecutor:
         )
         request_id = f"eval-{uuid.uuid4().hex[:12]}"
         conversation_id = f"eval:{request.definition.id}:{request.case.id}:{request.repeat_index}"
+        observer = _WorkflowProgressObserver()
         state = {
             "request_id": request_id,
             "conversation_id": conversation_id,
@@ -388,8 +490,63 @@ class LiveWorkflowTargetExecutor:
             "configurable": {
                 "thread_id": conversation_id,
                 "user": {"service_id": "brass-eval"},
+                "workflow_progress_observer": observer,
             }
         }
+
+        def build_result(
+            *,
+            mapped_status: Literal["ok", "failed", "timeout", "error"],
+            trace_id: str | None,
+            result: dict[str, Any] | None = None,
+            output: str = "",
+            error: str | None = None,
+            failure_stage: str | None = None,
+        ) -> TargetResult:
+            agent_results = [
+                item
+                for item in ((result or {}).get("agent_results") or [])
+                if isinstance(item, dict)
+            ]
+            script_results = [
+                item
+                for item in ((result or {}).get("script_results") or [])
+                if isinstance(item, dict)
+            ]
+            if observer.order:
+                node_statuses = observer.node_statuses()
+                workflow_nodes = observer.snapshot()
+                agent_count, script_count = observer.counts()
+            else:
+                node_statuses = {
+                    str(item.get("node_id") or item.get("agent_id") or index): str(
+                        item.get("status") or "unknown"
+                    )
+                    for index, item in enumerate(script_results)
+                }
+                workflow_nodes = {}
+                agent_count, script_count = len(agent_results), len(script_results)
+            artifacts = {
+                "workflow_id": request.target.ref,
+                "agent_results": agent_count,
+                "script_results": script_count,
+                "node_statuses": node_statuses,
+                "workflow_nodes": workflow_nodes,
+                "active_node_id": observer.active_node_id,
+                "seeded_workspace": seeded_manager.seeded,
+            }
+            return TargetResult(
+                status=mapped_status,
+                output=output,
+                diff=seeded_manager.diff or None,
+                usage=_sum_usage(agent_results),
+                artifacts=artifacts,
+                trace_id=trace_id,
+                trace_url=trace_url_for(trace_id),
+                error=error,
+                failure_stage=failure_stage,
+            )
+
         with request_trace(
             "eval.workflow",
             session_id=conversation_id,
@@ -402,64 +559,79 @@ class LiveWorkflowTargetExecutor:
                     timeout=request.timeout_seconds,
                 )
             except TimeoutError:
-                return TargetResult(
-                    status="timeout",
-                    error=f"workflow timed out after {request.timeout_seconds}s",
-                    failure_stage="workflow_timeout",
-                    trace_id=trace.trace_id,
-                    trace_url=trace_url_for(trace.trace_id),
+                error = f"workflow timed out after {request.timeout_seconds}s"
+                failure_stage = (
+                    observer.failure_stage(timed_out=True) or "workflow_timeout"
                 )
-            except Exception as exc:  # noqa: BLE001 - eval records failures
-                trace.update(output={"error": str(exc)})
-                return TargetResult(
-                    status="error",
-                    error=f"{type(exc).__name__}: {exc}",
-                    failure_stage="workflow_exception",
+                trace.update(
+                    output={
+                        "error": error,
+                        "node_statuses": observer.node_statuses(),
+                        "active_node_id": observer.active_node_id,
+                    }
+                )
+                partial = build_result(
+                    mapped_status="timeout",
                     trace_id=trace.trace_id,
-                    trace_url=trace_url_for(trace.trace_id),
+                    error=error,
+                    failure_stage=failure_stage,
+                )
+                request.partial_result = partial
+                return partial
+            except asyncio.CancelledError:
+                error = f"workflow cancelled after {request.timeout_seconds}s"
+                failure_stage = (
+                    observer.failure_stage(timed_out=True) or "target_timeout"
+                )
+                request.partial_result = build_result(
+                    mapped_status="timeout",
+                    trace_id=trace.trace_id,
+                    error=error,
+                    failure_stage=failure_stage,
+                )
+                raise
+            except Exception as exc:  # noqa: BLE001 - eval records failures
+                error = f"{type(exc).__name__}: {exc}"
+                trace.update(
+                    output={
+                        "error": error,
+                        "node_statuses": observer.node_statuses(),
+                        "active_node_id": observer.active_node_id,
+                    }
+                )
+                return build_result(
+                    mapped_status="error",
+                    trace_id=trace.trace_id,
+                    error=error,
+                    failure_stage="workflow_exception",
                 )
             trace.update(output=result.get("final"))
-        raw_status = result.get("status") or "failed"
+        raw_status = str(result.get("status") or "failed")
         mapped_status: Literal["ok", "failed", "timeout", "error"] = (
             "ok"
             if raw_status == "ok"
             else ("timeout" if raw_status == "timeout" else "failed")
         )
-        agent_results = [
-            item for item in (result.get("agent_results") or []) if isinstance(item, dict)
-        ]
-        script_results = [
-            item for item in (result.get("script_results") or []) if isinstance(item, dict)
-        ]
         output = str(result.get("final") or "")
-        artifacts = {
-            "workflow_id": request.target.ref,
-            "agent_results": len(agent_results),
-            "script_results": len(script_results),
-            "node_statuses": {
-                str(item.get("node_id") or item.get("agent_id") or index): item.get("status")
-                for index, item in enumerate(script_results)
-            },
-            "seeded_workspace": seeded_manager.seeded,
-        }
-        return TargetResult(
-            status=mapped_status,
-            output=output,
-            diff=seeded_manager.diff or None,
-            usage=_sum_usage(agent_results),
-            artifacts=artifacts,
+        if mapped_status == "ok":
+            failure_stage = None
+        elif mapped_status == "timeout":
+            failure_stage = observer.failure_stage(timed_out=True) or "workflow_timeout"
+        else:
+            failure_stage = (
+                observer.failure_stage(timed_out=False) or "workflow_failed"
+            )
+        return build_result(
+            mapped_status=mapped_status,
             trace_id=trace.trace_id,
-            trace_url=trace_url_for(trace.trace_id),
+            result=result,
+            output=output,
             error=(
                 None
                 if mapped_status == "ok"
                 else (output or f"workflow status={raw_status}")
             ),
-            failure_stage=(
-                None
-                if mapped_status == "ok"
-                else ("workflow_timeout" if mapped_status == "timeout" else "workflow_failed")
-            ),
+            failure_stage=failure_stage,
         )
 
     async def aclose(self) -> None:

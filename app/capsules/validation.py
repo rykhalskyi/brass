@@ -199,6 +199,14 @@ def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
                 f"\nExpected capsule evidence for lines {start}-{end}:\n"
                 + "\n".join(selected)
             )
+    symbol_hint = ""
+    lowered = message.lower()
+    if "symbol" in lowered or "file" in lowered:
+        valid_symbols = ", ".join(sorted(_capsule_symbols(capsule))[:12])
+        symbol_hint = (
+            f"\nCapsule target file: {capsule.target.file}\n"
+            f"Valid capsule symbol ids: {valid_symbols}"
+        )
     return (
         f"Your previous capsule output was rejected: {message}\n"
         "Return ONLY one corrected root_cause_v1 JSON object.\n"
@@ -206,7 +214,7 @@ def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
         "evidence. Copy every complete line for your chosen start-end range exactly "
         "into find, including trailing keywords such as then/do/end. replace must be "
         "valid syntax and must not duplicate or drop existing conditions."
-        f"{evidence}"
+        f"{symbol_hint}{evidence}"
     )
 
 
@@ -258,7 +266,8 @@ def _normalize_file(raw: str, target_file: str) -> str:
         value = value[2:]
     if value != target_file:
         raise CapsuleOutputError(
-            f"proposed edit file {raw!r} is outside capsule target file {target_file!r}"
+            f"proposed edit file {raw!r} is outside capsule target file {target_file!r}; "
+            f"use the exact capsule target file {target_file!r}"
         )
     return value
 
@@ -418,7 +427,8 @@ def _validate_root_cause_v1(
             symbol = raw_edit["symbol"].strip()
             if symbol not in symbols:
                 raise CapsuleOutputError(
-                    f"{context}.symbol {symbol!r} does not exist in the capsule"
+                    f"{context}.symbol {symbol!r} does not exist in the capsule; "
+                    f"use the exact capsule symbol id such as {target.id!r}"
                 )
         description: str | None = None
         if "description" in raw_edit and raw_edit["description"] is not None:

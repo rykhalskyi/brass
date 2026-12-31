@@ -273,6 +273,14 @@ def test_capsule_retry_prompt_includes_evidence_for_span_and_missing_line_errors
     )
     assert f"Expected capsule evidence for lines {start}-{end}" in missing
     assert "5:             return True" in missing
+    symbol = capsule_retry_prompt(
+        capsule,
+        CapsuleOutputError(
+            "proposed_edits[0].symbol 'UserService.validate' does not exist in the capsule"
+        ),
+    )
+    assert "Capsule target file: app/users.py" in symbol
+    assert "py:app/users.py#UserService.validate" in symbol
 
 
 @pytest.mark.parametrize(

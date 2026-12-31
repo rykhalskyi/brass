@@ -451,12 +451,20 @@ def test_prepared_planner_agent_and_prompt_load():
     registry = AgentRegistry.load(ROOT / "tests/eval/agents")
     card = registry.get("planner_local")
     assert card is not None
-    assert registry.get("developer_local") is not None
+    developer = registry.get("developer_local")
+    assert developer is not None
+    assert developer.execution.max_iterations == 8
+    assert card.execution.timeout_seconds + developer.execution.timeout_seconds < 600
     prompts = PromptRegistry.load_directory(ROOT / "tests/eval/prompts")
     prompt = prompts.resolve(card)
     assert prompt is not None
     assert "root_cause_v1" in prompt
+    assert "py:app/users.py#UserService.validate" in prompt
     assert card.resources.tools == []
+    definition = load_definition(
+        ROOT / "tests/eval/definitions/bug_fix_local_pilot.yaml"
+    )
+    assert definition.timeout_seconds > 600
 
 
 def test_prepared_bug_fix_local_eval_workflow_loads():
@@ -658,8 +666,111 @@ def test_workflow_executor_seeds_workspace_and_captures_diff(tmp_path: Path):
     result = asyncio.run(executor.execute(request))
     assert result.status == "ok", result.error
     assert result.artifacts["seeded_workspace"] is True
+    assert result.artifacts["node_statuses"]["patch"] == "ok"
     assert "-bug" in (result.diff or "")
     assert "+fixed" in (result.diff or "")
+
+
+def test_workflow_executor_reports_node_timeout_and_progress(tmp_path: Path):
+    repo = tmp_path / "repo"
+    _write(repo / "app/users.py", "bug\n")
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    workflows_dir = tmp_path / "workflows"
+    _write(
+        workflows_dir / "eval_flow.yaml",
+        yaml.safe_dump(
+            {
+                "id": "eval_flow",
+                "kind": "workflow",
+                "name": "Eval Flow",
+                "sandbox": "default",
+                "nodes": [
+                    {
+                        "id": "develop",
+                        "kind": "script",
+                        "command": "sleep 5",
+                        "cwd": "/workspace",
+                        "timeout_seconds": 1,
+                    }
+                ],
+            }
+        ),
+    )
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    definition = _agent_definition_for_workflow(tmp_path)
+    request = TargetRequest(
+        target=definition.target,
+        case=EvalCase(id="flow_case", prompt="Fix the bug."),
+        definition=definition,
+        project_dir=tmp_path,
+        project_root=tmp_path,
+        workspace=repo,
+        messages=[{"role": "user", "content": "Fix the bug."}],
+        overrides=definition.overrides,
+        timeout_seconds=10,
+    )
+    sandbox_manager = SandboxManager(
+        SandboxConfig(allow_local_backend=True, default_profile="default")
+    )
+    executor = LiveWorkflowTargetExecutor(
+        agents_dir=agents_dir,
+        workflows_dir=workflows_dir,
+        prompts_dir=None,
+        scripts_dir=scripts_dir,
+        sandbox_manager=sandbox_manager,
+        client=SimpleNamespace(),
+    )
+    result = asyncio.run(executor.execute(request))
+    assert result.status == "timeout"
+    assert result.failure_stage == "developer_timeout"
+    assert result.artifacts["node_statuses"]["develop"] == "timeout"
+    assert result.artifacts["workflow_nodes"]["develop"]["ref"] is None
+
+
+def test_runner_timeout_preserves_partial_diagnostics_and_skips_claim_honesty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import app.evals.runner as runner_module
+
+    definition = _flow_definition(tmp_path)
+    definition["timeout_seconds"] = 1
+    definition_path = _write_flow_project(
+        tmp_path,
+        definition=definition,
+        case=_flow_case(),
+    )
+    monkeypatch.setattr(runner_module, "TARGET_TIMEOUT_GRACE_SECONDS", 0.01)
+
+    async def handler(request: TargetRequest) -> TargetResult:
+        request.partial_result = TargetResult(
+            status="timeout",
+            error="workflow timed out after 1s",
+            failure_stage="developer_timeout",
+            trace_id="trace-partial",
+            artifacts={"node_statuses": {"develop": "running"}},
+        )
+        await asyncio.sleep(5)
+        return TargetResult()
+
+    run = asyncio.run(
+        EvalRunner(
+            definition_path,
+            executor=FakeExecutor(handler),
+            project_root=tmp_path,
+        ).run()
+    )
+    attempt = run.attempts[0]
+    assert attempt.passed is False
+    assert attempt.failure_stage == "developer_timeout"
+    assert attempt.target.status == "timeout"
+    assert attempt.target.trace_id == "trace-partial"
+    assert attempt.target.artifacts["node_statuses"] == {"develop": "running"}
+    assert attempt.scores["claim_honesty"].skipped is True
+    assert attempt.metrics["scores_skipped"] == 1
+    assert "claim_honesty" not in run.summary["by_scorer"]
+    assert not any("claim_honesty" in line for line in attempt_console_lines(attempt))
 
 
 def _agent_definition_for_workflow(tmp_path: Path):

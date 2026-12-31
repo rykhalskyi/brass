@@ -163,7 +163,7 @@ def attempt_console_lines(attempt: Any) -> list[str]:
             f"    target {attempt.target.status}: {_truncate(attempt.target.error, 500)}"
         )
     for key, score in attempt.scores.items():
-        if score.passed:
+        if score.passed or score.skipped:
             continue
         lines.append(
             f"    scorer {key}: {score.failure_kind or 'failed'} — {_score_detail(score)}"

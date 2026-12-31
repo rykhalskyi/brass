@@ -46,6 +46,8 @@ from .workspace import (
     workspace_diff,
 )
 
+TARGET_TIMEOUT_GRACE_SECONDS = 15
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -293,14 +295,27 @@ class EvalRunner:
                     )
                     try:
                         target = await asyncio.wait_for(
-                            self.executor.execute(request), timeout=timeout
+                            self.executor.execute(request),
+                            timeout=timeout + TARGET_TIMEOUT_GRACE_SECONDS,
                         )
                     except TimeoutError:
-                        target = TargetResult(
-                            status="timeout",
-                            error=f"target timed out after {timeout}s",
-                            failure_stage="target_timeout",
-                        )
+                        partial = request.partial_result
+                        if partial is not None:
+                            target = partial.model_copy(
+                                update={
+                                    "status": "timeout",
+                                    "error": partial.error
+                                    or f"target timed out after {timeout}s",
+                                    "failure_stage": partial.failure_stage
+                                    or "target_timeout",
+                                }
+                            )
+                        else:
+                            target = TargetResult(
+                                status="timeout",
+                                error=f"target timed out after {timeout}s",
+                                failure_stage="target_timeout",
+                            )
                     except EvalTargetError as exc:
                         target = TargetResult(
                             status="error",
@@ -362,9 +377,16 @@ class EvalRunner:
                         scorer_context.prior_scores[key] = result
                     if status != "completed":
                         failure_stage = failure_stage or target.failure_stage
-                    elif not all(item.passed for item in scores.values()):
+                    elif not all(
+                        item.passed or item.skipped for item in scores.values()
+                    ):
                         failed = next(
-                            (item for item in scores.values() if not item.passed), None
+                            (
+                                item
+                                for item in scores.values()
+                                if not item.passed and not item.skipped
+                            ),
+                            None,
                         )
                         failure_stage = (
                             failed.failure_kind if failed is not None else "scoring_failed"
@@ -375,7 +397,7 @@ class EvalRunner:
             status == "completed"
             and (preflight is None or preflight.passed)
             and target.status == "ok"
-            and all(item.passed for item in scores.values())
+            and all(item.passed or item.skipped for item in scores.values())
         )
         if not passed and status == "completed":
             status = "failed"
@@ -385,7 +407,10 @@ class EvalRunner:
         metrics: dict[str, Any] = {
             "usage": dict(target.usage),
             "score_count": len(scores),
-            "scores_passed": sum(1 for item in scores.values() if item.passed),
+            "scores_passed": sum(
+                1 for item in scores.values() if item.passed and not item.skipped
+            ),
+            "scores_skipped": sum(1 for item in scores.values() if item.skipped),
         }
         attempt = AttemptResult(
             run_id=run_id,
@@ -603,6 +628,8 @@ def summarize_attempts(attempts: list[AttemptResult]) -> dict[str, Any]:
         add_bucket(by_difficulty, item.difficulty, item)
         add_bucket(by_model, item.model or item.target_ref, item)
         for score_key, score in item.scores.items():
+            if score.skipped:
+                continue
             by_scorer[score_key]["total"] += 1
             by_scorer[score_key]["passed"] += int(score.passed)
         for usage_key, value in item.target.usage.items():

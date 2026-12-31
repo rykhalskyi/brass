@@ -188,6 +188,7 @@ class TargetRequest:
         overrides: EvalOverrides,
         repeat_index: int = 0,
         timeout_seconds: int = 300,
+        partial_result: TargetResult | None = None,
     ) -> None:
         self.target = target
         self.case = case
@@ -200,6 +201,7 @@ class TargetRequest:
         self.overrides = overrides
         self.repeat_index = repeat_index
         self.timeout_seconds = timeout_seconds
+        self.partial_result = partial_result
 
 
 class TargetResult(BaseModel):
@@ -228,6 +230,7 @@ class ScorerResult(BaseModel):
     score: float = Field(ge=0.0, le=1.0)
     failure_kind: str | None = None
     details: dict[str, Any] = Field(default_factory=dict)
+    skipped: bool = False
 
 
 class AttemptResult(BaseModel):

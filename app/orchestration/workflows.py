@@ -718,6 +718,46 @@ def _status_emitter(config: RunnableConfig | None) -> Callable[..., Any] | None:
     return emitter if callable(emitter) else None
 
 
+def _progress_observer(config: RunnableConfig | None) -> Callable[[dict[str, Any]], Any] | None:
+    configurable = (config or {}).get("configurable") or {}
+    observer = configurable.get("workflow_progress_observer")
+    return observer if callable(observer) else None
+
+
+def _node_observer_result(
+    node: WorkflowNode, result: dict[str, Any]
+) -> dict[str, Any]:
+    nodes_state = result.get("nodes_state")
+    entry = nodes_state.get(node.id) if isinstance(nodes_state, dict) else None
+    if not isinstance(entry, dict):
+        entry = {}
+    status = str(entry.get("status") or result.get("status") or "ok")
+    error = entry.get("error") or result.get("error")
+    structured = entry.get("structured")
+    if not error and isinstance(structured, dict):
+        error = structured.get("error")
+    return {
+        "event": "node_finished",
+        "node_id": node.id,
+        "kind": node.kind,
+        "ref": node.ref,
+        "status": status,
+        "error": str(error) if error else None,
+    }
+
+
+def _notify_progress(
+    observer: Callable[[dict[str, Any]], Any] | None,
+    event: dict[str, Any],
+) -> None:
+    if observer is None:
+        return
+    try:
+        observer(event)
+    except Exception:
+        logger.debug("workflow progress observer failed", exc_info=True)
+
+
 def _emit_agent_status(
     emitter: Callable[..., Any] | None,
     description: str,
@@ -1798,9 +1838,46 @@ def _compile_workflow(
             progress = configurable.get("workflow_progress")
             if isinstance(progress, dict) and node.id in progress:
                 return {}
-            result = await execute(state, config, node)
+            observer = _progress_observer(config)
+            _notify_progress(
+                observer,
+                {
+                    "event": "node_started",
+                    "node_id": node.id,
+                    "kind": node.kind,
+                    "ref": node.ref,
+                },
+            )
+            try:
+                result = await execute(state, config, node)
+            except asyncio.CancelledError:
+                _notify_progress(
+                    observer,
+                    {
+                        "event": "node_finished",
+                        "node_id": node.id,
+                        "kind": node.kind,
+                        "ref": node.ref,
+                        "status": "cancelled",
+                    },
+                )
+                raise
+            except Exception as exc:
+                _notify_progress(
+                    observer,
+                    {
+                        "event": "node_finished",
+                        "node_id": node.id,
+                        "kind": node.kind,
+                        "ref": node.ref,
+                        "status": "error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    },
+                )
+                raise
             if isinstance(progress, dict):
                 progress[node.id] = result
+            _notify_progress(observer, _node_observer_result(node, result))
             return result
 
         builder.add_node(node.id, run_node)

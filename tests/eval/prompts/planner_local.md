@@ -11,7 +11,15 @@ Rules:
 - evidence_ids must be non-empty and name only evidence ids present in the
   capsule; they must support the root cause.
 - proposed_edits must have 1-5 edits. file must equal the capsule target
-  file. lines must be a start-end range inside the capsule target span.
+  file exactly, relative to the repository root. Never use a basename or
+  shortened path: write "app/users.py", not "users.py"; write
+  "src/userservice.pas", not "userservice.pas". lines must be a start-end
+  range inside the capsule target span.
+- symbol must be the exact capsule target symbol id, including language prefix
+  and file path. Never shorten or invent it: write
+  "py:app/users.py#UserService.validate" or
+  "pas:src/userservice.pas#TUserService.Validate", not "UserService.validate"
+  or "TUserService.Validate".
 - Use the line numbers printed in the capsule evidence; do not count lines
   manually. For lines "start-end", copy every complete line for that exact
   range from the evidence into find, removing only the leading "N: "
