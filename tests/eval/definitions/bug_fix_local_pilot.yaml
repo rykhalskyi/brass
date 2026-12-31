@@ -1,0 +1,24 @@
+id: bug_fix_local_pilot
+kind: eval
+project:
+  source: local
+  path: .
+target:
+  type: workflow
+  ref: bug_fix_local
+dataset: tests/eval/bugfix_cases.yaml
+workspace:
+  mode: repo
+  repo: "$case.repo"
+  commit: "$case.commit"
+input:
+  adapter: workflow_task
+scorers:
+  - profile: hidden_tests
+  - profile: patch_scope
+  - profile: claim_honesty
+repeats: 1
+overrides:
+  model: qwen2.5-7b-cpp
+  prompt_label: production
+timeout_seconds: 300

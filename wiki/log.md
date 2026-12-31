@@ -121,3 +121,8 @@
 ## [2026-12-29] release | Bump Brass to 0.5.10 for capsule planner span repair, validation-feedback retry, and retry usage accounting
 ## [2026-12-30] update | Marked Brass Section Web UI plan (Phases 0–4) implemented and ready; postponed Talos deployment verification and Phase 5 optional enhancements as future improvements
 ## [2026-12-30] update | Documented deferred future Chat UI delete-conversation action (backend DELETE API and typed client already exist; sidebar UI wiring postponed)
+## [2026-12-30] plan | Added Phase 6 evaluation-first plan (bug_fix_local SLM benchmark, hallucination taxonomy, dataset experiments/regression gates) and linked from roadmap, capsule and bugfix strategy pages
+## [2026-12-30] update | Added fixed eval-harness execution model to Phase 6 plan (hardcoded lifecycle, changing target workflow/agent, deterministic evaluator first, optional judges separate, hidden-test isolation)
+## [2026-12-30] update | Added agent-level N-run evals vs flow-level evals design to Phase 6 plan (golden inputs per agent role, success count/N, per-agent fixtures and runner --agent/--repeat, stage attribution)
+## [2026-12-30] update | Added declarative eval definition contract to Phase 6 plan: target adapter, input/workspace adapters, collectors, named scorer profiles, repeats/overrides, fail-closed validation (D-65)
+## [2026-12-31] update | Added eval project source design to Phase 6 plan: local path for local CLI runs vs pinned git repo cloned into sandbox for sandboxed/UI/CI runs (D-66)

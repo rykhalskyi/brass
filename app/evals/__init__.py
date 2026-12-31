@@ -1,0 +1,72 @@
+"""Brass evaluation harness (Phase 6 evaluations-first plan)."""
+
+from .config import (
+    load_dataset,
+    load_definition,
+    prepare_project,
+    resolve_asset_path,
+    resolve_case_commit,
+    resolve_case_workspace_repo,
+    validate_definition,
+)
+from .models import (
+    AttemptResult,
+    EvalCase,
+    EvalConfigError,
+    EvalDefinition,
+    EvalOverrides,
+    EvalProjectSource,
+    EvalRun,
+    EvalScorerSpec,
+    EvalTarget,
+    EvalTargetError,
+    EvalWorkspace,
+    PreflightCommandResult,
+    PreflightResult,
+    ScorerResult,
+    TargetRequest,
+    TargetResult,
+)
+from .runner import EvalRunner, summarize_attempts
+from .scorers import ScorerContext, available_scorers, register_scorer
+from .targets import (
+    LiveAgentTargetExecutor,
+    LiveWorkflowTargetExecutor,
+    TargetExecutor,
+    build_target_executor,
+)
+
+__all__ = [
+    "AttemptResult",
+    "EvalCase",
+    "EvalConfigError",
+    "EvalDefinition",
+    "EvalOverrides",
+    "EvalProjectSource",
+    "EvalRun",
+    "EvalRunner",
+    "EvalScorerSpec",
+    "EvalTarget",
+    "EvalTargetError",
+    "EvalWorkspace",
+    "LiveAgentTargetExecutor",
+    "LiveWorkflowTargetExecutor",
+    "PreflightCommandResult",
+    "PreflightResult",
+    "ScorerContext",
+    "ScorerResult",
+    "TargetExecutor",
+    "TargetRequest",
+    "TargetResult",
+    "available_scorers",
+    "build_target_executor",
+    "load_dataset",
+    "load_definition",
+    "prepare_project",
+    "register_scorer",
+    "resolve_asset_path",
+    "resolve_case_commit",
+    "resolve_case_workspace_repo",
+    "summarize_attempts",
+    "validate_definition",
+]

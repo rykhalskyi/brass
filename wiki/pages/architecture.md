@@ -998,6 +998,8 @@ A phased implementation keeps the initial platform manageable and delivers usabl
    - Add remaining execution limits and failure handling.
    - Prepare for horizontal scaling.
 6. **Phase 6 — Advanced prompt and history management (D-42)**
+   - Evaluation-first plan: [`plans/phase-6-evaluations.md`](plans/phase-6-evaluations.md)
+     (D-62) — benchmark `bug_fix_local` and 3B–7B SLMs before tuning prompts/context.
    - Add prompt evals and scoring workflows.
    - Add dataset experiments and regression gates.
    - Implement conversation and execution history and analytics.

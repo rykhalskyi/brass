@@ -1,0 +1,111 @@
+{
+  "budget": {
+    "max_tokens": 2000,
+    "omitted": [],
+    "truncated": false,
+    "used_tokens": 202
+  },
+  "capsule_id": "cap_0be02d99637b1b5e470f",
+  "constraints": [
+    "do not modify public interfaces"
+  ],
+  "contracts": [
+    "signature: function TUserService.Validate(const AUsername: string): Boolean;"
+  ],
+  "evidence": [
+    {
+      "confidence": "syntactic",
+      "file": "src/userservice.pas",
+      "id": "E1",
+      "kind": "source",
+      "lines": "13-18",
+      "producer": "tree_sitter",
+      "symbol": "pas:src/userservice.pas#TUserService.Validate",
+      "text": "13: function TUserService.Validate(const AUsername: string): Boolean;\n14: begin\n15:   if AUsername = '' then\n16:     Exit(True);\n17:   Result := FUsers.IndexOf(AUsername) >= 0;\n18: end;"
+    },
+    {
+      "confidence": "syntactic",
+      "file": "src/userservice.pas",
+      "id": "E2",
+      "kind": "caller",
+      "lines": "19-23",
+      "producer": "tree_sitter",
+      "symbol": "pas:src/userservice.pas#TUserService.CreateUser",
+      "text": "19: procedure TUserService.CreateUser(const AUsername: string);\n20: begin\n21:   if Validate(AUsername) then\n22:     FUsers.Add(AUsername);\n23: end;"
+    },
+    {
+      "confidence": "syntactic",
+      "file": "tests/testusers.pas",
+      "id": "E3",
+      "kind": "test",
+      "lines": "11-22",
+      "producer": "tree_sitter",
+      "symbol": "pas:tests/testusers.pas#TUserServiceTest.TestEmptyUsername",
+      "text": "11: procedure TUserServiceTest.TestEmptyUsername;\n12: var\n13:   Svc: TUserService;\n14: begin\n15:   Svc := TUserService.Create;\n16:   try\n17:     if Svc.Validate('') then\n18:       Fail('empty username must be rejected');\n19:   finally\n20:     Svc.Free;\n21:   end;\n22: end;"
+    }
+  ],
+  "problem": {
+    "source": "user_request",
+    "text": "Creating a user with an empty username succeeds."
+  },
+  "provenance": {
+    "adapters": [
+      "pas-tree-sitter/0.1.0"
+    ],
+    "builder": "brass-capsule/0.1.0",
+    "node_id": "bug_context",
+    "parser_versions": {
+      "tree-sitter": "0.25.2",
+      "tree-sitter-pascal": "0.11.0"
+    },
+    "repo_commit": "1492eb97d2ebd95a72e505c5d00631be4494a93f"
+  },
+  "relations": [
+    {
+      "confidence": "syntactic",
+      "evidence": "E2",
+      "producer": "tree_sitter",
+      "relation": "called_by",
+      "target": "pas:src/userservice.pas#TUserService.CreateUser"
+    }
+  ],
+  "scope": {
+    "class": "TUserService",
+    "fields": [
+      "FUsers"
+    ],
+    "imports": [
+      "SysUtils",
+      "Classes"
+    ],
+    "module": "userservice",
+    "signature": "function TUserService.Validate(const AUsername: string): Boolean;",
+    "unit": "userservice"
+  },
+  "target": {
+    "confidence": "syntactic",
+    "file": "src/userservice.pas",
+    "id": "pas:src/userservice.pas#TUserService.Validate",
+    "kind": "method",
+    "language": "pascal",
+    "span": {
+      "end": 18,
+      "start": 13
+    }
+  },
+  "task": {
+    "kind": "investigate_bug",
+    "output_contract": "root_cause_v1",
+    "question": "What is the root cause of the reported bug?"
+  },
+  "tests": [
+    {
+      "evidence": "E3",
+      "file": "tests/testusers.pas",
+      "id": "pas:tests/testusers.pas#TUserServiceTest.TestEmptyUsername",
+      "lines": "11-22",
+      "relation": "mentions"
+    }
+  ],
+  "version": 1
+}
