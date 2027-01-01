@@ -244,6 +244,15 @@ def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
                 f"\nExpected capsule evidence for lines {start}-{end}:\n"
                 + "\n".join(selected)
             )
+    if capsule.task.output_contract == "root_cause_report_v1":
+        return (
+            f"Your previous root-cause report was rejected: {message}\n"
+            "Return ONLY one corrected root_cause_report_v1 JSON object with "
+            "root_cause, evidence_ids, and optional suggested_change.\n"
+            "Do NOT output code patches, edits, file, lines, symbol, or "
+            "constraints; the developer works from the capsule and repository."
+            f"{evidence}"
+        )
     if capsule.task.output_contract == "root_cause_plan_v1":
         return (
             f"Your previous plan was rejected: {message}\n"
@@ -753,6 +762,83 @@ def _validate_root_cause_plan_v1(
     )
 
 
+def _validate_root_cause_report_v1(
+    capsule: Capsule,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], tuple[CapsuleRepair, ...]]:
+    """Validate advisory root-cause analysis without requiring a code patch."""
+
+    allowed_top = {"root_cause", "evidence_ids", "suggested_change"}
+    unknown = sorted(set(payload) - allowed_top)
+    if unknown:
+        raise CapsuleOutputError(
+            f"structured output has unknown field(s): {', '.join(unknown)}"
+        )
+    for key in ("root_cause", "evidence_ids"):
+        if key not in payload:
+            raise CapsuleOutputError(f"structured output is missing required field {key!r}")
+
+    root_cause = payload["root_cause"]
+    if not isinstance(root_cause, str) or not root_cause.strip():
+        raise CapsuleOutputError("root_cause must be a non-empty string")
+    root_cause = root_cause.strip()
+    if len(root_cause) > MAX_ROOT_CAUSE_CHARS:
+        raise CapsuleOutputError(
+            f"root_cause exceeds {MAX_ROOT_CAUSE_CHARS} characters"
+        )
+
+    evidence_ids = payload["evidence_ids"]
+    if not isinstance(evidence_ids, list) or not evidence_ids:
+        raise CapsuleOutputError("evidence_ids must be a non-empty list")
+    known_evidence = {item.id for item in capsule.evidence}
+    validated_evidence_ids: list[str] = []
+    for entry in evidence_ids:
+        if not isinstance(entry, str) or not entry.strip():
+            raise CapsuleOutputError("evidence_ids entries must be non-empty strings")
+        evidence_id = entry.strip()
+        if evidence_id not in known_evidence:
+            raise CapsuleOutputError(
+                f"evidence id {evidence_id!r} does not exist in the capsule"
+            )
+        validated_evidence_ids.append(evidence_id)
+
+    structured: dict[str, Any] = {
+        "contract": "root_cause_report_v1",
+        "root_cause": root_cause,
+        "evidence_ids": validated_evidence_ids,
+    }
+    if "suggested_change" in payload and payload["suggested_change"] is not None:
+        suggested = payload["suggested_change"]
+        if not isinstance(suggested, str):
+            raise CapsuleOutputError("suggested_change must be a string")
+        text = suggested.strip()
+        if len(text) > 1000:
+            raise CapsuleOutputError("suggested_change exceeds 1000 characters")
+        if text:
+            structured["suggested_change"] = text
+    return structured, ()
+
+
+def render_validated_report(validated: dict[str, Any]) -> str:
+    """Render advisory root-cause analysis for user-visible diagnostics."""
+
+    summary = re.sub(r"\s+", " ", str(validated["root_cause"])).strip()
+    lines = [
+        "ROOT_CAUSE_READY",
+        f"SUMMARY: {summary}",
+        f"EVIDENCE: {', '.join(validated['evidence_ids'])}",
+    ]
+    suggested = validated.get("suggested_change")
+    if suggested:
+        lines.append(f"SUGGESTED_CHANGE: {suggested}")
+    rendered = "\n".join(lines) + "\n"
+    if len(rendered) > MAX_PLAN_HANDOFF_CHARS:
+        raise CapsuleOutputError(
+            f"root-cause report handoff exceeds {MAX_PLAN_HANDOFF_CHARS} characters"
+        )
+    return rendered
+
+
 def render_validated_plan(validated: dict[str, Any], capsule: Capsule) -> str:
     """Render a validated root_cause_v1 plan as the bounded developer handoff."""
 
@@ -797,17 +883,25 @@ def validate_capsule_output_with_meta(
     """Validate agent output and report any deterministic JSON repairs."""
 
     name = (contract or "").strip()
+    report_contract = False
     if name == "root_cause_v1":
         validator = _validate_root_cause_v1
     elif name == "root_cause_plan_v1":
         validator = _validate_root_cause_plan_v1
+    elif name == "root_cause_report_v1":
+        validator = _validate_root_cause_report_v1
+        report_contract = True
     else:
         raise CapsuleOutputError(f"unsupported capsule output contract: {contract!r}")
     first_error: CapsuleOutputError | None = None
     for payload, repairs in _parse_json_output_candidates(output):
         try:
             validated, plan_repairs = validator(capsule, payload)
-            handoff = render_validated_plan(validated, capsule)
+            handoff = (
+                render_validated_report(validated)
+                if report_contract
+                else render_validated_plan(validated, capsule)
+            )
         except CapsuleOutputError as exc:
             if first_error is None:
                 first_error = exc
