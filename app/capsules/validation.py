@@ -79,6 +79,34 @@ def _parse_json_candidate(
         return payload, (*candidate.repairs, repair)
 
 
+def _trim_trailing_json_object(text: str) -> str | None:
+    """Return the first complete top-level JSON object, ignoring trailing text."""
+    if not text.startswith("{"):
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                candidate = text[: index + 1]
+                return candidate if candidate != text else None
+    return None
+
+
 def _parse_json_output_candidates(
     output: str,
 ) -> list[tuple[dict[str, Any], tuple[JsonRepair, ...]]]:
@@ -92,6 +120,20 @@ def _parse_json_output_candidates(
             raise CapsuleOutputError("structured output must be a JSON object")
         return [(payload, ())]
 
+    base_repairs: tuple[JsonRepair, ...] = ()
+    if original_error is not None and original_error.msg == "Extra data":
+        trimmed = _trim_trailing_json_object(text)
+        if trimmed is not None:
+            base_repairs = (
+                JsonRepair(
+                    "trailing_text",
+                    len(trimmed),
+                    text[len(trimmed) :],
+                    "",
+                ),
+            )
+            text = trimmed
+
     parsed: list[tuple[dict[str, Any], tuple[JsonRepair, ...]]] = []
     saw_non_object = False
     for candidate in repair_candidates(text):
@@ -102,7 +144,7 @@ def _parse_json_output_candidates(
         if not isinstance(payload, dict):
             saw_non_object = True
             continue
-        parsed.append((payload, repairs))
+        parsed.append((payload, (*base_repairs, *repairs)))
     if parsed:
         return parsed
     if saw_non_object:

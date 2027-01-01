@@ -154,6 +154,26 @@ def test_root_cause_plan_v1_rejects_planner_filled_deterministic_fields():
         validate_capsule_output("root_cause_plan_v1", json.dumps(payload), capsule)
 
 
+@pytest.mark.parametrize("trailing", [")", r"\n"])
+def test_root_cause_plan_v1_trims_trailing_text_after_json(trailing: str):
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = {
+        "root_cause": expected["expected_root_cause"],
+        "evidence_ids": ["E1"],
+        "edits": [
+            {
+                "find": "        if not username:\n            return True",
+                "replace": "        if not username:\n            return False",
+            }
+        ],
+    }
+    validation = validate_capsule_output_with_meta(
+        "root_cause_plan_v1", json.dumps(payload) + trailing, capsule
+    )
+    assert validation.structured["root_cause"] == expected["expected_root_cause"]
+    assert any(repair.kind == "trailing_text" for repair in validation.repairs)
+
+
 @pytest.mark.parametrize(
     "replace",
     [
