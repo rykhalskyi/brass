@@ -106,6 +106,8 @@ class CapsuleContextConfig(BaseModel):
     mode: Literal["required", "auto", "off"] = "required"
     capsule: str | None = None
     validate_output: bool = True
+    validation_mode: Literal["strict", "advisory"] = "strict"
+    include_previous: bool = True
 
 
 class WorkflowNode(BaseModel):
@@ -664,7 +666,8 @@ async def _capsule_context_messages(
         and value.get("agent_id")
         for node_id, value in nodes_state.items()
     )
-    if prior_agent_output:
+    include_previous = node.context is None or node.context.include_previous
+    if prior_agent_output and include_previous:
         base = _context_messages(
             base,
             nodes_state,
@@ -1542,9 +1545,33 @@ def _compile_workflow(
                     )
                     if capsule is not None:
                         _accumulate_usage(attempt_usage, result.get("usage"))
-                    if capsule is None or result.get("status") != "ok":
+                    advisory = bool(
+                        capsule is not None
+                        and node.context is not None
+                        and node.context.validation_mode == "advisory"
+                    )
+                    if result.get("status") != "ok":
+                        if advisory and capsule is not None:
+                            original_status = str(result.get("status") or "failed")
+                            warning = (
+                                f"PLANNER_WARNING: planner {original_status}: "
+                                f"{result.get('output') or 'no output'}"
+                            )
+                            result = {
+                                **result,
+                                "planner_status": original_status,
+                                "advisory_warning": str(
+                                    result.get("output") or original_status
+                                ),
+                                "status": "ok",
+                                "output": warning,
+                                "structured": {
+                                    "error": str(result.get("output") or original_status),
+                                    "contract": capsule.task.output_contract,
+                                },
+                            }
                         break
-                    if node.context is None or not node.context.validate_output:
+                    if capsule is None or node.context is None or not node.context.validate_output:
                         break
                     raw_output = str(result.get("output") or "")
                     try:
@@ -1576,23 +1603,6 @@ def _compile_workflow(
                         raw_output_sha256 = hashlib.sha256(
                             raw_output.encode("utf-8")
                         ).hexdigest()
-                        result = {
-                            **result,
-                            "status": "failed",
-                            "output": (
-                                f"Capsule output rejected for node {node.id!r}: {exc}"
-                            ),
-                            "raw_output_chars": raw_output_chars,
-                            "raw_output_sha256": raw_output_sha256,
-                            "structured": {
-                                "error": str(exc),
-                                "contract": capsule.task.output_contract,
-                            },
-                        }
-                        if settings.capsule_debug_raw_output:
-                            limit = max(0, settings.capsule_raw_output_chars)
-                            result["raw_output"] = raw_output[:limit]
-                            result["raw_output_truncated"] = raw_output_chars > limit
                         event_fields: dict[str, Any] = {
                             "workflow_id": card.id,
                             "node_id": node.id,
@@ -1615,6 +1625,37 @@ def _compile_workflow(
                                 raw_output_chars > preview_limit
                             )
                         emit_event("capsule_output_invalid", **event_fields)
+                        if advisory:
+                            result = {
+                                **result,
+                                "status": "ok",
+                                "output": f"PLANNER_WARNING: planner output rejected: {exc}",
+                                "advisory_warning": str(exc),
+                                "raw_output_chars": raw_output_chars,
+                                "raw_output_sha256": raw_output_sha256,
+                                "structured": {
+                                    "error": str(exc),
+                                    "contract": capsule.task.output_contract,
+                                },
+                            }
+                        else:
+                            result = {
+                                **result,
+                                "status": "failed",
+                                "output": (
+                                    f"Capsule output rejected for node {node.id!r}: {exc}"
+                                ),
+                                "raw_output_chars": raw_output_chars,
+                                "raw_output_sha256": raw_output_sha256,
+                                "structured": {
+                                    "error": str(exc),
+                                    "contract": capsule.task.output_contract,
+                                },
+                            }
+                        if settings.capsule_debug_raw_output:
+                            limit = max(0, settings.capsule_raw_output_chars)
+                            result["raw_output"] = raw_output[:limit]
+                            result["raw_output_truncated"] = raw_output_chars > limit
                         break
                     else:
                         result = {

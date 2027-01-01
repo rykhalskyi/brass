@@ -200,6 +200,31 @@ def test_root_cause_plan_v1_does_not_strip_code_like_line_prefixes(replace: str)
     assert "line_prefix" not in {repair.kind for repair in validation.repairs}
 
 
+def test_root_cause_report_v1_validates_advisory_report_without_patch():
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = {
+        "root_cause": expected["expected_root_cause"],
+        "evidence_ids": ["E1"],
+        "suggested_change": "Return False for an empty username.",
+    }
+    validation = validate_capsule_output_with_meta(
+        "root_cause_report_v1", json.dumps(payload), capsule
+    )
+    assert validation.structured == {
+        "contract": "root_cause_report_v1",
+        "root_cause": expected["expected_root_cause"],
+        "evidence_ids": ["E1"],
+        "suggested_change": "Return False for an empty username.",
+    }
+    assert validation.handoff.startswith("ROOT_CAUSE_READY\n")
+    assert "SUMMARY:" in validation.handoff
+    assert "SUGGESTED_CHANGE: Return False for an empty username." in validation.handoff
+
+    payload["edits"] = []
+    with pytest.raises(CapsuleOutputError, match="unknown field"):
+        validate_capsule_output("root_cause_report_v1", json.dumps(payload), capsule)
+
+
 def test_pascal_seeded_bug_fixture_adapter_end_to_end():
     if not PascalAdapter().available():
         pytest.skip("tree-sitter Pascal grammar is not installed")

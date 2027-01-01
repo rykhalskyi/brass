@@ -169,6 +169,19 @@ def score_root_cause_v1(ctx: ScorerContext, config: dict[str, Any]) -> ScorerRes
         for edit in edits
         if isinstance(edit, dict) and edit.get("symbol")
     ]
+    if not edits:
+        evidence_by_id = {item.id: item for item in capsule.evidence}
+        evidence_items = [
+            evidence_by_id[evidence_id]
+            for evidence_id in structured.get("evidence_ids") or []
+            if evidence_id in evidence_by_id
+        ]
+        edit_files = list(
+            dict.fromkeys(item.file for item in evidence_items if item.file)
+        )
+        edit_symbols = list(
+            dict.fromkeys(item.symbol for item in evidence_items if item.symbol)
+        )
     root_cause = str(structured.get("root_cause", ""))
     checks: list[dict[str, Any]] = []
     failed_checks: list[str] = []

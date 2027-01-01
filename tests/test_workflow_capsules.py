@@ -195,6 +195,14 @@ _MINIMAL_PLANNER_JSON = json.dumps(
     }
 )
 
+_REPORT_PLANNER_JSON = json.dumps(
+    {
+        "root_cause": "Validate returns True when the username is empty.",
+        "evidence_ids": ["E1"],
+        "suggested_change": "Return False for an empty username.",
+    }
+)
+
 
 def _capsule_workflow(
     *,
@@ -202,6 +210,9 @@ def _capsule_workflow(
     with_develop: bool = False,
     planner_output: str = _VALID_PLANNER_JSON,
     output_contract: str = "root_cause_v1",
+    plan_advisory: bool = False,
+    include_plan_for_developer: bool = True,
+    plan_gate: bool = True,
 ) -> dict[str, Any]:
     nodes: list[dict[str, Any]] = [
         {"id": "prep", "kind": "script", "script": _repo_prep_script()},
@@ -249,7 +260,17 @@ def _capsule_workflow(
             **(
                 {"context": context}
                 if context is not None
-                else {"context": {"mode": "required", "capsule": "bug_context"}}
+                else {
+                    "context": {
+                        "mode": "required",
+                        "capsule": "bug_context",
+                        **(
+                            {"validation_mode": "advisory"}
+                            if plan_advisory
+                            else {}
+                        ),
+                    }
+                }
             ),
         },
     ]
@@ -268,16 +289,16 @@ def _capsule_workflow(
                     "mode": "required",
                     "capsule": "bug_context",
                     "validate_output": False,
+                    "include_previous": include_plan_for_developer,
                 },
             }
         )
-        edges.append(
-            {
-                "from": "plan",
-                "to": "develop",
-                "when": "'PLAN_READY' in $state.plan.output and $state.plan.status == 'ok'",
-            }
-        )
+        edge: dict[str, Any] = {"from": "plan", "to": "develop"}
+        if plan_gate:
+            edge["when"] = (
+                "'PLAN_READY' in $state.plan.output and $state.plan.status == 'ok'"
+            )
+        edges.append(edge)
     return {
         "id": "bug_fix_capsule_mvp",
         "name": "Bug Fix Capsule MVP",
@@ -462,6 +483,74 @@ async def test_workflow_validated_plan_handoff_flows_to_developer(monkeypatch):
     assert "return False" in handoff
     assert "CONSTRAINTS: do not modify public interfaces" in handoff
     assert "## Brass Context Capsule" in handoff
+
+
+async def test_workflow_advisory_planner_report_does_not_gate_or_reach_developer(
+    monkeypatch,
+):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    factory = _Factory(
+        {
+            "planner": _REPORT_PLANNER_JSON,
+            "developer": "CHANGES_READY\nSUMMARY: fixed empty username validation",
+        }
+    )
+    workflow = _capsule_workflow(
+        with_develop=True,
+        planner_output=_REPORT_PLANNER_JSON,
+        output_contract="root_cause_report_v1",
+        plan_advisory=True,
+        include_plan_for_developer=False,
+        plan_gate=False,
+    )
+    result = await _run(workflow, factory, "planner", "developer")
+    assert result["status"] == "ok", result.get("final")
+    planner_result = next(
+        item for item in result["agent_results"] if item["agent_id"] == "planner"
+    )
+    assert planner_result["output"].startswith("ROOT_CAUSE_READY")
+    developer_context = "\n".join(
+        str(message.get("content"))
+        for message in factory.agents[1].calls[-1]
+    )
+    assert "ROOT_CAUSE_READY" not in developer_context
+    assert "PLAN_READY" not in developer_context
+    assert "## Brass Context Capsule" in developer_context
+
+
+async def test_workflow_advisory_planner_rejection_warns_but_continues(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    factory = _Factory(
+        {
+            "planner": ["not json", "still not json"],
+            "developer": "CHANGES_READY\nSUMMARY: fixed empty username validation",
+        }
+    )
+    workflow = _capsule_workflow(
+        with_develop=True,
+        output_contract="root_cause_report_v1",
+        plan_advisory=True,
+        include_plan_for_developer=False,
+        plan_gate=False,
+    )
+    result = await _run(workflow, factory, "planner", "developer")
+    assert result["status"] == "ok", result.get("final")
+    planner_result = next(
+        item for item in result["agent_results"] if item["agent_id"] == "planner"
+    )
+    assert planner_result["status"] == "ok"
+    assert "PLANNER_WARNING:" in planner_result["output"]
+    assert planner_result["advisory_warning"]
+    developer_context = "\n".join(
+        str(message.get("content"))
+        for message in factory.agents[1].calls[-1]
+    )
+    assert "PLANNER_WARNING" not in developer_context
+    assert "## Brass Context Capsule" in developer_context
 
 
 async def test_workflow_minimal_planner_contract_fills_fields_and_hands_off(monkeypatch):
