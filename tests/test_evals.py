@@ -733,6 +733,31 @@ def test_workflow_executor_reports_node_timeout_and_progress(tmp_path: Path):
     assert result.artifacts["workflow_nodes"]["develop"]["ref"] is None
 
 
+def test_workflow_progress_observer_failure_stage_edge_cases():
+    from app.evals.targets import _WorkflowProgressObserver
+
+    observer = _WorkflowProgressObserver()
+    observer(
+        {
+            "event": "node_started",
+            "node_id": "develop",
+            "kind": "agent",
+            "ref": "developer_local",
+        }
+    )
+    assert observer.failure_stage(timed_out=False) == "developer_failed"
+    observer(
+        {
+            "event": "node_finished",
+            "node_id": "approve",
+            "kind": "approval",
+            "ref": None,
+            "status": "denied",
+        }
+    )
+    assert observer.failure_stage(timed_out=False) == "approve_denied"
+
+
 def test_runner_timeout_preserves_partial_diagnostics_and_skips_claim_honesty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

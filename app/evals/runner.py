@@ -293,10 +293,15 @@ class EvalRunner:
                         repeat_index=repeat_index,
                         timeout_seconds=timeout,
                     )
+                    timeout_grace = (
+                        TARGET_TIMEOUT_GRACE_SECONDS
+                        if definition.target.type == "workflow"
+                        else 0
+                    )
                     try:
                         target = await asyncio.wait_for(
                             self.executor.execute(request),
-                            timeout=timeout + TARGET_TIMEOUT_GRACE_SECONDS,
+                            timeout=timeout + timeout_grace,
                         )
                     except TimeoutError:
                         partial = request.partial_result

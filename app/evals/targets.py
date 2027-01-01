@@ -322,6 +322,15 @@ class _WorkflowProgressObserver:
             entry["error"] = str(error)
         else:
             entry.pop("error", None)
+        usage = event.get("usage")
+        if isinstance(usage, dict):
+            entry["usage"] = dict(usage)
+        preview = event.get("output_preview")
+        if preview:
+            entry["output_preview"] = str(preview)
+        output_chars = event.get("output_chars")
+        if isinstance(output_chars, int):
+            entry["output_chars"] = output_chars
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         return {node_id: dict(self._nodes[node_id]) for node_id in self.order}
@@ -351,6 +360,8 @@ class _WorkflowProgressObserver:
                     "error",
                     "cancelled",
                     "running",
+                    "denied",
+                    "approval_required",
                 }:
                     candidate = node_id
                     break
@@ -359,9 +370,9 @@ class _WorkflowProgressObserver:
         entry = self._nodes[candidate]
         stage = _workflow_node_stage(candidate, entry)
         status = str(entry.get("status") or "")
-        if timed_out or status in {"timeout", "running"}:
+        if timed_out or status == "timeout":
             return f"{stage}_timeout"
-        if status == "cancelled":
+        if status in {"cancelled", "running"}:
             return f"{stage}_failed"
         return f"{stage}_{status or 'failed'}"
 
@@ -480,6 +491,7 @@ class LiveWorkflowTargetExecutor:
         request_id = f"eval-{uuid.uuid4().hex[:12]}"
         conversation_id = f"eval:{request.definition.id}:{request.case.id}:{request.repeat_index}"
         observer = _WorkflowProgressObserver()
+        failure_stage: str | None = None
         state = {
             "request_id": request_id,
             "conversation_id": conversation_id,
@@ -535,11 +547,21 @@ class LiveWorkflowTargetExecutor:
                 "active_node_id": observer.active_node_id,
                 "seeded_workspace": seeded_manager.seeded,
             }
+            if agent_results:
+                usage = _sum_usage(agent_results)
+            else:
+                usage = _sum_usage(
+                    [
+                        {"usage": entry["usage"]}
+                        for entry in workflow_nodes.values()
+                        if isinstance(entry.get("usage"), dict)
+                    ]
+                )
             return TargetResult(
                 status=mapped_status,
                 output=output,
                 diff=seeded_manager.diff or None,
-                usage=_sum_usage(agent_results),
+                usage=usage,
                 artifacts=artifacts,
                 trace_id=trace_id,
                 trace_url=trace_url_for(trace_id),
@@ -582,6 +604,13 @@ class LiveWorkflowTargetExecutor:
                 error = f"workflow cancelled after {request.timeout_seconds}s"
                 failure_stage = (
                     observer.failure_stage(timed_out=True) or "target_timeout"
+                )
+                trace.update(
+                    output={
+                        "error": error,
+                        "node_statuses": observer.node_statuses(),
+                        "active_node_id": observer.active_node_id,
+                    }
                 )
                 request.partial_result = build_result(
                     mapped_status="timeout",

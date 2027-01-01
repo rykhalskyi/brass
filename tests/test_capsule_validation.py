@@ -154,6 +154,32 @@ def test_root_cause_plan_v1_rejects_planner_filled_deterministic_fields():
         validate_capsule_output("root_cause_plan_v1", json.dumps(payload), capsule)
 
 
+@pytest.mark.parametrize(
+    "replace",
+    [
+        "4:         value,",
+        "10:         x := 1;",
+    ],
+)
+def test_root_cause_plan_v1_does_not_strip_code_like_line_prefixes(replace: str):
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = {
+        "root_cause": expected["expected_root_cause"],
+        "evidence_ids": ["E1"],
+        "edits": [
+            {
+                "find": "        if not username:\n            return True",
+                "replace": replace,
+            }
+        ],
+    }
+    validation = validate_capsule_output_with_meta(
+        "root_cause_plan_v1", json.dumps(payload), capsule
+    )
+    assert validation.structured["proposed_edits"][0]["replace"] == replace
+    assert "line_prefix" not in {repair.kind for repair in validation.repairs}
+
+
 def test_pascal_seeded_bug_fixture_adapter_end_to_end():
     if not PascalAdapter().available():
         pytest.skip("tree-sitter Pascal grammar is not installed")

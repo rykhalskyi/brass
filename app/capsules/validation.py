@@ -321,24 +321,26 @@ def _strip_replace_line_prefixes(
     start: int,
     end: int,
 ) -> tuple[str, bool]:
-    """Strip evidence line-number prefixes from a replacement block."""
+    """Strip copied evidence line numbers only for an exact full-span block.
+
+    Requiring every non-empty line to be prefixed and the numbers to equal the
+    resolved source span avoids silently eating code such as Pascal labels or
+    dictionary entries that happen to start with ``N:``.
+    """
     text = raw.replace("\r\n", "\n")
     lines = text.split("\n")
     nonempty = [(index, line) for index, line in enumerate(lines) if line.strip()]
     if not nonempty:
         return text, False
-    numbers: list[int] = []
     cleaned = list(lines)
+    numbers: list[int] = []
     for index, line in nonempty:
         match = _LINE_NUMBER_PREFIX_RE.match(line)
         if match is None:
             return text, False
-        number = int(match.group(1))
-        if number < start or number > end:
-            return text, False
-        numbers.append(number)
+        numbers.append(int(match.group(1)))
         cleaned[index] = match.group(2)
-    if numbers != sorted(numbers):
+    if numbers != list(range(start, end + 1)):
         return text, False
     return "\n".join(cleaned), True
 

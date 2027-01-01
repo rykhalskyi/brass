@@ -750,6 +750,10 @@ def _node_observer_result(
     structured = entry.get("structured")
     if not error and isinstance(structured, dict):
         error = structured.get("error")
+    output = entry.get("output") or result.get("output") or ""
+    usage = entry.get("usage")
+    if not isinstance(usage, dict):
+        usage = result.get("usage")
     return {
         "event": "node_finished",
         "node_id": node.id,
@@ -757,6 +761,9 @@ def _node_observer_result(
         "ref": node.ref,
         "status": status,
         "error": str(error) if error else None,
+        "usage": usage if isinstance(usage, dict) else None,
+        "output_preview": str(output)[:500] if output else None,
+        "output_chars": len(str(output)),
     }
 
 
@@ -1535,12 +1542,9 @@ def _compile_workflow(
                     )
                     if capsule is not None:
                         _accumulate_usage(attempt_usage, result.get("usage"))
-                    validate_capsule_output = bool(
-                        capsule is not None
-                        and node.context is not None
-                        and node.context.validate_output
-                    )
-                    if not validate_capsule_output or result.get("status") != "ok":
+                    if capsule is None or result.get("status") != "ok":
+                        break
+                    if node.context is None or not node.context.validate_output:
                         break
                     raw_output = str(result.get("output") or "")
                     try:
