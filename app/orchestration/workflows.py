@@ -105,6 +105,7 @@ class CapsuleContextConfig(BaseModel):
 
     mode: Literal["required", "auto", "off"] = "required"
     capsule: str | None = None
+    validate_output: bool = True
 
 
 class WorkflowNode(BaseModel):
@@ -656,6 +657,19 @@ async def _capsule_context_messages(
         raise ValueError("capsule artifact budget does not match capsule ref")
     rendered = render_capsule(capsule)
     base = list(state.get("messages") or [])
+    nodes_state = state.get("nodes_state") or {}
+    prior_agent_output = any(
+        node_id not in {node.id, capsule_node_id}
+        and isinstance(value, dict)
+        and value.get("agent_id")
+        for node_id, value in nodes_state.items()
+    )
+    if prior_agent_output:
+        base = _context_messages(
+            base,
+            nodes_state,
+            exclude={node.id, capsule_node_id},
+        )
     return [*base, {"role": "user", "content": rendered}], capsule
 
 
@@ -1521,7 +1535,12 @@ def _compile_workflow(
                     )
                     if capsule is not None:
                         _accumulate_usage(attempt_usage, result.get("usage"))
-                    if capsule is None or result.get("status") != "ok":
+                    validate_capsule_output = bool(
+                        capsule is not None
+                        and node.context is not None
+                        and node.context.validate_output
+                    )
+                    if not validate_capsule_output or result.get("status") != "ok":
                         break
                     raw_output = str(result.get("output") or "")
                     try:

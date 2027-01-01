@@ -187,6 +187,9 @@ def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
     lines = _capsule_source_lines(capsule)
     evidence = ""
     evidence_range = _retry_evidence_range(capsule, message)
+    if evidence_range is None and capsule.task.output_contract == "root_cause_plan_v1":
+        if "find" in message.lower():
+            evidence_range = (capsule.target.span.start, capsule.target.span.end)
     if evidence_range is not None:
         start, end = evidence_range
         selected = [
@@ -199,6 +202,19 @@ def capsule_retry_prompt(capsule: Capsule, error: Exception) -> str:
                 f"\nExpected capsule evidence for lines {start}-{end}:\n"
                 + "\n".join(selected)
             )
+    if capsule.task.output_contract == "root_cause_plan_v1":
+        return (
+            f"Your previous plan was rejected: {message}\n"
+            "Return ONLY one corrected root_cause_plan_v1 JSON object with "
+            "root_cause, evidence_ids, and edits.\n"
+            "Each edit has only find, replace, and optional description. Do NOT "
+            "output file, lines, symbol, or constraints; the workflow fills those "
+            "from the capsule.\n"
+            "Copy existing code lines from the capsule evidence into find (line "
+            "numbers and approximate indentation are fine), and write the "
+            "replacement code without line-number prefixes into replace."
+            f"{evidence}"
+        )
     symbol_hint = ""
     lowered = message.lower()
     if "symbol" in lowered or "file" in lowered:
@@ -270,6 +286,85 @@ def _normalize_file(raw: str, target_file: str) -> str:
             f"use the exact capsule target file {target_file!r}"
         )
     return value
+
+
+def _normalize_code_text(
+    raw: str,
+    *,
+    context: str,
+) -> tuple[str, CapsuleRepair | None]:
+    text = raw.replace("\r\n", "\n")
+    stripped = text.strip()
+    if (
+        len(stripped) >= 2
+        and stripped.startswith('"')
+        and stripped.endswith('"')
+        and "\\n" in stripped
+    ):
+        try:
+            decoded = json.loads(stripped)
+        except json.JSONDecodeError:
+            decoded = None
+        if isinstance(decoded, str):
+            return (
+                decoded.replace("\r\n", "\n"),
+                CapsuleRepair(
+                    kind="quoted_snippet",
+                    detail=f"decoded quoted code snippet in {context}",
+                ),
+            )
+    return text, None
+
+
+def _strip_replace_line_prefixes(
+    raw: str,
+    start: int,
+    end: int,
+) -> tuple[str, bool]:
+    """Strip evidence line-number prefixes from a replacement block."""
+    text = raw.replace("\r\n", "\n")
+    lines = text.split("\n")
+    nonempty = [(index, line) for index, line in enumerate(lines) if line.strip()]
+    if not nonempty:
+        return text, False
+    numbers: list[int] = []
+    cleaned = list(lines)
+    for index, line in nonempty:
+        match = _LINE_NUMBER_PREFIX_RE.match(line)
+        if match is None:
+            return text, False
+        number = int(match.group(1))
+        if number < start or number > end:
+            return text, False
+        numbers.append(number)
+        cleaned[index] = match.group(2)
+    if numbers != sorted(numbers):
+        return text, False
+    return "\n".join(cleaned), True
+
+
+def _evidence_line_range(item: Any) -> tuple[int, int] | None:
+    raw = str(getattr(item, "lines", "") or "").strip()
+    match = _SPAN_RE.match(raw)
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    return None
+
+
+def _symbol_for_span(capsule: Capsule, start: int, end: int) -> str:
+    best: tuple[int, str] | None = None
+    for item in capsule.evidence:
+        if item.file != capsule.target.file or not item.symbol:
+            continue
+        span = _evidence_line_range(item)
+        if span is None or span[0] > start or span[1] < end:
+            continue
+        size = span[1] - span[0]
+        if best is None or size < best[0]:
+            best = (size, item.symbol)
+    if best is not None:
+        return best[1]
+    return capsule.target.id
 
 
 def _validate_root_cause_v1(
@@ -420,6 +515,17 @@ def _validate_root_cause_v1(
             )
         if len(find) > 2000 or len(replace) > 2000:
             raise CapsuleOutputError(f"{context} find/replace exceeds 2000 characters")
+        normalized_replace, stripped_prefixes = _strip_replace_line_prefixes(
+            replace, start, end
+        )
+        if stripped_prefixes:
+            replace = normalized_replace
+            plan_repairs.append(
+                CapsuleRepair(
+                    kind="line_prefix",
+                    detail=f"stripped evidence line-number prefixes from {context}.replace",
+                )
+            )
         symbol: str | None = None
         if "symbol" in raw_edit and raw_edit["symbol"] is not None:
             if not isinstance(raw_edit["symbol"], str) or not raw_edit["symbol"].strip():
@@ -461,6 +567,148 @@ def _validate_root_cause_v1(
     )
 
 
+def _validate_root_cause_plan_v1(
+    capsule: Capsule,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], tuple[CapsuleRepair, ...]]:
+    """Validate minimal planner output and fill deterministic capsule fields."""
+
+    allowed_top = {"root_cause", "evidence_ids", "edits"}
+    unknown = sorted(set(payload) - allowed_top)
+    if unknown:
+        raise CapsuleOutputError(
+            f"structured output has unknown field(s): {', '.join(unknown)}"
+        )
+    for key in ("root_cause", "evidence_ids", "edits"):
+        if key not in payload:
+            raise CapsuleOutputError(f"structured output is missing required field {key!r}")
+
+    root_cause = payload["root_cause"]
+    if not isinstance(root_cause, str) or not root_cause.strip():
+        raise CapsuleOutputError("root_cause must be a non-empty string")
+    root_cause = root_cause.strip()
+    if len(root_cause) > MAX_ROOT_CAUSE_CHARS:
+        raise CapsuleOutputError(
+            f"root_cause exceeds {MAX_ROOT_CAUSE_CHARS} characters"
+        )
+
+    evidence_ids = payload["evidence_ids"]
+    if not isinstance(evidence_ids, list) or not evidence_ids:
+        raise CapsuleOutputError("evidence_ids must be a non-empty list")
+    known_evidence = {item.id for item in capsule.evidence}
+    validated_evidence_ids: list[str] = []
+    for entry in evidence_ids:
+        if not isinstance(entry, str) or not entry.strip():
+            raise CapsuleOutputError("evidence_ids entries must be non-empty strings")
+        evidence_id = entry.strip()
+        if evidence_id not in known_evidence:
+            raise CapsuleOutputError(
+                f"evidence id {evidence_id!r} does not exist in the capsule"
+            )
+        validated_evidence_ids.append(evidence_id)
+
+    raw_edits = payload["edits"]
+    if not isinstance(raw_edits, list) or not raw_edits:
+        raise CapsuleOutputError("edits must be a non-empty list")
+    if len(raw_edits) > MAX_EDITS:
+        raise CapsuleOutputError(f"edits exceeds {MAX_EDITS} items")
+
+    source_lines = _capsule_source_lines(capsule)
+    target = capsule.target
+    validated_edits: list[dict[str, Any]] = []
+    plan_repairs: list[CapsuleRepair] = []
+    reserved_markers = ("FIND_START", "FIND_END", "REPLACE_START", "REPLACE_END")
+    for index, raw_edit in enumerate(raw_edits):
+        context = f"edits[{index}]"
+        if not isinstance(raw_edit, dict):
+            raise CapsuleOutputError(f"{context} must be an object")
+        allowed_edit = {"find", "replace", "description"}
+        unknown_edit = sorted(set(raw_edit) - allowed_edit)
+        if unknown_edit:
+            raise CapsuleOutputError(
+                f"{context} has unknown field(s): {', '.join(unknown_edit)}"
+            )
+        for key in ("find", "replace"):
+            if key not in raw_edit:
+                raise CapsuleOutputError(f"{context} is missing required field {key!r}")
+        if not isinstance(raw_edit["find"], str) or not isinstance(
+            raw_edit["replace"], str
+        ):
+            raise CapsuleOutputError(f"{context}.find and .replace must be strings")
+        find, find_repair = _normalize_code_text(raw_edit["find"], context=f"{context}.find")
+        if find_repair is not None:
+            plan_repairs.append(find_repair)
+        if not find.strip():
+            raise CapsuleOutputError(f"{context}.find must not be empty")
+        replace, replace_repair = _normalize_code_text(
+            raw_edit["replace"], context=f"{context}.replace"
+        )
+        if replace_repair is not None:
+            plan_repairs.append(replace_repair)
+        for marker in reserved_markers:
+            if marker in find:
+                raise CapsuleOutputError(f"{context}.find contains reserved markers")
+            if marker in replace:
+                raise CapsuleOutputError(
+                    f"{context}.replace contains reserved markers"
+                )
+        resolved = _unique_find_span(source_lines, target, find)
+        if resolved is None:
+            raise CapsuleOutputError(
+                f"{context}.find does not match capsule evidence in target span "
+                f"{target.span.start}-{target.span.end}"
+            )
+        start, end = resolved
+        expected_find = (
+            "\n".join(source_lines[number] for number in range(start, end + 1))
+            .replace("\r\n", "\n")
+            .strip("\n")
+        )
+        replace, stripped_prefixes = _strip_replace_line_prefixes(replace, start, end)
+        if stripped_prefixes:
+            plan_repairs.append(
+                CapsuleRepair(
+                    kind="line_prefix",
+                    detail=f"stripped evidence line-number prefixes from {context}.replace",
+                )
+            )
+        if len(find) > 2000 or len(replace) > 2000:
+            raise CapsuleOutputError(f"{context} find/replace exceeds 2000 characters")
+        description: str | None = None
+        if "description" in raw_edit and raw_edit["description"] is not None:
+            if not isinstance(raw_edit["description"], str):
+                raise CapsuleOutputError(f"{context}.description must be a string")
+            description = raw_edit["description"].strip()
+            if len(description) > 300:
+                raise CapsuleOutputError(f"{context}.description exceeds 300 characters")
+        edit: dict[str, Any] = {
+            "file": target.file,
+            "lines": f"{start}-{end}",
+            "symbol": _symbol_for_span(capsule, start, end),
+            "find": expected_find,
+            "replace": replace,
+        }
+        if description:
+            edit["description"] = description
+        validated_edits.append(edit)
+
+    constraints: list[str] = []
+    for entry in capsule.constraints[:MAX_CONSTRAINTS]:
+        if isinstance(entry, str) and entry.strip():
+            constraints.append(entry.strip()[:200])
+
+    return (
+        {
+            "contract": "root_cause_plan_v1",
+            "root_cause": root_cause,
+            "evidence_ids": validated_evidence_ids,
+            "proposed_edits": validated_edits,
+            "constraints": constraints,
+        },
+        tuple(plan_repairs),
+    )
+
+
 def render_validated_plan(validated: dict[str, Any], capsule: Capsule) -> str:
     """Render a validated root_cause_v1 plan as the bounded developer handoff."""
 
@@ -469,6 +717,7 @@ def render_validated_plan(validated: dict[str, Any], capsule: Capsule) -> str:
         "PLAN_READY",
         f"SUMMARY: {summary}",
         f"EVIDENCE: {', '.join(validated['evidence_ids'])}",
+        "NOTE: Suggested edit; verify lines in the repository before applying.",
     ]
     constraints = validated.get("constraints") or []
     if constraints:
@@ -479,6 +728,7 @@ def render_validated_plan(validated: dict[str, Any], capsule: Capsule) -> str:
                 f"STEP {index}",
                 f"FILE: /workspace/repo/{edit['file']}",
                 f"LINES: {edit['lines']}",
+                f"SYMBOL: {edit.get('symbol') or capsule.target.id}",
                 "FIND_START",
                 edit["find"],
                 "FIND_END",
@@ -503,12 +753,16 @@ def validate_capsule_output_with_meta(
     """Validate agent output and report any deterministic JSON repairs."""
 
     name = (contract or "").strip()
-    if name != "root_cause_v1":
+    if name == "root_cause_v1":
+        validator = _validate_root_cause_v1
+    elif name == "root_cause_plan_v1":
+        validator = _validate_root_cause_plan_v1
+    else:
         raise CapsuleOutputError(f"unsupported capsule output contract: {contract!r}")
     first_error: CapsuleOutputError | None = None
     for payload, repairs in _parse_json_output_candidates(output):
         try:
-            validated, plan_repairs = _validate_root_cause_v1(capsule, payload)
+            validated, plan_repairs = validator(capsule, payload)
             handoff = render_validated_plan(validated, capsule)
         except CapsuleOutputError as exc:
             if first_error is None:

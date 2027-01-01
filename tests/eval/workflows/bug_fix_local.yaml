@@ -25,7 +25,7 @@ nodes:
       - "--task-kind"
       - "investigate_bug"
       - "--output-contract"
-      - "root_cause_v1"
+      - "root_cause_plan_v1"
       - "--problem"
       - "$state.task.problem"
       - "--question"
@@ -52,6 +52,10 @@ nodes:
   - id: develop
     kind: agent
     ref: developer_local
+    context:
+      mode: required
+      capsule: bug_context
+      validate_output: false
 edges:
   - from: task
     to: bug_context
@@ -63,4 +67,4 @@ edges:
     when: "'PLAN_READY' in $state.plan.output and $state.plan.status == 'ok'"
 execution:
   max_steps: 5
-  timeout_seconds: 600
+  timeout_seconds: 660

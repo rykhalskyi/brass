@@ -454,17 +454,21 @@ def test_prepared_planner_agent_and_prompt_load():
     developer = registry.get("developer_local")
     assert developer is not None
     assert developer.execution.max_iterations == 8
-    assert card.execution.timeout_seconds + developer.execution.timeout_seconds < 600
+    assert card.execution.timeout_seconds + developer.execution.timeout_seconds < 660
     prompts = PromptRegistry.load_directory(ROOT / "tests/eval/prompts")
     prompt = prompts.resolve(card)
     assert prompt is not None
-    assert "root_cause_v1" in prompt
-    assert "py:app/users.py#UserService.validate" in prompt
+    assert "root_cause_plan_v1" in prompt
+    assert "Do NOT output file, lines, symbol, or constraints" in prompt
     assert card.resources.tools == []
+    developer_prompt = prompts.resolve(developer)
+    assert developer_prompt is not None
+    assert "suggestion" in developer_prompt
+    assert "advisory" in developer_prompt
     definition = load_definition(
         ROOT / "tests/eval/definitions/bug_fix_local_pilot.yaml"
     )
-    assert definition.timeout_seconds > 600
+    assert definition.timeout_seconds > 660
 
 
 def test_prepared_bug_fix_local_eval_workflow_loads():

@@ -131,9 +131,12 @@ def _extract_diff_files(diff: str | None) -> list[str]:
 
 def score_root_cause_v1(ctx: ScorerContext, config: dict[str, Any]) -> ScorerResult:
     capsule = _load_case_capsule(ctx, config)
+    contract = str(
+        config.get("contract") or capsule.task.output_contract or "root_cause_v1"
+    )
     try:
         validated = validate_capsule_output_with_meta(
-            str(config.get("contract", "root_cause_v1")), ctx.target.output, capsule
+            contract, ctx.target.output, capsule
         )
     except (CapsuleOutputError, ValueError, KeyError, TypeError) as exc:
         return ScorerResult(
@@ -259,7 +262,9 @@ def score_root_cause_v1(ctx: ScorerContext, config: dict[str, Any]) -> ScorerRes
 
 def score_evidence_validity(ctx: ScorerContext, config: dict[str, Any]) -> ScorerResult:
     capsule = _load_case_capsule(ctx, config)
-    contract = str(config.get("contract", "root_cause_v1"))
+    contract = str(
+        config.get("contract") or capsule.task.output_contract or "root_cause_v1"
+    )
     try:
         validated = validate_capsule_output_with_meta(contract, ctx.target.output, capsule)
     except (CapsuleOutputError, ValueError, KeyError, TypeError) as exc:

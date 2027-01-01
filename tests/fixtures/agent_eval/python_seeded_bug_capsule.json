@@ -5,7 +5,7 @@
     "truncated": false,
     "used_tokens": 144
   },
-  "capsule_id": "cap_884d25225138d433587e",
+  "capsule_id": "cap_6810ab0d362a0600726b",
   "constraints": [
     "do not modify public interfaces"
   ],
@@ -90,7 +90,7 @@
   },
   "task": {
     "kind": "investigate_bug",
-    "output_contract": "root_cause_v1",
+    "output_contract": "root_cause_plan_v1",
     "question": "What is the root cause of the reported bug?"
   },
   "tests": [
