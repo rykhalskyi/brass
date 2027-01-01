@@ -100,6 +100,86 @@ def test_python_seeded_bug_capsule_and_valid_planner_contract():
     assert len(handoff) <= 1900
 
 
+def test_root_cause_plan_v1_fills_deterministic_fields_and_repairs_snippets():
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = {
+        "root_cause": expected["expected_root_cause"],
+        "evidence_ids": ["E1"],
+        "edits": [
+            {
+                "find": r'"if not username:\n            return True"',
+                "replace": "4:         if not username:\n5:             return False",
+                "description": "Reject empty usernames.",
+            }
+        ],
+    }
+    validation = validate_capsule_output_with_meta(
+        "root_cause_plan_v1", json.dumps(payload), capsule
+    )
+    structured = validation.structured
+    assert structured["contract"] == "root_cause_plan_v1"
+    assert structured["constraints"] == ["do not modify public interfaces"]
+    edit = structured["proposed_edits"][0]
+    assert edit["file"] == "app/users.py"
+    assert edit["lines"] == "4-5"
+    assert edit["symbol"] == "py:app/users.py#UserService.validate"
+    assert edit["find"] == expected["planner_edit"]["find"]
+    assert edit["replace"] == (
+        "        if not username:\n            return False"
+    )
+    assert {repair.kind for repair in validation.repairs} == {
+        "quoted_snippet",
+        "line_prefix",
+    }
+    handoff = validation.handoff
+    assert "NOTE: Suggested edit" in handoff
+    assert "SYMBOL: py:app/users.py#UserService.validate" in handoff
+    assert "4: " not in handoff.split("REPLACE_START\n", 1)[1]
+
+
+def test_root_cause_plan_v1_rejects_planner_filled_deterministic_fields():
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = {
+        "root_cause": expected["expected_root_cause"],
+        "evidence_ids": ["E1"],
+        "edits": [
+            {
+                "file": "app/users.py",
+                "find": "        if not username:\n            return True",
+                "replace": "        if not username:\n            return False",
+            }
+        ],
+    }
+    with pytest.raises(CapsuleOutputError, match="unknown field"):
+        validate_capsule_output("root_cause_plan_v1", json.dumps(payload), capsule)
+
+
+@pytest.mark.parametrize(
+    "replace",
+    [
+        "4:         value,",
+        "10:         x := 1;",
+    ],
+)
+def test_root_cause_plan_v1_does_not_strip_code_like_line_prefixes(replace: str):
+    capsule, expected = _capsule_for_fixture("python_seeded_bug")
+    payload = {
+        "root_cause": expected["expected_root_cause"],
+        "evidence_ids": ["E1"],
+        "edits": [
+            {
+                "find": "        if not username:\n            return True",
+                "replace": replace,
+            }
+        ],
+    }
+    validation = validate_capsule_output_with_meta(
+        "root_cause_plan_v1", json.dumps(payload), capsule
+    )
+    assert validation.structured["proposed_edits"][0]["replace"] == replace
+    assert "line_prefix" not in {repair.kind for repair in validation.repairs}
+
+
 def test_pascal_seeded_bug_fixture_adapter_end_to_end():
     if not PascalAdapter().available():
         pytest.skip("tree-sitter Pascal grammar is not installed")
@@ -273,6 +353,14 @@ def test_capsule_retry_prompt_includes_evidence_for_span_and_missing_line_errors
     )
     assert f"Expected capsule evidence for lines {start}-{end}" in missing
     assert "5:             return True" in missing
+    symbol = capsule_retry_prompt(
+        capsule,
+        CapsuleOutputError(
+            "proposed_edits[0].symbol 'UserService.validate' does not exist in the capsule"
+        ),
+    )
+    assert "Capsule target file: app/users.py" in symbol
+    assert "py:app/users.py#UserService.validate" in symbol
 
 
 @pytest.mark.parametrize(

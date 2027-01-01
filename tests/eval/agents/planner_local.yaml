@@ -31,7 +31,7 @@ resources:
   tools: []
 execution:
   max_iterations: 1
-  timeout_seconds: 300
+  timeout_seconds: 240
   allow_delegation: false
   citations: 'off'
   tool_protocol: text_json

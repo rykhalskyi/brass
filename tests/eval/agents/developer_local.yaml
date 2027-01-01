@@ -34,8 +34,8 @@ resources:
   - sandbox:grep
   - sandbox:git_diff
 execution:
-  max_iterations: 20
-  timeout_seconds: 900
+  max_iterations: 8
+  timeout_seconds: 390
   allow_delegation: false
   citations: 'off'
   tool_protocol: text_json

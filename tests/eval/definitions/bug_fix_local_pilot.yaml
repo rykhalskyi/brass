@@ -21,4 +21,4 @@ repeats: 1
 overrides:
   model: qwen2.5-7b-cpp
   prompt_label: production
-timeout_seconds: 300
+timeout_seconds: 720

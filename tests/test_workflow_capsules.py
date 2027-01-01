@@ -181,12 +181,27 @@ _VALID_PLANNER_JSON = json.dumps(
     }
 )
 
+_MINIMAL_PLANNER_JSON = json.dumps(
+    {
+        "root_cause": "Validate returns True when the username is empty.",
+        "evidence_ids": ["E1"],
+        "edits": [
+            {
+                "find": "7: if not username:\n8: return True",
+                "replace": "7:         if not username:\n8:             return False",
+                "description": "Reject empty usernames.",
+            }
+        ],
+    }
+)
+
 
 def _capsule_workflow(
     *,
     context: dict[str, Any] | None = None,
     with_develop: bool = False,
     planner_output: str = _VALID_PLANNER_JSON,
+    output_contract: str = "root_cause_v1",
 ) -> dict[str, Any]:
     nodes: list[dict[str, Any]] = [
         {"id": "prep", "kind": "script", "script": _repo_prep_script()},
@@ -211,7 +226,7 @@ def _capsule_workflow(
                 "--task-kind",
                 "investigate_bug",
                 "--output-contract",
-                "root_cause_v1",
+                output_contract,
                 "--problem",
                 "$state.task.problem",
                 "--hints",
@@ -244,7 +259,18 @@ def _capsule_workflow(
         {"from": "bug_context", "to": "plan"},
     ]
     if with_develop:
-        nodes.append({"id": "develop", "kind": "agent", "ref": "developer"})
+        nodes.append(
+            {
+                "id": "develop",
+                "kind": "agent",
+                "ref": "developer",
+                "context": {
+                    "mode": "required",
+                    "capsule": "bug_context",
+                    "validate_output": False,
+                },
+            }
+        )
         edges.append(
             {
                 "from": "plan",
@@ -431,9 +457,50 @@ async def test_workflow_validated_plan_handoff_flows_to_developer(monkeypatch):
     assert "PLAN_READY" in handoff
     assert "EVIDENCE: E1" in handoff
     assert "FILE: /workspace/repo/app/users.py" in handoff
+    assert "SYMBOL: py:app/users.py#UserService.validate" in handoff
     assert "FIND_START" in handoff
     assert "return False" in handoff
     assert "CONSTRAINTS: do not modify public interfaces" in handoff
+    assert "## Brass Context Capsule" in handoff
+
+
+async def test_workflow_minimal_planner_contract_fills_fields_and_hands_off(monkeypatch):
+    monkeypatch.setenv(
+        "PATH", f"{Path(sys.executable).parent}:{os.environ.get('PATH', '')}"
+    )
+    factory = _Factory(
+        {
+            "planner": _MINIMAL_PLANNER_JSON,
+            "developer": "CHANGES_READY\nSUMMARY: fixed empty username validation",
+        }
+    )
+    workflow = _capsule_workflow(
+        with_develop=True,
+        planner_output=_MINIMAL_PLANNER_JSON,
+        output_contract="root_cause_plan_v1",
+    )
+    result = await _run(workflow, factory, "planner", "developer")
+    assert result["status"] == "ok", result.get("final")
+    planner_result = next(
+        item for item in result["agent_results"] if item["agent_id"] == "planner"
+    )
+    assert planner_result["structured"]["contract"] == "root_cause_plan_v1"
+    assert planner_result["structured"]["constraints"] == [
+        "do not modify public interfaces"
+    ]
+    edit = planner_result["structured"]["proposed_edits"][0]
+    assert edit["file"] == "app/users.py"
+    assert edit["lines"] == "7-8"
+    assert edit["symbol"] == "py:app/users.py#UserService.validate"
+    assert edit["replace"] == "        if not username:\n            return False"
+    assert "SYMBOL: py:app/users.py#UserService.validate" in planner_result["output"]
+    developer_messages = factory.agents[1].calls[-1]
+    developer_context = "\n".join(
+        str(message.get("content")) for message in developer_messages
+    )
+    assert "PLAN_READY" in developer_context
+    assert "## Brass Context Capsule" in developer_context
+    assert "if not username:" in developer_context
 
 
 async def test_workflow_repairs_invalid_planner_json_escape_and_continues(monkeypatch):

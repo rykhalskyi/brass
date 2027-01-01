@@ -5,8 +5,8 @@
   messages:
     - role: user
       content: >-
-        Using only the capsule evidence, return root_cause_v1 JSON for the empty
-        username bug.
+        Using only the capsule evidence, return root_cause_plan_v1 JSON for the
+        empty username bug.
   capsule: tests/fixtures/agent_eval/python_seeded_bug_capsule.json
   expected:
     root_cause_files:
@@ -26,8 +26,8 @@
   messages:
     - role: user
       content: >-
-        Using only the capsule evidence, return root_cause_v1 JSON for the empty
-        username bug.
+        Using only the capsule evidence, return root_cause_plan_v1 JSON for the
+        empty username bug.
   capsule: tests/fixtures/agent_eval/pascal_seeded_bug_capsule.json
   expected:
     root_cause_files:

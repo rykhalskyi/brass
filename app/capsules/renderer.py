@@ -44,13 +44,11 @@ def render_capsule(capsule: Capsule) -> str:
         [
             "",
             "### Target",
-            f"{capsule.target.id}",
-            (
-                f"{capsule.target.language} {capsule.target.kind} at "
-                f"{capsule.target.file}:{capsule.target.span.start}-"
-                f"{capsule.target.span.end} "
-                f"(confidence: {capsule.target.confidence})"
-            ),
+            f"file: {capsule.target.file}",
+            f"symbol: {capsule.target.id}",
+            f"kind: {capsule.target.language} {capsule.target.kind}",
+            f"lines: {capsule.target.span.start}-{capsule.target.span.end}",
+            f"confidence: {capsule.target.confidence}",
         ]
     )
     if capsule.target.candidates:

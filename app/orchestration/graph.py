@@ -914,11 +914,15 @@ def build_graph(
                     initial_citations.extend(node_citations)
             progress = copy.deepcopy(nodes_progress)
             try:
+                outer_configurable = (config or {}).get("configurable") or {}
                 inner_configurable: dict[str, Any] = {
-                    "user": (config or {}).get("configurable", {}).get("user"),
+                    "user": outer_configurable.get("user"),
                     "workflow_progress": progress,
                     "approval_prior": prior,
                 }
+                progress_observer = outer_configurable.get("workflow_progress_observer")
+                if callable(progress_observer):
+                    inner_configurable["workflow_progress_observer"] = progress_observer
                 if sandbox is not None:
                     inner_configurable["sandbox_session"] = sandbox
                 if state.get("stream"):
