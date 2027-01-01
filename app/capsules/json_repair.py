@@ -30,6 +30,8 @@ class JsonRepair:
             return f"removed invalid backslash at char {self.offset}"
         if self.kind == "control_char":
             return "accepted unescaped control character(s)"
+        if self.kind == "trailing_text":
+            return f"trimmed trailing text after JSON object at char {self.offset}"
         if self.offset is None:
             return self.kind
         return f"{self.kind} at char {self.offset}"
