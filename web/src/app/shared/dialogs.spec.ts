@@ -1,6 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 
-import { ConfirmDeleteDialogComponent, ConfirmRestoreDialogComponent } from './dialogs';
+import {
+  ConfirmChatDeleteDialogComponent,
+  ConfirmDeleteDialogComponent,
+  ConfirmRestoreDialogComponent,
+} from './dialogs';
 
 describe('ConfirmRestoreDialogComponent', () => {
   it('shows the target version and emits confirmed/cancelled', async () => {
@@ -46,5 +50,33 @@ describe('ConfirmDeleteDialogComponent', () => {
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('Referenced by 1 record');
     expect(text).toContain('infrastructure_expert');
+  });
+});
+
+describe('ConfirmChatDeleteDialogComponent', () => {
+  it('emits confirmed only when the delete action is clicked', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ConfirmChatDeleteDialogComponent],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ConfirmChatDeleteDialogComponent);
+    fixture.componentRef.setInput('conversationTitle', 'Old chat');
+    fixture.detectChanges();
+
+    let confirmed = 0;
+    let cancelled = 0;
+    fixture.componentInstance.confirmed.subscribe(() => (confirmed += 1));
+    fixture.componentInstance.cancelled.subscribe(() => (cancelled += 1));
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Delete conversation');
+    expect(text).toContain('Old chat');
+
+    const buttons = [...fixture.nativeElement.querySelectorAll('button')] as HTMLButtonElement[];
+    buttons.find((button) => button.textContent?.includes('Cancel'))?.click();
+    expect(cancelled).toBe(1);
+    expect(confirmed).toBe(0);
+
+    buttons.find((button) => button.textContent?.includes('Delete chat'))?.click();
+    expect(confirmed).toBe(1);
   });
 });

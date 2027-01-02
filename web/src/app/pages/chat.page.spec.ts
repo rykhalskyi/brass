@@ -1,10 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 
 import { ApiClient } from '../api/api-client';
+import { NotificationService } from '../shared/notification.service';
 import { ChatPage } from './chat.page';
 
 describe('ChatPage', () => {
-  function createPage() {
+  function createPage(apiOverrides: Record<string, unknown> = {}) {
     const apiStub = {
       getChatModels: async () => ({
         default_model: 'brass',
@@ -36,10 +37,15 @@ describe('ChatPage', () => {
       }),
       listOwnApprovals: async () => ({ approvals: [] }),
       decideOwnApproval: async () => ({}),
+      deleteConversation: async () => ({ deleted: true }),
+      ...apiOverrides,
     };
     TestBed.configureTestingModule({
       imports: [ChatPage],
-      providers: [{ provide: ApiClient, useValue: apiStub }],
+      providers: [
+        { provide: ApiClient, useValue: apiStub },
+        { provide: NotificationService, useValue: { notify: () => undefined } },
+      ],
     });
     return TestBed.createComponent(ChatPage);
   }
@@ -117,6 +123,58 @@ describe('ChatPage', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('deletes a conversation only after confirmation', async () => {
+    const deleted: string[] = [];
+    const fixture = createPage({
+      deleteConversation: async (id: string) => {
+        deleted.push(id);
+        return { deleted: true };
+      },
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const component = fixture.componentInstance;
+    const conversation = {
+      id: 'conv-old',
+      title: 'Old chat',
+      model: 'brass',
+      created_at: '2026-12-28T00:00:00Z',
+      updated_at: '2026-12-28T00:00:00Z',
+    };
+    component.conversations.set([conversation]);
+    component.activeConversationId.set('conv-old');
+    component.messages.set([
+      {
+        id: 'msg-1',
+        conversation_id: 'conv-old',
+        role: 'user',
+        content: 'old message',
+        created_at: '2026-12-28T00:00:00Z',
+      },
+    ]);
+    fixture.detectChanges();
+
+    const deleteButton = fixture.nativeElement.querySelector(
+      '.conversation-delete',
+    ) as HTMLButtonElement;
+    deleteButton.click();
+    fixture.detectChanges();
+
+    expect(component.deleteTarget()?.id).toBe('conv-old');
+    expect(fixture.nativeElement.textContent).toContain('Delete conversation');
+    expect(fixture.nativeElement.textContent).toContain('Old chat');
+    expect(deleted).toEqual([]);
+
+    await component.confirmDeleteConversation();
+    fixture.detectChanges();
+
+    expect(deleted).toEqual(['conv-old']);
+    expect(component.deleteTarget()).toBeNull();
+    expect(component.conversations()?.some((item) => item.id === 'conv-old')).toBe(false);
+    expect(component.activeConversationId()).toBeNull();
+    expect(component.messages()).toEqual([]);
   });
 
   it('renders approval markers as inline cards with role-safe actions', async () => {
