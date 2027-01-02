@@ -217,3 +217,49 @@ export class ConfirmDisableDialogComponent {
     return KIND_LABELS[referrer.kind];
   }
 }
+
+@Component({
+  selector: 'app-confirm-chat-delete-dialog',
+  standalone: true,
+  styleUrl: './dialogs.css',
+  template: `
+    <div class="dialog-backdrop" (click)="cancelled.emit()">
+      <section
+        class="dialog-panel"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="chat-delete-dialog-title"
+        (click)="$event.stopPropagation()"
+      >
+        <header class="dialog-head">
+          <p class="dialog-kicker">Delete conversation</p>
+          <h2 id="chat-delete-dialog-title">{{ conversationTitle || 'Conversation' }}</h2>
+        </header>
+        <p class="dialog-copy">
+          This permanently removes the conversation and all of its messages for your account.
+          This cannot be undone.
+        </p>
+
+        <footer class="dialog-actions">
+          <button class="btn btn-ghost" type="button" (click)="cancelled.emit()" [disabled]="busy">
+            Cancel
+          </button>
+          <button
+            class="btn dialog-danger"
+            type="button"
+            (click)="confirmed.emit()"
+            [disabled]="busy"
+          >
+            {{ busy ? 'Deleting…' : 'Delete chat' }}
+          </button>
+        </footer>
+      </section>
+    </div>
+  `,
+})
+export class ConfirmChatDeleteDialogComponent {
+  @Input() conversationTitle = '';
+  @Input() busy = false;
+  @Output() confirmed = new EventEmitter<void>();
+  @Output() cancelled = new EventEmitter<void>();
+}

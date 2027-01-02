@@ -367,6 +367,183 @@ def test_streaming_chat_persists_and_emits_brass_metadata(monkeypatch):
             ]
 
 
+def test_stream_failure_before_first_chunk_persists_failed_turn(monkeypatch):
+    class _FailingGraph:
+        async def astream(self, state, config, stream_mode):
+            raise RuntimeError("workflow failed before first chunk")
+            yield {}
+
+        async def aget_state(self, config):
+            return SimpleNamespace(values={})
+
+    _enable_auth(monkeypatch)
+    with TestClient(app) as client:
+        app.state.graph = _FailingGraph()
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "conversation_id": "conv-failed-1",
+                "stream": True,
+                "messages": [{"role": "user", "content": "fix the bug"}],
+            },
+            headers=_user_headers("alice"),
+        )
+        assert response.status_code == 502
+        assert response.json() == {"error": "upstream failure"}
+
+        listed = client.get("/api/conversations", headers=_user_headers("alice"))
+        assert listed.status_code == 200
+        assert [item["id"] for item in listed.json()["items"]] == ["conv-failed-1"]
+
+        detail = client.get(
+            "/api/conversations/conv-failed-1", headers=_user_headers("alice")
+        )
+        assert detail.status_code == 200
+        messages = detail.json()["messages"]
+        assert [(m["role"], m["content"], m["status"]) for m in messages] == [
+            ("user", "fix the bug", None),
+            ("assistant", "Run failed.", "failed"),
+        ]
+        assert messages[1]["activity"] == []
+
+
+def test_stream_midstream_failure_without_content_persists_failed_turn(monkeypatch):
+    class _MidstreamFailingGraph:
+        async def astream(self, state, config, stream_mode):
+            yield {
+                "id": "chatcmpl-status",
+                "object": "chat.completion.chunk",
+                "choices": [],
+                "brass_status": {
+                    "action": "brass",
+                    "description": "Workflow Bug Fix (Local) failed",
+                    "done": True,
+                },
+            }
+            raise RuntimeError("workflow failed mid-stream")
+
+        async def aget_state(self, config):
+            return SimpleNamespace(values={})
+
+    _enable_auth(monkeypatch)
+    monkeypatch.setenv("PROGRESS_MESSAGES", "false")
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            app.state.graph = _MidstreamFailingGraph()
+            response = client.post(
+                "/v1/chat/completions",
+                json={
+                    "conversation_id": "conv-failed-mid",
+                    "stream": True,
+                    "messages": [{"role": "user", "content": "fix the bug"}],
+                },
+                headers=_user_headers("alice"),
+            )
+            assert response.status_code == 200, response.text
+            assert ": error" in response.text
+            assert response.text.endswith("data: [DONE]\n\n")
+
+            detail = client.get(
+                "/api/conversations/conv-failed-mid", headers=_user_headers("alice")
+            )
+            assert detail.status_code == 200
+            messages = detail.json()["messages"]
+            assert [(m["role"], m["content"], m["status"]) for m in messages] == [
+                ("user", "fix the bug", None),
+                ("assistant", "Run failed.", "failed"),
+            ]
+            assert [event["text"] for event in messages[1]["activity"]] == [
+                "Workflow Bug Fix (Local) failed"
+            ]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_non_stream_failure_persists_failed_turn(monkeypatch):
+    class _FailingGraph:
+        async def ainvoke(self, state, config):
+            raise RuntimeError("workflow failed")
+
+        async def aget_state(self, config):
+            return SimpleNamespace(values={})
+
+    _enable_auth(monkeypatch)
+    with TestClient(app) as client:
+        app.state.graph = _FailingGraph()
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "conversation_id": "conv-failed-nonstream",
+                "messages": [{"role": "user", "content": "fix the bug"}],
+            },
+            headers=_user_headers("alice"),
+        )
+        assert response.status_code == 502
+        assert response.json() == {"error": "upstream failure"}
+
+        detail = client.get(
+            "/api/conversations/conv-failed-nonstream",
+            headers=_user_headers("alice"),
+        )
+        assert detail.status_code == 200
+        messages = detail.json()["messages"]
+        assert [(m["role"], m["content"], m["status"]) for m in messages] == [
+            ("user", "fix the bug", None),
+            ("assistant", "Run failed.", "failed"),
+        ]
+        assert messages[1]["activity"] == []
+
+
+def test_stream_midstream_failure_preserves_partial_content(monkeypatch):
+    class _PartialFailingGraph:
+        async def astream(self, state, config, stream_mode):
+            yield {
+                "id": "chatcmpl-partial",
+                "object": "chat.completion.chunk",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": "partial answer"},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+            raise RuntimeError("workflow failed after partial output")
+
+        async def aget_state(self, config):
+            return SimpleNamespace(values={})
+
+    _enable_auth(monkeypatch)
+    with TestClient(app) as client:
+        app.state.graph = _PartialFailingGraph()
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "conversation_id": "conv-failed-partial",
+                "stream": True,
+                "messages": [{"role": "user", "content": "fix the bug"}],
+            },
+            headers=_user_headers("alice"),
+        )
+        assert response.status_code == 200, response.text
+        assert "partial answer" in response.text
+        assert ": error" in response.text
+        assert response.text.endswith("data: [DONE]\n\n")
+
+        detail = client.get(
+            "/api/conversations/conv-failed-partial",
+            headers=_user_headers("alice"),
+        )
+        assert detail.status_code == 200
+        messages = detail.json()["messages"]
+        assert [(m["role"], m["content"], m["status"]) for m in messages] == [
+            ("user", "fix the bug", None),
+            ("assistant", "partial answer", "failed"),
+        ]
+        assert [event["text"] for event in messages[1]["activity"]] == ["Run failed."]
+
+
 def test_approval_resume_appends_result_and_updates_card():
     store = InMemoryConversationStore()
     conversation = asyncio.run(store.create("user:alice"))

@@ -3,6 +3,7 @@ import {
   LucideRefreshCw,
   LucideSend,
   LucideSquare,
+  LucideTrash2,
 } from '@lucide/angular';
 
 import {
@@ -29,6 +30,7 @@ import {
   parseSseBuffer,
 } from '../chat/chat-helpers';
 import { renderMarkdown } from '../config/markdown';
+import { ConfirmChatDeleteDialogComponent } from '../shared/dialogs';
 import { NotificationService } from '../shared/notification.service';
 
 export interface DisplayMessage {
@@ -83,7 +85,13 @@ function fromServerMessage(message: ChatMessageView): DisplayMessage {
 @Component({
   selector: 'app-chat-page',
   standalone: true,
-  imports: [LucideRefreshCw, LucideSend, LucideSquare],
+  imports: [
+    LucideRefreshCw,
+    LucideSend,
+    LucideSquare,
+    LucideTrash2,
+    ConfirmChatDeleteDialogComponent,
+  ],
   styleUrl: './chat.page.css',
   templateUrl: './chat.page.html',
 })
@@ -95,6 +103,8 @@ export class ChatPage implements OnInit, OnDestroy {
   readonly conversations = signal<ConversationView[] | null>(null);
   readonly conversationsLoading = signal(false);
   readonly conversationsError = signal<string | null>(null);
+  readonly deleteTarget = signal<ConversationView | null>(null);
+  readonly deleteBusy = signal(false);
   readonly activeConversationId = signal<string | null>(null);
   readonly activeTitle = computed(() => {
     const id = this.activeConversationId();
@@ -208,6 +218,46 @@ export class ChatPage implements OnInit, OnDestroy {
     this.messagesError.set(null);
     this.sendError.set(null);
     this.approvalReasons.set({});
+  }
+
+  requestDeleteConversation(conversation: ConversationView, event: Event): void {
+    event.stopPropagation();
+    if (this.streaming() || this.deleteBusy()) return;
+    this.deleteTarget.set(conversation);
+  }
+
+  cancelDeleteConversation(): void {
+    if (this.deleteBusy()) return;
+    this.deleteTarget.set(null);
+  }
+
+  async confirmDeleteConversation(): Promise<void> {
+    const target = this.deleteTarget();
+    if (!target || this.deleteBusy()) return;
+    this.deleteBusy.set(true);
+    this.conversationsError.set(null);
+    try {
+      await this.api.deleteConversation(target.id);
+      this.deleteTarget.set(null);
+      this.conversations.update((items) =>
+        (items ?? []).filter((item) => item.id !== target.id),
+      );
+      if (this.activeConversationId() === target.id) {
+        this.clearPollTimer();
+        this.activeConversationId.set(null);
+        this.messages.set([]);
+        this.messagesError.set(null);
+        this.sendError.set(null);
+        this.approvalReasons.set({});
+      }
+      await this.loadConversations();
+      this.notifications.notify('Conversation deleted', 'ok');
+    } catch (error) {
+      this.conversationsError.set(this.describeError(error, 'Could not delete conversation'));
+      this.deleteTarget.set(null);
+    } finally {
+      this.deleteBusy.set(false);
+    }
   }
 
   async openConversation(conversation: ConversationView): Promise<void> {
@@ -410,23 +460,21 @@ export class ChatPage implements OnInit, OnDestroy {
       } else {
         const detail = this.describeError(error, 'Chat request failed');
         this.sendError.set(detail);
-        this.appendActivity(assistantId, {
-          kind: 'status',
-          text: detail,
-          done: true,
-        });
-        this.messages.update((list) =>
-          list
-            .map((message) =>
-              message.id === assistantId
-                ? { ...message, streaming: false, status: 'failed' }
-                : message,
-            )
-            .filter(
-              (message) =>
-                !(message.id === assistantId && !message.content && !message.approval),
-            ),
-        );
+        this.updateMessage(assistantId, (message) => ({
+          ...message,
+          streaming: false,
+          status: 'failed',
+          content: message.content || 'Run failed.',
+          activity: [
+            ...(message.activity ?? []).map((event) => ({ ...event, done: true })),
+            {
+              kind: 'status',
+              text: detail,
+              done: true,
+              created_at: new Date().toISOString(),
+            },
+          ],
+        }));
       }
     } finally {
       this.streaming.set(false);
@@ -502,6 +550,7 @@ export class ChatPage implements OnInit, OnDestroy {
         status: metadata.status ?? message.status,
         citations: (metadata.citations as Array<Record<string, unknown>> | undefined) ?? message.citations ?? [],
         approval: metadata.approval ?? message.approval ?? null,
+        activity: metadata.activity?.length ? metadata.activity : message.activity,
       }));
       return metadata;
     }

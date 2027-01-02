@@ -44,18 +44,32 @@
     } @else {
       <nav class="conversation-list">
         @for (conversation of conversations() ?? []; track conversation.id) {
-          <button
-            class="conversation-item"
-            type="button"
+          <div
+            class="conversation-row"
             [class.is-active]="activeConversationId() === conversation.id"
-            [disabled]="streaming()"
-            (click)="openConversation(conversation)"
           >
-            <span class="conversation-title">{{ conversation.title }}</span>
-            <span class="conversation-meta mono">
-              {{ conversation.model }} · {{ formatTime(conversation.updated_at) }}
-            </span>
-          </button>
+            <button
+              class="conversation-item"
+              type="button"
+              [disabled]="streaming()"
+              (click)="openConversation(conversation)"
+            >
+              <span class="conversation-title">{{ conversation.title }}</span>
+              <span class="conversation-meta mono">
+                {{ conversation.model }} · {{ formatTime(conversation.updated_at) }}
+              </span>
+            </button>
+            <button
+              class="conversation-delete btn btn-ghost"
+              type="button"
+              title="Delete conversation"
+              [attr.aria-label]="'Delete conversation ' + conversation.title"
+              [disabled]="streaming() || deleteBusy()"
+              (click)="requestDeleteConversation(conversation, $event)"
+            >
+              <svg lucideTrash2 [size]="13" [strokeWidth]="1.5"></svg>
+            </button>
+          </div>
         }
       </nav>
     }
@@ -285,3 +299,12 @@
     </footer>
   </section>
 </section>
+
+@if (deleteTarget(); as target) {
+  <app-confirm-chat-delete-dialog
+    [conversationTitle]="target.title"
+    [busy]="deleteBusy()"
+    (confirmed)="confirmDeleteConversation()"
+    (cancelled)="cancelDeleteConversation()"
+  ></app-confirm-chat-delete-dialog>
+}
