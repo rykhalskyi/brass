@@ -85,6 +85,40 @@ describe('ChatPage', () => {
     expect(text).toContain('Agent General Assistant finished');
   });
 
+  it('keeps a failed request visible as a failed assistant message', async () => {
+    const fixture = createPage();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: false,
+        status: 502,
+        json: async () => ({ error: 'upstream failure' }),
+      })),
+    );
+    try {
+      const component = fixture.componentInstance;
+      component.draft.set('fix the bug');
+      await component.send();
+
+      const failed = component
+        .messages()
+        .find((message) => message.role === 'assistant' && message.status === 'failed');
+      expect(failed).toBeTruthy();
+      expect(failed?.content).toBe('Run failed.');
+      expect(failed?.streaming).toBe(false);
+      expect(component.sendError()).toBe('upstream failure');
+
+      fixture.detectChanges();
+      const text = fixture.nativeElement.textContent as string;
+      expect(text).toContain('Run failed.');
+      expect(text).toContain('failed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders approval markers as inline cards with role-safe actions', async () => {
     const fixture = createPage();
     fixture.detectChanges();

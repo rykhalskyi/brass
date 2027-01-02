@@ -24,6 +24,13 @@ from .redaction import (
 
 logger = logging.getLogger(__name__)
 
+_FAILED_TURN_FALLBACKS = {
+    "failed": "Run failed.",
+    "error": "Run failed.",
+    "timeout": "Run timed out.",
+    "cancelled": "Run cancelled.",
+}
+
 
 def latest_user_content(messages: list[dict[str, Any]]) -> str | None:
     for message in reversed(messages):
@@ -72,6 +79,8 @@ async def record_chat_turn(
         if assistant_content is not None
         else None
     )
+    if not stored_content and status in _FAILED_TURN_FALLBACKS:
+        stored_content = _FAILED_TURN_FALLBACKS[status]
     stored_approval = sanitize_approval_metadata(approval)
     stored_route = sanitize_route_metadata(route)
     stored_activity = sanitize_activity(activity)

@@ -416,16 +416,16 @@ export class ChatPage implements OnInit, OnDestroy {
           done: true,
         });
         this.messages.update((list) =>
-          list
-            .map((message) =>
-              message.id === assistantId
-                ? { ...message, streaming: false, status: 'failed' }
-                : message,
-            )
-            .filter(
-              (message) =>
-                !(message.id === assistantId && !message.content && !message.approval),
-            ),
+          list.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  streaming: false,
+                  status: 'failed',
+                  content: message.content || 'Run failed.',
+                }
+              : message,
+          ),
         );
       }
     } finally {
@@ -502,6 +502,7 @@ export class ChatPage implements OnInit, OnDestroy {
         status: metadata.status ?? message.status,
         citations: (metadata.citations as Array<Record<string, unknown>> | undefined) ?? message.citations ?? [],
         approval: metadata.approval ?? message.approval ?? null,
+        activity: metadata.activity?.length ? metadata.activity : message.activity,
       }));
       return metadata;
     }

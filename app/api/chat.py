@@ -27,6 +27,7 @@ from ..services.tracing import request_trace, trace_url_for
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+_RUN_FAILED_MESSAGE = "Run failed."
 
 
 def _chunk_text(chunk: dict[str, Any]) -> str:
@@ -467,12 +468,19 @@ async def chat_completions(
                                 error = exc
                         if error is not None:
                             status = "failed"
-                            if not started:
-                                persist = False
-                                raise error
                             logger.error("streaming completion failed: %s", error)
                             trace.update(level="ERROR", status_message=str(error))
-                            final_content = "".join(parts)
+                            final_content = "".join(parts) or _RUN_FAILED_MESSAGE
+                            meta_activity.append(
+                                {
+                                    "kind": "status",
+                                    "text": _RUN_FAILED_MESSAGE,
+                                    "done": True,
+                                    "created_at": datetime.now(UTC).isoformat(),
+                                }
+                            )
+                            if not started:
+                                raise error
                             yield ": error\n\n"
                         elif cancelled:
                             for chunk in _cancelled_chunks():
@@ -592,6 +600,7 @@ async def chat_completions(
     result: dict[str, Any] = {}
     status = "failed"
     cancelled = False
+    failure_error: Exception | None = None
     trace_id: str | None = None
     try:
         with request_trace(
@@ -628,6 +637,30 @@ async def chat_completions(
                 else:
                     graph_task.cancel()
                     raise
+            except Exception as exc:
+                failure_error = exc
+                status = "failed"
+                result = {
+                    "status": "failed",
+                    "final": _RUN_FAILED_MESSAGE,
+                    "agent_id": explicit_agent,
+                    "workflow_id": explicit_workflow,
+                    "citations": [],
+                    "agent_results": [],
+                    "workflow_results": [],
+                    "route": None,
+                    "approval": None,
+                }
+                trace.update(
+                    level="ERROR",
+                    status_message=str(exc),
+                    output=_RUN_FAILED_MESSAGE,
+                    metadata={
+                        "agent_id": explicit_agent,
+                        "workflow_id": explicit_workflow,
+                        "status": "failed",
+                    },
+                )
             else:
                 status = result.get("status") or "ok"
                 if manager is not None:
@@ -663,6 +696,22 @@ async def chat_completions(
                 approval_id=result.get("approval_id"),
                 token=run_token,
             )
+
+    if failure_error is not None:
+        await record_chat_turn(
+            conversation_store,
+            actor=user.actor,
+            conversation_id=conversation_id,
+            model=model_selection,
+            messages=body.messages,
+            assistant_content=result.get("final") or _RUN_FAILED_MESSAGE,
+            request_id=request_id,
+            trace_id=trace_id,
+            agent_id=explicit_agent,
+            workflow_id=explicit_workflow,
+            status="failed",
+        )
+        return JSONResponse(status_code=502, content={"error": "upstream failure"})
 
     if cancelled or result.get("status") == "cancelled":
         model_name = explicit_workflow or explicit_agent or "brass"
