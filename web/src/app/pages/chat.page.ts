@@ -460,23 +460,21 @@ export class ChatPage implements OnInit, OnDestroy {
       } else {
         const detail = this.describeError(error, 'Chat request failed');
         this.sendError.set(detail);
-        this.appendActivity(assistantId, {
-          kind: 'status',
-          text: detail,
-          done: true,
-        });
-        this.messages.update((list) =>
-          list.map((message) =>
-            message.id === assistantId
-              ? {
-                  ...message,
-                  streaming: false,
-                  status: 'failed',
-                  content: message.content || 'Run failed.',
-                }
-              : message,
-          ),
-        );
+        this.updateMessage(assistantId, (message) => ({
+          ...message,
+          streaming: false,
+          status: 'failed',
+          content: message.content || 'Run failed.',
+          activity: [
+            ...(message.activity ?? []).map((event) => ({ ...event, done: true })),
+            {
+              kind: 'status',
+              text: detail,
+              done: true,
+              created_at: new Date().toISOString(),
+            },
+          ],
+        }));
       }
     } finally {
       this.streaming.set(false);

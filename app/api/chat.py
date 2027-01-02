@@ -470,15 +470,17 @@ async def chat_completions(
                             status = "failed"
                             logger.error("streaming completion failed: %s", error)
                             trace.update(level="ERROR", status_message=str(error))
-                            final_content = "".join(parts) or _RUN_FAILED_MESSAGE
-                            meta_activity.append(
-                                {
-                                    "kind": "status",
-                                    "text": _RUN_FAILED_MESSAGE,
-                                    "done": True,
-                                    "created_at": datetime.now(UTC).isoformat(),
-                                }
-                            )
+                            streamed_content = "".join(parts)
+                            final_content = streamed_content or _RUN_FAILED_MESSAGE
+                            if streamed_content:
+                                meta_activity.append(
+                                    {
+                                        "kind": "status",
+                                        "text": _RUN_FAILED_MESSAGE,
+                                        "done": True,
+                                        "created_at": datetime.now(UTC).isoformat(),
+                                    }
+                                )
                             if not started:
                                 raise error
                             yield ": error\n\n"
