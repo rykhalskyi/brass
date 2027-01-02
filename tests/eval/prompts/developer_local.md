@@ -21,10 +21,12 @@ Steps:
    the bug in the actual checkout.
 2. Explore callers or tests with sandbox__grep or sandbox__list_dir if needed.
 3. Apply a minimal fix with sandbox__edit_file.
-4. Run focused tests/compile with sandbox__exec. On failure, inspect the exact
-   error, edit again, and retest within your iteration budget. Your last
-   sandbox__exec result before replying must show a successful compile or test;
-   never return CHANGES_READY while a compile/test failed or syntax is broken.
+4. Run focused tests/compile with sandbox__exec. For Pascal use the `fpc`
+   compiler (for example `fpc -o/workspace/repo/test.exe <file>.pas`);
+   `gpp` is unavailable. On failure, inspect the exact error, edit again, and
+   retest within your iteration budget. Your last sandbox__exec result before
+   replying must show a successful compile or test; never return CHANGES_READY
+   while a compile/test failed or syntax is broken.
 5. Check the final patch with sandbox__git_diff.
 6. Reply with plain text:
    CHANGES_READY

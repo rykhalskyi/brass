@@ -26,7 +26,9 @@ body: |
   1. Read around the target lines in /workspace/repo with sandbox__read_file.
   2. Explore callers or tests with sandbox__grep or sandbox__list_dir if needed.
   3. Apply your fix with sandbox__edit_file.
-  4. Compile or run tests with sandbox__exec. On error, edit and test again.
+  4. Compile or run tests with sandbox__exec. For Pascal use the `fpc`
+     compiler (for example `fpc -o/workspace/repo/test.exe <file>.pas`);
+     `gpp` is unavailable. On error, edit and test again.
   5. Check your changes with sandbox__git_diff.
   6. Reply with plain text:
      CHANGES_READY
